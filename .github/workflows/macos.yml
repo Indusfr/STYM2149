@@ -38,8 +38,9 @@ jobs:
           -DSTYM_BUILD_NUMBER=${{ github.run_number }}
           -DSTYM_BUILD_COMMIT=${{ github.event.pull_request.head.sha || github.sha }}
 
+      # A bare --parallel gives make an unbounded -j: dozens of clang at once on the runner.
       - name: Build
-        run: cmake --build build --config Release --parallel --target STYM2149_AU STYM2149_VST3 STYM2149_VST STYM2149_AAX STYM2149_CLAP STYM2149_Standalone
+        run: cmake --build build --config Release --parallel "$(sysctl -n hw.ncpu)" --target STYM2149_AU STYM2149_VST3 STYM2149_VST STYM2149_AAX STYM2149_CLAP STYM2149_Standalone
 
       - name: Universal binaries
         run: |
