@@ -25,7 +25,7 @@ jobs:
   plugin:
     name: Plugin macOS universal (AU, VST3, VST2, CLAP, AAX, Standalone)
     if: github.repository == 'Indusfr/STYM2149'
-    runs-on: macos-14
+    runs-on: macos-15
     env:
       ARTEFACTS: build/src/plugin/STYM2149_artefacts/Release
     steps:
