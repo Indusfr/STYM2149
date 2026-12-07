@@ -1,0 +1,96 @@
+{
+  "format": 1,
+  "id": "novation-launch-control-xl",
+  "name": "Launch Control XL",
+  "vendor": "Novation",
+  "ports": {
+    "in": [
+      "Launch Control XL"
+    ],
+    "out": [
+      "Launch Control XL"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC77",
+      "id": "mixFad0",
+      "range": true
+    },
+    {
+      "key": "CC49",
+      "id": "mixPan0",
+      "range": true
+    },
+    {
+      "key": "CC78",
+      "id": "mixFad1",
+      "range": true
+    },
+    {
+      "key": "CC50",
+      "id": "mixPan1",
+      "range": true
+    },
+    {
+      "key": "CC79",
+      "id": "mixFad2",
+      "range": true
+    },
+    {
+      "key": "CC51",
+      "id": "mixPan2",
+      "range": true
+    },
+    {
+      "key": "CC80",
+      "id": "mixFad3",
+      "range": true
+    },
+    {
+      "key": "CC52",
+      "id": "mixPan3",
+      "range": true
+    },
+    {
+      "key": "CC81",
+      "id": "mixFad4",
+      "range": true
+    },
+    {
+      "key": "CC53",
+      "id": "mixPan4",
+      "range": true
+    },
+    {
+      "key": "CC82",
+      "id": "mixFad5",
+      "range": true
+    },
+    {
+      "key": "CC54",
+      "id": "mixPan5",
+      "range": true
+    },
+    {
+      "key": "CC83",
+      "id": "mixFad6",
+      "range": true
+    },
+    {
+      "key": "CC55",
+      "id": "mixPan6",
+      "range": true
+    },
+    {
+      "key": "CC84",
+      "id": "mixFad7",
+      "range": true
+    },
+    {
+      "key": "CC56",
+      "id": "mixPan7",
+      "range": true
+    }
+  ]
+}

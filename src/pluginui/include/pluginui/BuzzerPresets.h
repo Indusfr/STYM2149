@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: presets of the Sync Buzzer settings (Presets menu of the GENERATOR frame)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Presets specific to STYM2149 (Y36: those of YM-Tracker are not carried over). A preset keeps the Sync Buzzer and its

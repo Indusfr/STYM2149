@@ -1,7 +1,12 @@
 // STYM2149 — plugincore: import of YM-Tracker songs (.ymt) as editable patterns
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of YmtImport.h: the song's order table walked, its channels and effects turned into notes,
+// instruments, digidrums and patterns, then the Song and the settings.
 #include "plugincore/YmtImport.h"
+
+#include "ImportCommon.h"
 
 #include <algorithm>
 #include <cmath>
@@ -9,6 +14,7 @@
 
 #include "plugincore/Digidrum.h"
 #include "plugincore/Instruments.h"
+#include "plugincore/Mapping.h"
 #include "ymengine/Pitch.h"
 #include "ymio/YmTracker.h"
 
@@ -60,6 +66,8 @@ struct Flow {
     int breakRow = 0;  // Dxx: start line of the next position (decimal, as in an XM)
 };
 
+// Where pattern p sends playback: its played rows up to the first Bxx or Dxx, the next position and the row it starts
+// at.
 Flow flowOf(const YmtSong& m, int p) {
     Flow f;
     f.rows = m.patterns[size_t(p)].rows;
@@ -156,6 +164,8 @@ struct Tick {
     bool operator==(const Tick&) const = default;
 };
 
+// What a YM-Tracker note plays at tick t after its attack: the arpeggio's semitones, the pitch delta and the volume of
+// the instrument and the note's effects.
 Tick tickOf(const YmtInstrument& in, const NoteFx& fx, int t) {
     Tick k;
     if (fx.arp) {  // 0xy: note, x, y, one tick each (XM)
@@ -298,10 +308,11 @@ Instrument instrumentOf(const YmtInstrument& in, const NoteFx& fx, const FxStart
             // The arpeggio in semitones, the pitch macro in PER (the same period offset on every note); beyond their
             // ranges, the semitones nearest to the period wanted at the reference note.
             const int want = std::clamp(tableTp(tp0, k.semis) + k.delta, 1, 4095);
-            int orn = std::clamp(k.semis, -12, 12);
+            int orn = std::clamp(k.semis, -ymengine::kOrnamentSemis, ymengine::kOrnamentSemis);
             int per = want - tableTp(tp0, orn);
             if (std::abs(per) > kPerMax) {
-                orn = std::clamp(int(std::lround(12 * std::log2(double(tp0) / want))), -12, 12);
+                orn = std::clamp(int(std::lround(12 * std::log2(double(tp0) / want))), -ymengine::kOrnamentSemis,
+                                 ymengine::kOrnamentSemis);
                 per = want - tableTp(tp0, orn);
             }
             clamped = clamped || std::abs(per) > kPerMax;
@@ -372,12 +383,19 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
         droppedVisits += stymOf[size_t(v.pattern)] < 0;
     }
 
-    // ---- Channels: the tone channels of the first chip on tracks 1 to 3, the digidrum channel on track 4 ----
+    // ---- Channels: the tone channels of the first chip on tracks 1 to 3, the digidrum channel on track 4; those of
+    // the second chip on tracks 5 to 7, its Zxx hits on track 8 (Multi-PSG 2) ----
     const int channels = m.channels();
     const int drumChannel = m.drumChannel ? channels - 1 : -1;
+    const int perChip = std::max(1, m.toneChannels);
     std::vector<int> trackOf(size_t(channels), -1);
-    for (int c = 0; c < std::min({3, m.toneChannels, channels}); ++c)
-        if (c != drumChannel) trackOf[size_t(c)] = c;
+    for (int k = 0; k < std::min(m.chips, 2); ++k)
+        for (int v = 0; v < std::min(3, perChip); ++v) {
+            const int c = k * perChip + v;
+            if (c < channels && c != drumChannel) trackOf[size_t(c)] = 4 * k + v;
+        }
+    // The chip of a channel (the digidrum channel: the first).
+    auto chipOf = [&](int c) { return c == drumChannel ? 0 : std::clamp(c / perChip, 0, 1); };
     int droppedChannels = 0;
     for (int c = 0; c < channels; ++c) {
         if (trackOf[size_t(c)] >= 0 || c == drumChannel) continue;
@@ -428,9 +446,9 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
     }
     const int bpm0 = visits.front().bpm, speed0 = std::clamp(visits.front().speed, 1, ymengine::kSpeedMax);
     const double tickHz = bpm0 * 0.4;  // a tick lasts 2.5 / BPM seconds
-    // Ticks timing: a single tempo, on a VBL rate (125, 150, 175, 250 or 500 BPM); otherwise BPM, as for an XM.
-    const bool ticks = bpms.size() == 1 && bpms[0] * 2 % 5 == 0 &&
-                       std::find(kVblRates.begin(), kVblRates.end(), uint32_t(bpms[0] * 2 / 5)) != kVblRates.end();
+    // Ticks timing: a single tempo, on a whole replay rate in Hz (a preset or the Custom VBL rate, a tempo
+    // that is a multiple of 2.5 BPM); otherwise BPM, as for an XM.
+    const bool ticks = bpms.size() == 1 && bpms[0] * 2 % 5 == 0 && bpms[0] * 2 / 5 <= kVblMaxHz;
     const double stepsPerBeat =
         ymengine::kStepsPerBeat[std::min<size_t>(state.global.resolution, ymengine::kSeqResolutions - 1)];
     auto tempoOf = [stepsPerBeat](int speed, int bpm) { return std::lround(24.0 * bpm / (speed * stepsPerBeat)); };
@@ -538,7 +556,7 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
         }
     }
 
-    // ---- Instruments: one per instrument of the song and set of effects of its notes, 32 at most ----
+    // ---- Instruments: one per instrument of the song and set of effects of its notes, kInstruments at most ----
     struct Variant {
         VariantKey key;
         bool timerLate = false, shapeLate = false;
@@ -620,7 +638,7 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
 
     // ---- Digidrums: the hits of the digidrum channel and of the Zxx, their samples in slots 1 to 8 ----
     struct Hit {
-        int row = 0, channel = 0, slot = -1, vol = 15, rows = 1;
+        int row = 0, channel = 0, chip = 0, slot = -1, vol = 15, rows = 1;
     };
     std::vector<std::vector<Hit>> hits(ymtOf.size());
     std::vector<Drum> drums;  // the samples played, in the order of their first hit
@@ -657,6 +675,7 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
                 Hit h;
                 h.row = row;
                 h.channel = c;
+                h.chip = chipOf(c);
                 h.slot = int(it - drums.begin());
                 h.vol = volOf(cs.vol, quiet);
                 // Held for the length of its sample.
@@ -668,13 +687,27 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
             }
         }
     }
-    // The Digidrum track takes the channel of most Zxx hits (channel C without any).
-    int digiChannel = 2;
-    if (*std::max_element(zHits.begin(), zHits.end()) > 0)
-        digiChannel = int(std::max_element(zHits.begin(), zHits.end()) - zHits.begin());
-    digiChannel = std::clamp(digiChannel, 0, 2);
+    // The Digidrum track of each chip takes its channel of most Zxx hits (channel C without any).
+    std::array<int, 2> digiChannel = {2, 2};
+    for (int k = 0; k < 2; ++k) {
+        int best = 0;
+        for (int c = 0; c < channels; ++c)
+            if (trackOf[size_t(c)] >= 0 && chipOf(c) == k && zHits[size_t(c)] > best) {
+                best = zHits[size_t(c)];
+                digiChannel[size_t(k)] = std::clamp(trackOf[size_t(c)] - 4 * k, 0, 2);
+            }
+    }
+    bool chip2 = false;  // the second chip plays: Multi-PSG 2
+    for (int c = 0; c < channels && !chip2; ++c)
+        if (trackOf[size_t(c)] >= 4)
+            for (int p : ymtOf)
+                for (int row = 0; row < flows[size_t(p)].rows && !chip2; ++row) {
+                    const YmtCell& x = m.cell(p, row, c);
+                    chip2 = hasNote(x) || (x.effect == 'Z' && x.param);
+                }
     for (const auto& hs : hits)
-        for (const Hit& h : hs) drumMoved += h.channel != drumChannel && h.channel != digiChannel;
+        for (const Hit& h : hs)
+            drumMoved += h.channel != drumChannel && trackOf[size_t(h.channel)] - 4 * h.chip != digiChannel[size_t(h.chip)];
 
     // ---- Patterns ----
     using ymengine::kSeqMixEnv;
@@ -723,7 +756,7 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
                         const int oc = std::clamp(midi / 12 - 1, 0, 9);
                         l.pat[s] = int16_t(std::clamp(midi - (oc + 1) * 12, 0, 12));
                         l.oct[s] = int8_t(ymseq::octaveCode(oc, octave));
-                        l.ins[s] = uint8_t(n.variant + 1);
+                        l.ins[s] = uint16_t(n.variant + 1);
                         l.slide[s] = n.slide;
                         if (P.vibratoOn && P.vibratoCents > 0 && vibOff != (n.at.vib > 0)) {
                             vibOff = n.at.vib > 0;
@@ -798,12 +831,16 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
                 volRuns = volHere;
                 volumeColumn += x.volume >= 0x60;
             }
+            ymengine::seqVolsFromLevels(l, rows);  // VOL: the held lines say only where the volume changes
         }
         // The Digidrum track: each hit held for the length of its sample (the next hit cuts it).
-        if (!hits[k].empty()) {
-            std::vector<Hit>& hs = hits[k];
+        for (int chip = 0; chip < 2; ++chip) {
+            std::vector<Hit> hs;
+            for (const Hit& h : hits[k])
+                if (h.chip == chip) hs.push_back(h);
+            if (hs.empty()) continue;
             std::stable_sort(hs.begin(), hs.end(), [](const Hit& a, const Hit& b) { return a.row < b.row; });
-            ymseq::Lane& l = pat.edit(3);
+            ymseq::Lane& l = pat.edit(4 * chip + 3);
             int last = -1;
             for (size_t i = 0; i < hs.size(); ++i) {
                 const Hit& h = hs[i];
@@ -832,7 +869,8 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
                 pat.edit(from).setCmd(row, cmd);
                 return true;
             }
-            for (int t = 0; t < 3; ++t) {
+            for (int t : {0, 1, 2, 4, 5, 6}) {
+                if (t >= 4 && !chip2) break;
                 if (pat.lane(t).cmdAt(kind, row)) continue;
                 pat.edit(t).setCmd(row, cmd);
                 return true;
@@ -844,12 +882,14 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
             int speed = startOf[k].first, bpm = startOf[k].second;
             long tempo = tempoOf(speed, bpm);
             for (int row = 1; row < rows; ++row) {
+                bool fx = false;
                 for (int c = 0; c < channels; ++c) {
                     const YmtCell& x = m.cell(p, row, c);
-                    if (x.effect == 'F' && x.param) (x.param < 0x20 ? speed : bpm) = x.param;
+                    if (x.effect == 'F' && x.param) (x.param < 0x20 ? speed : bpm) = x.param, fx = true;
                 }
                 const long t = tempoOf(speed, bpm);
-                if (t == tempo) continue;
+                // An Fxx that changes nothing on the first visit sets the tempo on the others.
+                if (t == tempo && !fx) continue;
                 tempo = t;
                 const long w = std::clamp(t, long(ymengine::kTempoCmdMin), 255L);
                 tempoCmdClamped += w != t;
@@ -864,7 +904,7 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
                     const YmtCell& x = m.cell(p, row, c);
                     if (x.effect == 'F' && x.param && x.param < 0x20) {
                         speed = x.param;
-                        from = c < 3 ? trackOf[size_t(c)] : -1;
+                        from = trackOf[size_t(c)];
                     }
                 }
                 if (speed) speedLost += !place(row, from, seqCmd(SeqCmd::Speed, speed));
@@ -872,35 +912,15 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
         }
     }
     if (!noteCount && std::all_of(hits.begin(), hits.end(), [](const std::vector<Hit>& h) { return h.empty(); })) {
-        out.error = "Nothing to import: no notes on the first three channels.";
+        out.error = m.chips > 1 ? "Nothing to import: no notes on the channels of the first two chips."
+                                : "Nothing to import: no notes on the first three channels.";
         return out;
     }
 
     // ---- Song: one entry per position played, repeats grouped ----
     r.tempo = ticks ? 0.0f : float(std::clamp(tempoOf(speed0, bpm0), 60L, 240L));
-    ymseq::Song song;
-    int restartEntry = -1;
-    for (size_t i = 0; i < visits.size(); ++i) {
-        const int k = stymOf[size_t(visits[i].pattern)];
-        if (k < 0) continue;
-        int bpm = 0;
-        if (!ticks) {
-            const long t = tempoOf(visits[i].speed, visits[i].bpm);
-            if (t != long(r.tempo) || tempoCmds) {
-                bpm = int(std::clamp(t, long(ymseq::kSongBpmMin), long(ymseq::kSongBpmMax)));
-                tempoClamped += bpm != t;
-            }
-        }
-        const bool restart = int(i) == restartVisit;
-        if (!song.entries.empty() && !restart && song.entries.back().pat == k && song.entries.back().bpm == bpm &&
-            song.entries.back().rep < ymseq::kSongRepeatMax) {
-            ++song.entries.back().rep;
-            continue;
-        }
-        if (restart) restartEntry = song.size();
-        song.entries.push_back({k, 1, bpm, ymseq::SongKind::Pattern, 0, false});
-    }
-    if (restartEntry > 0) song.entries[size_t(restartEntry)].restart = true;
+    ymseq::Song song = importcommon::songOfVisits(visits, stymOf, ticks, r.tempo, tempoCmds, restartVisit, tempoOf,
+                                                  tempoClamped);
 
     // ---- Project ----
     for (size_t k = 0; k < patterns.size(); ++k) {
@@ -909,11 +929,13 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
         state.seq.used.set(k);
     }
     state.seq.song = std::move(song);
-    for (int t = 0; t < 4; ++t) state.seq.tracks[size_t(t)].length = 0;
+    r.mode = chip2 ? ymengine::VoiceMode::MultiPsg2 : ymengine::VoiceMode::Authentic3;
+    for (int t = 0; t < (chip2 ? 8 : 4); ++t) state.seq.tracks[size_t(t)].length = 0;
     for (size_t i = 0; i < instruments.size(); ++i) state.instruments[i] = std::move(instruments[i]);
     if (!drums.empty()) {
         r.digidrums = true;
-        state.global.digidrumChannel[0] = uint8_t(digiChannel);
+        state.global.digidrumChannel[0] = uint8_t(digiChannel[0]);
+        state.global.digidrumChannel[1] = uint8_t(digiChannel[1]);
         const int octave = state.seq.tracks[3].octave;
         for (size_t k = 0; k < drums.size(); ++k) {
             const ymio::YmtDrum& d = *drums[k].d;
@@ -940,7 +962,13 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
         }
         r.samples = int(drums.size());
         state.seq.tracks[3].length = 0;
+        if (chip2) state.seq.tracks[7].length = 0;
     }
+    state.global.noteTable = {};  // a tracker's notes are equal temperament's, not the table of a tune imported before
+    state.seq.pitchBank.clear();  // nor its bank of pitch tables
+    state.global.framesPlayed = state.global.framesOf = state.global.framesPhase = 0;  // every frame played
+    state.global.volSubtract = false;  // its volumes written for a VOL that scales the sound
+    for (int t = 0; t < int(state.seq.tracks.size()); ++t) state.seq.tracks[size_t(t)].stepVol = state.tracks[size_t(t)].seq.stepVol = 0;
     state.global.timing = ticks ? ymengine::SeqTiming::Ticks : ymengine::SeqTiming::Bpm;
     state.global.speed = uint8_t(speed0);
     state.global.grooveLength = 1;
@@ -950,21 +978,21 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
     r.instruments = int(variants.size());
     r.notes = noteCount;
     r.speed = speed0;
-    int best = 0;
-    for (size_t i = 1; i < kVblRates.size(); ++i)
-        if (std::abs(kVblRates[i] - tickHz) < std::abs(kVblRates[size_t(best)] - tickHz)) best = int(i);
-    r.vblRate = best;
+    // The replay rate of the tempo, to the hertz.
+    r.vblHz = uint32_t(std::clamp<long>(std::lround(tickHz), kVblMinHz, kVblMaxHz));
+    r.vblRate = vblChoiceFor(r.vblHz);
     r.a4Hz = float(ymengine::kA4Hz);
 
     // ---- What the import does not render ----
     auto& n = r.remarks;
-    if (m.chips > 1 || droppedChannels)
-        n.push_back("Channels beyond the first three (one chip, Authentic 3ch): " + std::to_string(droppedChannels) + ".");
+    if (droppedChannels)
+        n.push_back("Channels beyond three per chip or two chips: " + std::to_string(droppedChannels) + ".");
     if (droppedVisits)
-        n.push_back("Patterns beyond 32: " + count(droppedVisits, "Song position", "Song positions") + " left out.");
+        n.push_back("Patterns beyond " + std::to_string(ymseq::kPatterns) + ": " + count(droppedVisits, "Song position", "Song positions") + " left out.");
     if (breaks) n.push_back("Pattern breaks to a later row (played from row 0): " + std::to_string(breaks) + ".");
     if (counts.full)
-        n.push_back("Notes beyond 127 instruments, played without their effects: " + std::to_string(counts.full) + ".");
+        n.push_back("Notes beyond " + std::to_string(kInstruments) +
+                    " instruments, played without their effects: " + std::to_string(counts.full) + ".");
     if (counts.moved)
         n.push_back("Arpeggios and envelope periods that start after their note's attack, played from it: " +
                     std::to_string(counts.moved) + ".");
@@ -984,8 +1012,8 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
         n.push_back("Sync-Buzzer (Uxx) rates following the note: " +
                     count(counts.buzzRate, "instrument", "instruments") + ".");
     if (drumMoved)
-        n.push_back(std::string("Digidrum hits of other channels, played on channel ") + char('A' + digiChannel) + ": " +
-                    std::to_string(drumMoved) + ".");
+        n.push_back(std::string("Digidrum hits of other channels, played on channel ") + char('A' + digiChannel[0]) +
+                    ": " + std::to_string(drumMoved) + ".");
     if (drumLost) n.push_back("Digidrum hits on the same row as another: " + std::to_string(drumLost) + ".");
     if (drumNoSlot) n.push_back("Digidrum hits beyond 8 samples: " + std::to_string(drumNoSlot) + ".");
     if (drumMissing) n.push_back("Digidrum hits without a sample in the bank: " + std::to_string(drumMissing) + ".");
@@ -997,20 +1025,7 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
         n.push_back("Volumes below the one of VOL 1 (" + std::to_string(attenuatedVolume(15, 1 / 15.0)) +
                     " of 15), played at it: " + count(quiet, "row", "rows") + ".");
     if (m.unknownEffects) n.push_back("Unknown effects left out: " + std::to_string(m.unknownEffects) + ".");
-    if (!effects.empty()) {  // four per line; a continuation line starts with a space
-        std::string line = "Effects left out: ";
-        int inLine = 0;
-        for (const auto& [name, times] : effects) {
-            if (inLine == 4) {
-                n.push_back(line + ",");
-                line = " ";
-                inLine = 0;
-            }
-            line += (inLine ? ", " : "") + name + " (" + std::to_string(times) + ")";
-            ++inLine;
-        }
-        n.push_back(line + ".");
-    }
+    importcommon::appendEffectsLeftOut(n, effects);
     out.import = std::move(r);
     return out;
 }
@@ -1018,16 +1033,19 @@ RegisterImportResult importYmt(const YmtSong& m, NonParamState& state) {
 std::vector<std::string> ymtImportMessage(const RegisterImport& r, const std::string& fileName) {
     std::vector<std::string> lines = {"YM-Tracker song imported", "", fileName};
     if (!r.title.empty()) lines.push_back(r.title);
-    lines.push_back(std::to_string(3 + r.digidrums) + " tracks, " + count(r.patterns, "pattern", "patterns") + ", " +
+    const int chips = ymengine::chipsOf(r.mode);
+    lines.push_back(std::to_string(3 * chips + (r.digidrums ? chips : 0)) + " tracks, " + count(r.patterns, "pattern", "patterns") + ", " +
                     count(r.instruments, "instrument", "instruments") + ", " +
                     count(r.entries, "Song entry", "Song entries") + ".");
-    if (r.digidrums) lines.push_back("Digidrum samples on track 4: " + std::to_string(r.samples) + ".");
+    if (r.digidrums)
+        lines.push_back((chips > 1 ? "Digidrum samples on tracks 4 and 8: " : "Digidrum samples on track 4: ") +
+                        std::to_string(r.samples) + ".");
     if (r.tempo > 0)
-        lines.push_back("Tempo " + std::to_string(int(r.tempo)) + " BPM, replay at " +
-                        std::to_string(kVblRates[size_t(r.vblRate)]) + " Hz, Authentic 3ch.");
+        lines.push_back("Tempo " + std::to_string(int(r.tempo)) + " BPM, replay at " + std::to_string(r.vblHz) +
+                        " Hz, " + voiceModeName(r.mode) + ".");
     else
-        lines.push_back("Ticks: speed " + std::to_string(r.speed) + " at " +
-                        std::to_string(kVblRates[size_t(r.vblRate)]) + " Hz, Authentic 3ch.");
+        lines.push_back("Ticks: speed " + std::to_string(r.speed) + " at " + std::to_string(r.vblHz) +
+                        " Hz, " + voiceModeName(r.mode) + ".");
     if (!r.remarks.empty()) {
         lines.emplace_back("");
         lines.emplace_back("Not as in the song:");

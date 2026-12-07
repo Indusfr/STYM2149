@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading and writing YM-Tracker songs (.ymt)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // YM-Tracker (ym-tracker.lovable.app) does not describe its song files. The layout below was read from the nine demo
@@ -36,8 +36,9 @@
 
 namespace stym::ymio {
 
-inline constexpr uint8_t kYmtNoteOff = 97;
+inline constexpr uint8_t kYmtNoteOff = 97;  // note value of a note off
 inline constexpr int kYmtC5 = 37;              // note of YM-Tracker's C-5 (MIDI note 60)
+// Bounds of the reader: a file beyond them is refused.
 inline constexpr int kYmtMaxChannels = 32;
 inline constexpr int kYmtMaxPatterns = 256;
 inline constexpr int kYmtMaxRows = 256;
@@ -55,10 +56,11 @@ struct YmtCell {
     uint8_t instrument = 0;  // 0: nothing
     uint8_t volume = 0;      // volume column (0: nothing)
     char effect = 0;         // 0: nothing
-    uint8_t param = 0;
+    uint8_t param = 0;  // effect parameter, 0-255
     bool operator==(const YmtCell&) const = default;
 };
 
+// One pattern: `rows` rows of every channel of the song.
 struct YmtPattern {
     int rows = 64;
     std::vector<YmtCell> cells;  // row by row, rows × channels
@@ -69,10 +71,11 @@ struct YmtPattern {
 struct YmtDrum {
     std::string name;
     uint16_t rate = 0;  // INFERRED: rate in Hz (27 100 to 30 300 in the demos)
-    std::vector<uint8_t> levels;
+    std::vector<uint8_t> levels;  // 4-bit values, one per sample
     bool operator==(const YmtDrum&) const = default;
 };
 
+// An instrument as YM-Tracker's tabs show it; the fields the demos never vary are kept to be written back unchanged.
 struct YmtInstrument {
     std::string name;
     // ADSR tab: the volume follows the ADSR when on, otherwise the volume list.
@@ -80,19 +83,19 @@ struct YmtInstrument {
     uint8_t attack = 0, decay = 0, sustain = 15, release = 8;  // ticks; sustain 0-15
     // HardEnv tab.
     bool hardEnv = false;
-    uint8_t shape = 0x0A;
-    uint16_t envPeriod = 0;
+    uint8_t shape = 0x0A;  // R13 shape (0-15)
+    uint16_t envPeriod = 0;  // R11-R12 period when autoPeriod is off
     bool autoPeriod = true;  // period from the note
     uint8_t octave = 1;      // INFERRED: 1 for "1× (note pitch)"
     bool syncBuzzer = false;  // INFERRED
     // Tone tab.
     bool noise = false;
-    uint8_t noisePeriod = 16;
-    uint8_t unknown14 = 0;
+    uint8_t noisePeriod = 16;  // R6 value (0-31)
+    uint8_t unknown14 = 0;  // byte 14 of the 24, meaning unknown: kept
     bool tone = true;
     uint8_t arpSpeed = 1;  // ticks per step of the arpeggio list
     uint8_t vibSpeed = 0, vibDepth = 0;
-    std::array<uint8_t, 5> unknown19{};
+    std::array<uint8_t, 5> unknown19{};  // the last 5 bytes, kept
     // Volume list: INFERRED, the volume per tick when Use ADSR is off (15 down to 0 in the demos).
     int16_t volumeLoop = -1;
     std::vector<uint8_t> volume = {15, 14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0};
@@ -104,21 +107,23 @@ struct YmtInstrument {
     bool operator==(const YmtInstrument&) const = default;
 };
 
+// A whole song, as read from or written to a .ymt file.
 struct YmtSong {
     std::string title;
     int bpm = 125;    // a tick lasts 2.5 / bpm seconds
     int speed = 6;    // ticks per row
-    int chips = 1;
+    int chips = 1;  // YM2149 chips (3 tone channels each)
     int toneChannels = 3;  // per chip
     bool drumChannel = true;  // the last channel is the digidrum one
-    int restart = 0;
+    int restart = 0;  // order position played after the last one
     std::vector<std::string> channelNames;  // one per channel
-    std::vector<uint8_t> order;
+    std::vector<uint8_t> order;  // pattern index per song position
     std::vector<YmtPattern> patterns;
     std::vector<YmtInstrument> instruments;  // [0]: "--", no instrument
     int unknownEffects = 0;  // read: cells whose effect code is none of the known ones (left empty)
 
     int channels() const noexcept { return int(channelNames.size()); }
+    // No bound check: pattern, row and channel must be in range.
     const YmtCell& cell(int pattern, int row, int channel) const {
         return patterns[size_t(pattern)].cells[size_t(row * channels() + channel)];
     }
@@ -130,6 +135,7 @@ struct YmtParseResult {
     std::optional<YmtSong> song;
     std::string error;
 };
+// Reads a whole .ymt file (gzip unpacked, at most kYmtMaxBytes); all reads bounded. Pure function.
 YmtParseResult parseYmt(std::span<const uint8_t> file);
 
 // The file of a song (its gzip member in stored blocks).

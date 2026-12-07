@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: STE DMA sound, sample bank
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The STE DMA sound reads from memory a stream of signed bytes (mono, or stereo interleaved left then right) at one
@@ -11,7 +11,7 @@
 //   total in the 3-channel modes (plugincore/SteMemory.h);
 // - a DMA sound type (Generator::Dma): each DMA track plays a sample of the bank, its voices mixed in software into
 //   the stream like the STE module players. In 3-channel mode, eight DMA tracks follow those of the YM (tracks 5 to
-//   12 in Authentic 3ch, 9 to 16 in Dual chip), one voice each; in 32-channel mode, any track can be DMA;
+//   12 in Authentic 3ch, 9 to 16 in Multi-PSG 2), one voice each; in 32-channel mode, any track can be DMA;
 // - pitch by resampling the stream (read step = frequency of the note / frequency of the root note, nearest byte,
 //   no interpolation), the stream staying at the rate of the sample.
 #pragma once
@@ -20,10 +20,11 @@
 
 namespace stym::ymengine {
 
-// Samples of the bank: 127, as many as a Program Change reaches (eight, then 255, in earlier versions).
-inline constexpr int kDmaSlotsMax = 127;
-inline constexpr int kDmaTracks = 8;      // DMA tracks in 3-channel mode (STE machine)
-inline constexpr int kDmaRates = 4;
+// Samples of the bank: 255 (the project showing 127 by default; 127, 255 earlier, eight until
+// then).
+inline constexpr int kDmaSlotsMax = 255;
+inline constexpr int kDmaTracks = 1;      // DMA track in 3-channel mode (STE machine)
+inline constexpr int kDmaRates = 4;       // the STE's four DMA replay rates (kDmaRateHz)
 // STE rates (public STE documentation): **TO CONFIRM** on hardware (pitch test planned).
 inline constexpr std::array<double, kDmaRates> kDmaRateHz = {6258, 12517, 25033, 50066};
 inline constexpr double kDmaCentsMax = 100;  // fine tune of a slot, ± cents
@@ -36,12 +37,15 @@ struct DmaSlot {
     bool loop = false;     // the part looped while the note sounds; otherwise played once
     uint32_t start = 0, end = 0;  // part played, in frames (Start, End): ymengine::sampleSpan; end 0: to the end
     double cents = 0;  // fine tune, -100 to 100: the root note plays the sample this much higher
+    // Loop of its own, in frames: Loop start and Loop end inside the part (ymengine::loopSpan), 0 meaning
+    // the part's edge; both 0: the loop resumes at the first frame read (Start, then Oxx) as before.
+    uint32_t loopStart = 0, loopEnd = 0;
     bool operator==(const DmaSlot&) const = default;
 };
 
 // Settings of the slots (Engine::setDma).
 struct DmaParams {
-    std::array<DmaSlot, kDmaSlotsMax> slots{};
+    std::array<DmaSlot, kDmaSlotsMax> slots{};  // indexed by slot number, 0 to kDmaSlotsMax - 1
     bool operator==(const DmaParams&) const = default;
 };
 

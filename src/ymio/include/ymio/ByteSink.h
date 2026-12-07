@@ -1,5 +1,5 @@
 // STYM2149 — ymio: destination of a file written in pieces (WAV and stem exports)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // A long export is written as the render goes, without keeping the whole file in memory: bytes are appended, and a
@@ -22,8 +22,8 @@ public:
     virtual bool write(std::span<const uint8_t> bytes) = 0;
     // Absolute position, at most the size already written.
     virtual bool seek(uint64_t position) = 0;
-    virtual uint64_t position() const = 0;
-    virtual uint64_t size() const = 0;
+    virtual uint64_t position() const = 0;  // Current write position in bytes from the start of the file.
+    virtual uint64_t size() const = 0;  // Bytes written so far (the furthest position reached).
     // False once any write or seek has failed.
     virtual bool ok() const = 0;
     // Makes the written file the final one; false if the sink failed before or during the commit.
@@ -33,6 +33,7 @@ public:
 // In-memory file (tests, small exports).
 class MemorySink final : public ByteSink {
 public:
+    // Overwrites then extends `bytes` from the current position; seek() past size() fails and makes the sink not ok().
     bool write(std::span<const uint8_t> bytes) override;
     bool seek(uint64_t position) override;
     uint64_t position() const override { return pos_; }
@@ -43,8 +44,8 @@ public:
         return ok_;
     }
 
-    std::vector<uint8_t> bytes;
-    bool committed = false;
+    std::vector<uint8_t> bytes;  // the file's content, read directly by the tests and the small exports
+    bool committed = false;  // set by commit() when the sink was still ok
 
 private:
     uint64_t pos_ = 0;

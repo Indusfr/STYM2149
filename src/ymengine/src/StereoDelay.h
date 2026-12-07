@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: stereo delay of the audio output (eighth DAW test, item 98)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Delay line per side at the host rate, read with linear interpolation at a time that glides towards the one asked
@@ -35,6 +35,8 @@ public:
         dcA_ = std::exp(-2 * 3.141592653589793 * 10 / rate_);
         reset();
     }
+    // Silences the lines and the filters (the delay going live, an engine reset); the next set() takes its time
+    // without a glide. No allocation.
     void reset() noexcept {
         std::fill(lineL_.begin(), lineL_.end(), 0.0f);
         std::fill(lineR_.begin(), lineR_.end(), 0.0f);
@@ -101,7 +103,8 @@ public:
                 if (std::fabs(lpR_) < 1e-12) lpR_ = 0;
                 lineR_[w_] = float(lpR_);
             }
-            quiet_ = (lpL_ == 0 && lpR_ == 0) ? std::min(quiet_ + 1, mask_ + 1) : 0;
+            // In mono the right filter is not run: a rest of it left by a stereo block never counts.
+            quiet_ = (lpL_ == 0 && (!stereo || lpR_ == 0)) ? std::min(quiet_ + 1, mask_ + 1) : 0;
             w_ = (w_ + 1) & mask_;
             outL[i] += float(yL * level_);
             if (stereo) outR[i] += float(yR * level_);
@@ -109,14 +112,14 @@ public:
     }
 
 private:
-    std::vector<float> lineL_, lineR_;
-    uint32_t mask_ = 0, w_ = 0;
+    std::vector<float> lineL_, lineR_;  // ring buffers, a power of two long
+    uint32_t mask_ = 0, w_ = 0;         // size - 1; write position
     uint32_t quiet_ = 0;  // samples written as zeros in a row
     double rate_ = 48000;
     double d_ = -1, target_ = 0, glide_ = 0;  // time in samples, its target, glide per sample
     double fb_ = 0, lpA_ = 1, level_ = 1;  // feedback, low-pass coefficient, level of the echoes
     double lpL_ = 0, lpR_ = 0;             // states of the low-pass filters
-    double dcA_ = 0, dcInL_ = 0, dcInR_ = 0, dcOutL_ = 0, dcOutR_ = 0;
+    double dcA_ = 0, dcInL_ = 0, dcInR_ = 0, dcOutL_ = 0, dcOutR_ = 0;  // DC blocker: pole, last input and output
     bool pingPong_ = false;
 };
 

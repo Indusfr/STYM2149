@@ -1,6 +1,9 @@
 // STYM2149 — plugincore: export of the Song as a maxYMiser song (.MYS) and voiceset (.MYV)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of MaxYmExport.h. Sections: what a channel plays at a frame (Want), the maxYMiser sequences, the
+// instrument of a row, then the conversion of the whole song (convert) and the public entry points.
 #include "plugincore/MaxYmExport.h"
 
 #include <algorithm>
@@ -28,13 +31,15 @@ constexpr double kTwoStepClock = 2'457'600.0 * 40 / 393;  // a timer of two step
 constexpr double kApproxCents = 10;  // a generator played further off counts as approximate
 constexpr double kShareCents = 5;    // the timer shares the square's pitch when its rate comes within this
 constexpr uint8_t kNoteOff = ymio::kMysNoteOffRow;
-constexpr uint8_t kSpeedFx = 'S', kBreakFx = 'B';
+constexpr uint8_t kSpeedFx = 'S', kBreakFx = 'B', kMicrowireFx = 'U';
 constexpr int kFmSteps = 8;  // the steps of maxYMiser's square FM
 
 double cents(double a, double b) { return a > 0 && b > 0 ? std::abs(1200 * std::log2(a / b)) : HUGE_VAL; }
 
 // ---- A channel at a frame, as the routine has to play it ----
 
+// What one channel of the chip plays at one frame, read from the captured registers and timer effects: the target the
+// maxYMiser sequences must reproduce.
 struct Want {
     bool heard = false;
     uint8_t level = 0;      // volume 1-15 that the volume column scales (square, noise, SID)
@@ -570,6 +575,9 @@ struct Cell {
 
 std::string count(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
 
+// The whole conversion of a captured Song into a maxYMiser song and voiceset (see MaxYmExport.h): rows from the
+// sequencer steps, notes from the attacks, instruments from the frames of each note, then the checks that fill the
+// remarks.
 MaxYmExportResult convert(const SongCapture& cap, const NonParamState& x) {
     MaxYmExportResult res;
     const int frames = int(cap.frames.size());
@@ -770,6 +778,25 @@ MaxYmExportResult convert(const SongCapture& cap, const NonParamState& x) {
     const int restartEntry = x.seq.song.restartIndex();
     std::map<std::string, int> patterns;  // a pattern's rows as bytes
     int steps = 0, speed = song.speed, repeat = -1, fast = 0, slow = 0;
+    // STE bass and treble: U00-U0C and U10-U1C where they change at a row, in a free effect column (channel
+    // A's second, then B's and C's); both at the first row and at the step the song loops to, when the song has them.
+    // The LMC1992's master volume and side volumes: U80-UA0 and the pan UC0-UE0, the same way, when the song
+    // changes them (microwireLmc: what the routine's .Uwire can send for them). A change without a free column at its
+    // row is sent at the next row that has one.
+    const bool tones = std::any_of(cap.frames.begin(), cap.frames.end(),
+                                   [](const RegisterFrame& f) { return f.bass != 0 || f.treble != 0; });
+    const bool volumes = std::any_of(cap.frames.begin(), cap.frames.end(), [](const RegisterFrame& f) {
+        return f.lmcMaster != ymengine::kLmcMasterMax || f.lmcLeft != ymengine::kLmcSideMax ||
+               f.lmcRight != ymengine::kLmcSideMax;
+    });
+    // Each U state twice: the value last placed in a row (what the routine plays) and the value last wanted (the
+    // song's); INT_MIN: none yet. A wanted value not placed is sent at the next row with a free column, and each
+    // change is counted once, lost or approximate (non-regression 23/11/2026, N7).
+    struct USent {
+        int placed = INT_MIN, wanted = INT_MIN;
+    };
+    USent toneBass, toneTreble, lmcMasterU, lmcPanU;
+    int toneMoved = 0, toneLost = 0, lmcMoved = 0, lmcApprox = 0;
     bool cut = false;
     const int room = ymio::kMysSteps - 1;  // and the end step when the song does not loop
     for (int r0 = 0; r0 < rows;) {
@@ -812,6 +839,54 @@ MaxYmExportResult convert(const SongCapture& cap, const NonParamState& x) {
                 speed = sp;
             }
             if (r == r1 - 1 && r1 - r0 < ymio::kMysRows) a.effect2 = kBreakFx;
+            if (tones || volumes) {
+                const int f0 = cap.rowFrame[size_t(r)];
+                const int f1 = r + 1 < rows ? cap.rowFrame[size_t(r + 1)] : int(cap.frames.size());
+                const RegisterFrame& at = cap.frames[size_t(std::clamp(f0, 0, int(cap.frames.size()) - 1))];
+                for (int f = f0 + 1; f < f1 && f < int(cap.frames.size()); ++f) {
+                    const RegisterFrame& g = cap.frames[size_t(f)];
+                    if (tones && (g.bass != at.bass || g.treble != at.treble)) ++toneMoved;
+                    if (volumes && (g.lmcMaster != at.lmcMaster || g.lmcLeft != at.lmcLeft || g.lmcRight != at.lmcRight))
+                        ++lmcMoved;
+                }
+                const bool force = r == 0 || (r == r0 && steps == repeat);
+                // The U commands of the row: (state, value); a state that has not changed is not sent again.
+                std::vector<std::pair<USent*, int>> sends;
+                if (tones) {
+                    sends.push_back({&toneBass, (std::clamp(int(at.bass), -12, 12) / 2 * 2 + 12) / 2});
+                    sends.push_back({&toneTreble, 0x10 + (std::clamp(int(at.treble), -12, 12) / 2 * 2 + 12) / 2});
+                }
+                if (volumes) {
+                    const MicrowireLmc u = microwireLmc(at.lmcMaster, at.lmcLeft, at.lmcRight);
+                    // Once per change of the song's value, not again at each row a pending one waits (N7).
+                    if (u.approx && (force || u.master != lmcMasterU.wanted || u.pan != lmcPanU.wanted)) ++lmcApprox;
+                    sends.push_back({&lmcMasterU, u.master});
+                    sends.push_back({&lmcPanU, u.pan});
+                }
+                for (const auto& [cur, want] : sends) {
+                    const bool changed = want != cur->wanted;
+                    cur->wanted = want;
+                    if (!force && want == cur->placed) continue;
+                    const uint8_t value = uint8_t(want);
+                    bool placed = false;
+                    for (int c = 0; c < 3 && !placed; ++c)
+                        for (int slot = c == 0 ? 1 : 0; slot < 2 && !placed; ++slot) {
+                            ymio::MysRow& row = pat[size_t(c)].rows[size_t(r - r0)];
+                            uint8_t& fx = slot == 0 ? row.effect1 : row.effect2;
+                            uint8_t& param = slot == 0 ? row.param1 : row.param2;
+                            if (fx) continue;
+                            fx = kMicrowireFx;
+                            param = value;
+                            placed = true;
+                        }
+                    // Noted as sent only once placed: otherwise sent again at the next row with a free column
+                    // (review 22/11/2026, R44: the value was lost for the rest of the tune); each change of the
+                    // song's value counted once (N7).
+                    // (A forced send of a value already placed, lost at the loop point, is a loss of its own.)
+                    if (placed) cur->placed = want;
+                    else if (changed || want == cur->placed) ++toneLost;
+                }
+            }
         }
         ymio::MysStep& e = song.steps[size_t(steps)];
         bool full = false;
@@ -872,12 +947,42 @@ MaxYmExportResult convert(const SongCapture& cap, const NonParamState& x) {
     if (fmOff)
         n.push_back("FM Voice frames whose steps play approximately (x0.5, x5 or more than 8 steps): " +
                     std::to_string(fmOff) + ".");
+    if (toneMoved) n.push_back("Frames whose STE bass or treble differs from their row's: " + std::to_string(toneMoved) + ".");
+    if (toneLost)
+        n.push_back("STE bass, treble or volume changes without a free effect column: " + std::to_string(toneLost) + ".");
+    if (lmcMoved)
+        n.push_back("Frames whose STE volumes differ from their row's: " + std::to_string(lmcMoved) + ".");
+    if (lmcApprox)  // U values could not reach the setting
+        n.push_back("STE volume settings sent at their nearest U value (master below -64 dB, a side below -32 dB): " +
+                    std::to_string(lmcApprox) + ".");
+    const auto lmc = std::count_if(cap.frames.begin(), cap.frames.end(),
+                                   [](const RegisterFrame& f) { return f.lmcMix != ymengine::kLmcMixYm; });
+    if (lmc)  // frames where the STE's LMC1992 volumes are not at rest
+        n.push_back("STE mix (mxx) left out (maxYMiser has no command for it): " + std::to_string(lmc) + " frames.");
     if (cap.dma) n.push_back("STE DMA sound left out.");
     res.value = std::move(out);
     return res;
 }
 
 }  // namespace
+
+MicrowireLmc microwireLmc(int master, int left, int right) noexcept {
+    using ymengine::kLmcMasterMax, ymengine::kLmcSideMax;
+    MicrowireLmc u;
+    master = std::clamp(master, 0, kLmcMasterMax);
+    left = std::clamp(left, 0, kLmcSideMax);
+    right = std::clamp(right, 0, kLmcSideMax);
+    // The pan keeps one side at its maximum: what both sides lose goes to the master (2 dB steps all three).
+    const int lost = kLmcSideMax - std::max(left, right);
+    left += lost, right += lost, master -= lost;
+    constexpr int kMasterLow = 8, kSideLow = 4;  // the quietest settings U80 and UC0 / UE0 give
+    if (master < kMasterLow || std::min(left, right) < kSideLow) u.approx = true;
+    u.master = 0x80 + std::max(master, kMasterLow) - kMasterLow;
+    if (left == kLmcSideMax && right == kLmcSideMax) u.pan = 0xD0;
+    else if (left == kLmcSideMax) u.pan = 0xD0 + std::max(right, kSideLow) - kLmcSideMax;
+    else u.pan = 0xD0 + kLmcSideMax - std::max(left, kSideLow);
+    return u;
+}
 
 std::optional<MaxYmExportResult> exportMaxYm(const ParamValues& values, const NonParamState& extras,
                                              const std::atomic<bool>* cancel) {

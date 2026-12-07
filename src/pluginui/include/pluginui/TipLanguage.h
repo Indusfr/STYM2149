@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: languages of the tooltips and of the interface
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Tooltips are written in English in the code, the only language built in. The desktop translates each one when it
@@ -14,12 +14,13 @@
 // each line it measures or draws. In that book, the parts a line with placeholders captured are translated too, each by
 // an entry of its own ("{1} [{2}]" puts "Bass [Chip Voice]" together from "Bass" and "Chip Voice").
 //
-// Every other language is a file (seventh DAW test, item 82): a gettext PO file (the format of translation
-// tools such as Poedit) per language, read when the Options menu opens. French, German, Spanish, Portuguese and
-// Italian are the files of languages/ in the sources, installed with STYM2149 into a folder of the computer; the
-// user's own files are in the Languages folder next to the preferences. The header names the language ("Language:
-// nl", "X-Language-Name: Nederlands"); each entry gives an English line (msgid) and its translation (msgstr). The
-// entries of the interface have the context "ui" (msgctxt "ui"), the others are the tooltips'.
+// Every other language is a file (seventh DAW test, item 82): a gettext PO file (the format of translation tools
+// such as Poedit) per language, read when the editor opens and again each time the Settings window's language menus
+// open (they were in the Options menu before the Settings window). French, German, Spanish, Portuguese and
+// Italian are the files of languages/ in the sources, installed with STYM2149 into a folder of the computer; the user's
+// own files are in the Languages folder next to the preferences. The header names the language ("Language: nl",
+// "X-Language-Name: Nederlands"); each entry gives an English line (msgid) and its translation (msgstr). The entries of
+// the interface have the context "ui" (msgctxt "ui"), the others are the tooltips'.
 #pragma once
 #include <cstddef>
 #include <memory>
@@ -63,13 +64,13 @@ std::string tipLanguageCode(std::string_view id);
 
 // Translations of one language: the lines of one or more files, the first file first (a user's corrections over
 // the installed file, a regional variant over its language). The default one is English, which translates nothing.
-// MainWindow builds one when the language changes and the desktop calls translate for each tooltip, on the message
-// thread. Copies are cheap: they share the tables.
+// Languages (one per window: MainWindow, PlayerWindow) builds one when the language changes and the desktop calls
+// translate for each tooltip, on the message thread. Copies are cheap: they share the tables.
 class TipBook {
 public:
     TipBook() = default;
     explicit TipBook(const TipFile& file) : TipBook(std::vector<const TipFile*>{&file}) {}
-    explicit TipBook(const std::vector<const TipFile*>& files);
+    explicit TipBook(const std::vector<const TipFile*>& files);  // the tooltip book: the files' `lines`
     // The book of the interface texts: the "ui" lines of the files, a line taken by a pattern getting its
     // captured parts translated, each by an exact entry or a pattern (one level).
     static TipBook interfaceBook(const std::vector<const TipFile*>& files);
@@ -82,7 +83,7 @@ public:
     struct Table;  // lines of one file, by English line and by pattern
 
 private:
-    TipBook(const std::vector<const TipFile*>& files, bool interface);
+    TipBook(const std::vector<const TipFile*>& files, bool interface);  // `interface`: the files' uiLines, nested_
     // A part captured by a pattern of the interface book, translated by itself, or as it is.
     std::string part(std::string_view english) const;
 

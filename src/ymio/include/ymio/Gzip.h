@@ -1,5 +1,5 @@
 // STYM2149 — ymio: gzip members (YM-Tracker songs)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Reading: a gzip member (RFC 1952: header with its optional fields, deflate data, CRC-32 and length checked) and
@@ -22,9 +22,10 @@ std::optional<std::vector<uint8_t>> inflate(std::span<const uint8_t> in, size_t 
 
 // The data of the first gzip member of `file`, or the reason it cannot be read.
 struct GunzipResult {
-    std::optional<std::vector<uint8_t>> data;
-    std::string error;
+    std::optional<std::vector<uint8_t>> data;  // the member's content, when it could be read
+    std::string error;  // why it could not (empty on success)
 };
+// Only the first member is read (the following ones, if any, are ignored); maxBytes bounds the unpacked size.
 GunzipResult gunzip(std::span<const uint8_t> file, size_t maxBytes);
 
 // A gzip member holding `data` in stored blocks: no name, time 0, operating system "unknown" (255).

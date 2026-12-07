@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: settings of the sound a step chooses (right click on GEN, SRC or ENV)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "pluginui/StepSoundWindow.h"
 
@@ -18,17 +18,85 @@ using ymengine::Generator;
 
 namespace {
 
+using plugin::Track;
+
+// The parameters of track t that the window's controls drive for a kind of cell: GEN the SID / FM Timer
+// ratio and SID min vol, and the shape that a Sync Buzzer preset sets; SRC Period (in 3 channels, every track's: one
+// noise generator), Volume and Level; ENV Env freq and EP.
+bool mirroredParam(int index, int t, const std::array<bool, 3>& kinds, bool mode3) {
+    const auto is = [index, t](Track f) { return index == plugin::paramIndex(t, f); };
+    if (kinds[0] && (is(Track::SidRatio) || is(Track::SidVmin) || is(Track::EnvShape))) return true;
+    if (kinds[1]) {
+        if (is(Track::Volume) || is(Track::Level) || is(Track::NoisePeriod)) return true;
+        if (mode3)
+            for (int k = 0; k < plugin::kTracks; ++k)
+                if (index == plugin::paramIndex(k, Track::NoisePeriod)) return true;
+    }
+    return kinds[2] && is(Track::EnvPeriod);
+}
+
+// The fields of the track's patch that those controls change: the SID wave and its form, the FM wave, the Sync
+// Buzzer's tuning, pad, steps and shapes (GEN); Attack noise (SRC). ENV has none.
+void putBackPatch(ymengine::TrackPatch& now, const ymengine::TrackPatch& was, const std::array<bool, 3>& kinds) {
+    if (kinds[0]) {
+        now.sidWave = was.sidWave;
+        now.sidWaveLen = was.sidWaveLen;
+        now.sidForm = was.sidForm;
+        now.sidWavePhase = was.sidWavePhase;
+        now.sidWavePeriod = was.sidWavePeriod;
+        now.sidWidth = was.sidWidth;
+        now.fmWave = was.fmWave;
+        now.fmWaveLen = was.fmWaveLen;
+        now.fmScale = was.fmScale;
+        now.fmSemi = was.fmSemi;
+        now.envTuned = was.envTuned;
+        now.envRatioN = was.envRatioN;
+        now.envRatioD = was.envRatioD;
+        now.envFineCents = was.envFineCents;
+        now.ymPad = was.ymPad;
+        now.buzzShapes = was.buzzShapes;
+        now.buzzLen = was.buzzLen;
+    }
+    if (kinds[1]) now.attackNoise = was.attackNoise;
+}
+
 constexpr double kFrameW = 204.5;  // the usable width of a main window frame: the narrowest row
+// Content padding, gap between the items of a row, gap between lines (px).
 constexpr double kPad = 12, kGap = 8, kRowMargin = 6;
 constexpr double kStepGap = 4;  // between the Sync Buzzer step buttons
 
 }  // namespace
 
+// Hidden until openFor; the first size is provisional, layout fits it.
 StepSoundWindow::StepSoundWindow(MainWindow& main) : m_(main) {
     hint_.setColor(gemui::colors::kHint);
     hint_.setFace(gemui::Face::kSmall);
     none_.setFace(gemui::Face::kSmall);
     place({double(kX), double(kY), kFrameW + 2 * kPad + 2 * kInset, 120});
+    // OK and Cancel (Indus, 18/11/2026, point 9): Cancel puts back the track's settings that the cell shows,
+    // those the window's controls drive and nothing else (not the whole track and its patch).
+    okCancel_.build(*this, "step",
+                    "Cancel: put back the track's settings as they were when the window opened, then close it",
+                    [this] {
+                        okCancel_.end();
+                        kinds_.fill(false);
+                        close();
+                    },
+                    [this] {
+                        const int t = track_;
+                        const std::array<bool, 3> kinds = kinds_;
+                        const bool m3 = m_.mode3();
+                        okCancel_.putBack(m_, {[t, kinds, m3](int i) { return mirroredParam(i, t, kinds, m3); },
+                                               [t, kinds](plugin::NonParamState& now, const plugin::NonParamState& before) {
+                                                   putBackPatch(now.tracks[size_t(t)].patch,
+                                                                before.tracks[size_t(t)].patch, kinds);
+                                               }});
+                        // Its instrument follows it back (non-regression review 27/11/2026, N-UI2).
+                        m_.pullExtras();
+                        m_.syncInstrument(t);
+                        kinds_.fill(false);
+                        close();
+                    });
 }
 
 StepSoundWindow::~StepSoundWindow() { clear(); }
@@ -44,13 +112,17 @@ void StepSoundWindow::clear() {
         if (b->button.parent() == this) remove(b->button);
     for (auto& h : headings_)
         if (h->parent() == this) remove(*h);
-    for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&wave_, &none_, &fmLegend_, &hint_})
+    for (auto& l : switches_)
+        if (l->parent() == this) remove(*l);
+    for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&wave_, &none_, &fmLegend_, &hint_, &srcRule_})
         if (w->parent() == this) remove(*w);
     rows_.clear();
     buttons_.clear();
     headings_.clear();
+    switches_.clear();
 }
 
+// The controls are made again for this cell (a GEN cell of another generator shows other rows).
 void StepSoundWindow::openFor(Kind kind, int step, int value) {
     kind_ = kind;
     track_ = m_.cur_;
@@ -58,10 +130,27 @@ void StepSoundWindow::openFor(Kind kind, int step, int value) {
     value_ = value;
     clear();
     build();
+    // Cancel goes back to the track as it was when the window opened (for another cell of the same track, the first).
+    if (!isOpen() || track_ != snapTrack_) {
+        okCancel_.end();
+        kinds_.fill(false);
+    }
+    snapTrack_ = track_;
+    okCancel_.begin(m_);
+    kinds_[size_t(kind)] = true;  // Cancel puts back the settings of every kind of cell shown since
     open();
     refresh();
 }
 
+void StepSoundWindow::forget() {
+    okCancel_.end();
+    kinds_.fill(false);
+    snapTrack_ = -1;
+    close();
+}
+
+// The row's slider takes the main window's range (refresh follows it if it changes); the field keeps its own width,
+// mask and padding (spec).
 StepSoundWindow::SliderRow& StepSoundWindow::addSlider(std::string id, const char* label, gemui::Slider& src,
                                                        gemui::ValueField& srcField, gemui::Label* srcLabel,
                                                        FieldSpec spec, bool above) {
@@ -73,7 +162,7 @@ StepSoundWindow::SliderRow& StepSoundWindow::addSlider(std::string id, const cha
     r.srcField = &srcField;
     r.srcLabel = srcLabel;
     r.above = above;
-    r.slider.setRange(src.min(), src.max(), 1);
+    r.slider.setRange(src.min(), src.max(), src.step());  // Timer B's Detune by 0.1 cent
     r.slider.setTip(src.tip());
     r.label.setTip(src.tip());
     r.field.setMinChars(spec.minChars);
@@ -110,12 +199,21 @@ StepSoundWindow::ButtonItem& StepSoundWindow::addButton(std::string id, gemui::B
     b.src = &src;
     b.button.setTip(src.tip());
     b.button.setPopup(src.popup());  // the GEM shadow of a pop-up button
+    b.button.setCheckLook(src.checkLook());  // a check box stays one
     if (click) b.button.onClick = [&b, click] { click(b.button); };
     else b.button.onClick = [s = &src] { if (s->onClick) s->onClick(); };
     b.button.onContext = [s = &src](gemui::Point p) { if (s->onContext) s->onContext(p); };
     add(b.button);
     buttons_.push_back(std::move(item));
     return b;
+}
+
+SwitchLabel& StepSoundWindow::addSwitch(const char* text, gemui::Button& box) {
+    switches_.push_back(std::make_unique<SwitchLabel>(text));
+    SwitchLabel& l = *switches_.back();
+    l.bind(box);
+    add(l);
+    return l;
 }
 
 gemui::Label& StepSoundWindow::addHeading(const char* text) {
@@ -163,22 +261,6 @@ void StepSoundWindow::build() {
         lines_.push_back([&l](double x, double y) {
             l.setBox({x, y, l.naturalWidth(), 16});
             return 16.0;
-        });
-    };
-    // Buttons side by side, centred in the row.
-    const auto buttonsLine = [this](std::vector<ButtonItem*> bs) {
-        lines_.push_back([this, bs](double x, double y) {
-            double w = 0, h = 0;
-            for (ButtonItem* b : bs) {
-                w += b->button.naturalWidth() + (w > 0 ? kGap : 0);
-                h = std::max(h, double(b->button.naturalHeight()));
-            }
-            double cx = x + std::round((rowW_ - w) / 2);
-            for (ButtonItem* b : bs) {
-                b->button.setBox({cx, y, b->button.naturalWidth(), h});
-                cx += b->button.naturalWidth() + kGap;
-            }
-            return h;
         });
     };
 
@@ -279,8 +361,9 @@ void StepSoundWindow::build() {
                 return h;
             });
         } else if (gen_ == int(Generator::SyncBuzzer)) {
-            gemui::Label& tune = addHeading("Tuning");
+            // Tuning's name toggles its box, as YM Pad's and Timer B's (bug review).
             ButtonItem& tuned = addButton("buzTuned", m.buzTuned_);
+            SwitchLabel& tune = addSwitch("Tuning", tuned.button);
             const double lw = tune.naturalWidth();
             lines_.push_back([&tune, &tuned](double x, double y) {
                 const double h = tuned.button.naturalHeight();
@@ -303,25 +386,64 @@ void StepSoundWindow::build() {
                 r.labelW = lw;
                 sliderLine(r);
             }
-            buttonsLine({&addButton("buzPad", m.buzPad_),
-                         &addButton("buzPresets", m.buzPresets_, [&m](gemui::Button& b) { m.buzPresetsMenu(b); })});
-            headingLine(addHeading("Sync Buzzer steps"));
+            // YM Pad, a check box after its name at the left; Presets, a menu, at the right, as in the main window
+            // (Indus, 23/11/2026 09:03).
+            ButtonItem& pad = addButton("buzPad", m.buzPad_);
+            ButtonItem& presets =
+                addButton("buzPresets", m.buzPresets_, [&m](gemui::Button& b) { m.buzPresetsMenu(b); });
+            SwitchLabel& padLab = addSwitch("YM Pad", pad.button);
+            // A check box after its name at the left, a menu at the right (YM Pad and Presets, Timer B and its shape).
+            const auto switchMenuLine = [this](SwitchLabel& name, ButtonItem& box, ButtonItem& menu) {
+                lines_.push_back([this, &name, &box, &menu](double x, double y) {
+                    const double h = menu.button.naturalHeight(), ch = box.button.naturalHeight();
+                    name.setBox({x, y + (h - 16) / 2, name.naturalWidth(), 16});
+                    box.button.setBox(
+                        {x + name.naturalWidth() + kGap, y + std::round((h - ch) / 2), box.button.naturalWidth(), ch});
+                    const double mw = menu.button.naturalWidth();
+                    menu.button.setBox({x + rowW_ - mw, y, mw, h});
+                    return h;
+                });
+            };
+            switchMenuLine(padLab, pad, presets);
+            // Timer B, its shape and its detune, as in the GENERATOR frame (item 5 of the review: the track's every
+            // other Sync Buzzer setting is here).
+            ButtonItem& tb = addButton("buzTbOn", m.buzTbOn_);
+            ButtonItem& tbShape =
+                addButton("buzTbShape", m.buzTbShape_, [&m](gemui::Button& b) { m.buzTbShapeMenu(b); });
+            switchMenuLine(addSwitch("Timer B", tb.button), tb, tbShape);
+            SliderRow& det =
+                addSlider("buzTbDet", "Detune", m.buzTbDet_, m.buzTbDetv_, &m.labBuzTbDet_, {5, 0, ""}, false);
+            sliderLine(det);
             std::vector<ButtonItem*> steps;
             for (int k = 0; k < ymengine::kBuzzSteps; ++k)
                 steps.push_back(&addButton("buzzStep" + std::to_string(k), m.buzzStep_[size_t(k)],
                                            [&m, k](gemui::Button& b) { m.buzzStepMenu(k, b); }));
             lines_.push_back([this, steps](double x, double y) {
                 // Four buttons of the GENERATOR frame's size, centred.
-                const double bw = std::floor((kFrameW - 3 * kStepGap) / 4), bh = icons::kShapes[0].h + 8;
+                const double bw = std::floor((kFrameW - 3 * kStepGap) / 4), bh = icons::kShapes[0].bitmap().h + 8;
                 const double bx = x + std::round((rowW_ - (4 * bw + 3 * kStepGap)) / 2);
                 for (size_t k = 0; k < steps.size(); ++k)
                     steps[k]->button.setBox({bx + double(k % 4) * (bw + kStepGap), y + double(k / 4) * (bh + kStepGap),
                                              bw, bh});
-                return 2 * bh + kStepGap;
+                const double stepRows = double((steps.size() + 3) / 4);  // four rows of four
+                return stepRows * bh + (stepRows - 1) * kStepGap;
             });
-            SliderRow& len = addSlider("buzzLen", "Steps", m.buzzLen_, m.buzzLenv_, &m.labBuzzLen_, {1, 0, "9"}, false);
-            len.unit.setText(" steps");  // the widest text: the row keeps its place (refresh follows the main one)
-            sliderLine(len);
+            // Steps, then the R13 / EP switch at the end of the row, no title over the steps nor unit, as in the
+            // GENERATOR frame (item 6 of the review).
+            SliderRow& len = addSlider("buzzLen", "Steps", m.buzzLen_, m.buzzLenv_, &m.labBuzzLen_, {2, 0, "99"}, false);
+            ButtonItem& view = addButton("buzzView", m.buzzView_);
+            lines_.push_back([this, &len, &view](double x, double y) {
+                const double h = view.button.naturalHeight(), vw = view.button.naturalWidth();
+                const double ry = y + std::round((h - 16) / 2);
+                const double lw = len.label.naturalWidth(), fw = len.field.naturalWidth();
+                const double vx = x + rowW_ - vw, fx = vx - kGap - fw;
+                len.label.setBox({x, ry, lw, 16});
+                len.slider.setBox({x + lw + kGap, ry, std::max(0.0, fx - kGap - (x + lw + kGap)), 16});
+                len.field.setBox({fx, ry, fw, 16});
+                len.unit.setBox({fx + fw, ry, 0, 16});
+                view.button.setBox({vx, y, vw, h});
+                return h;
+            });
         } else {
             add(none_);
             lines_.push_back([this](double x, double y) {
@@ -332,21 +454,37 @@ void StepSoundWindow::build() {
     } else if (kind_ == Kind::Source) {
         gen_ = m.seq_.stepSound(step_).gen;
         // The cell's source, or the track's (0): what it uses (SRC menu: Tone, Noise, Tone+Noise, then the same with
-        // the envelope).
+        // the envelope, and Off).
         bool noise = false, env = false;
         if (value_ > 0) {
-            const int bits = value_ < 4 ? value_ : value_ - 4;
-            noise = (bits & 2) != 0;
-            env = value_ >= 4;
+            noise = (ymengine::seqMixBits(value_) & 2) != 0;
+            env = ymengine::seqMixEnv(value_);
         } else {
             noise = m.iv(plugin::Track::Noise) != 0;
             env = m.iv(plugin::Track::VolMode) == 1;
         }
         const bool buzzer = gen_ == int(Generator::SyncBuzzer);  // the envelope alone (restoreMix)
-        SliderRow& np = addSlider("np", "Noise period", m.np_, m.npv_, nullptr, {2, 1, ""}, true);
+        // As the SOURCE frame of the main window (Indus, 04/11/2026 03:56): the Noise title over Period and
+        // Attack, in the label column of Volume and Level, then a rule before Volume.
+        headingLine(addHeading("Noise"));
+        SliderRow& np = addSlider("np", "Period", m.np_, m.npv_, nullptr, {2, 1, ""}, false);
         np.ownDim = true;
-        np.ownDimmed = !noise || buzzer;
+        // The noise of the source, or Attack's on a source without it: both play on the noise period.
+        const bool srcNoise = noise && !buzzer;
+        np.ownDimmed = !srcNoise && m.extras_.tracks[size_t(m.cur_)].patch.attackNoise == 0;
+        np.labelW = 58;  // the label column of the SOURCE frame, px
         sliderLine(np);
+        // Attack noise: greyed on a source that plays noise already.
+        SliderRow& atk = addSlider("atk", "Attack", m.atkNoise_, m.atkNoisev_, nullptr, {2, 1, ""}, false);
+        atk.ownDim = true;
+        atk.ownDimmed = srcNoise;
+        atk.labelW = 58;
+        sliderLine(atk);
+        add(srcRule_);
+        lines_.push_back([this](double x, double y) {
+            srcRule_.setBox({x, y, rowW_, 2});
+            return 2.0;
+        });
         SliderRow& vol = addSlider("vol", "Volume", m.vol_, m.volv_, nullptr, {2, 1, ""}, false);
         vol.ownDim = true;
         vol.ownDimmed = (env && gen_ != int(Generator::Sid)) || buzzer;
@@ -357,6 +495,7 @@ void StepSoundWindow::build() {
         sliderLine(level);
     } else {
         gen_ = m.seq_.stepSound(step_).gen;
+        // ENV: the envelope frequency, then the EP (R11-R12 period) field, which has no slider of its own.
         SliderRow& ef = addSlider("ef", "Env freq", m.ef_, m.efv_, &m.labEf_, {4, 0, "999.9"}, true);
         ef.unit.setText("Hz");
         sliderLine(ef);
@@ -395,6 +534,9 @@ std::string StepSoundWindow::titleText() const {
     return t;
 }
 
+// Copies the main window's state into the mirrors: slider ranges and values (not one being dragged), field texts (not
+// one being typed), greying (the cell's own for the SRC rows), visibility of the SID wave rows, the buttons, the wave
+// grid; then the layout.
 void StepSoundWindow::refresh() {
     if (!visible()) return;
     if (m_.cur_ != track_) {  // the cell was the other track's
@@ -408,7 +550,7 @@ void StepSoundWindow::refresh() {
         if (r.src) {
             // The range too: Width goes up to Steps - 1.
             if (r.slider.min() != r.src->min() || r.slider.max() != r.src->max())
-                r.slider.setRange(r.src->min(), r.src->max(), 1);
+                r.slider.setRange(r.src->min(), r.src->max(), r.src->step());
             if (!r.held) r.slider.setValue(r.src->value());
             r.slider.setEnabled(r.ownDim ? !dimmed : r.src->enabled());  // the cell's source, not the track's
         }
@@ -424,7 +566,6 @@ void StepSoundWindow::refresh() {
         const bool shown = !r.showWith || r.showWith();
         for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&r.label, &r.slider, &r.pre, &r.field, &r.unit})
             w->setVisible(shown);
-        if (r.id == "buzzLen") r.unit.setText(m_.buzzUnit_.text());
     }
     for (auto& bp : buttons_) {
         ButtonItem& b = *bp;
@@ -433,6 +574,7 @@ void StepSoundWindow::refresh() {
         b.button.setOn(b.src->on());
         b.button.setEnabled(b.src->enabled());
     }
+    for (auto& l : switches_) l->follow();  // bound to this build's boxes
     if (wave_.parent() == this && gen_ == int(Generator::Fm)) {
         wave_.copyScale(m_.fmWave_);  // its scale
         wave_.setState(m_.fmWave_.state());
@@ -453,6 +595,7 @@ void StepSoundWindow::layout() {
     double y = o.y + kPad;
     for (size_t i = 0; i < lines_.size(); ++i)
         y += lines_[i](o.x + kPad, y) + (i + 1 < lines_.size() ? kRowMargin : 0);
+    y = okCancel_.layout(o.x + kPad, o.x + kPad + rowW_, y + kPad, 24);
     const double w = rowW_ + 2 * kPad + 2 * kInset, h = y + kPad - b.y + kInset;
     if (std::abs(h - b.h) > 0.5 || std::abs(w - b.w) > 0.5) {
         place({double(b.x), double(b.y), w, h});
@@ -489,6 +632,9 @@ std::optional<Rect> StepSoundWindow::rectOf(std::string_view id) const {
     if (id == "stepWin") return bounds();
     if (id == "stepWave" && wave_.parent() == this && wave_.visible()) return wave_.bounds();
     if (id == "stepNone" && none_.parent() == this) return none_.bounds();
+    if (id == "stepRule" && srcRule_.parent() == this) return srcRule_.bounds();
+    if (id == "stepCancel") return okCancel_.cancelButton().bounds();
+    if (id == "stepOk") return okCancel_.okButton().bounds();
     auto* self = const_cast<StepSoundWindow*>(this);
     const auto shown = [](const gemui::Widget& w) {
         return w.showing() ? std::optional<Rect>(w.bounds()) : std::nullopt;

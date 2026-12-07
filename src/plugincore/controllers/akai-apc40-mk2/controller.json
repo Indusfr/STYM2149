@@ -1,0 +1,110 @@
+{
+  "format": 1,
+  "id": "akai-apc40-mk2",
+  "name": "APC40 mkII",
+  "vendor": "Akai",
+  "ports": {
+    "in": [
+      "APC40 mkII"
+    ],
+    "out": [
+      "APC40 mkII"
+    ]
+  },
+  "init": [
+    "F0 47 7F 29 60 00 04 41 09 07 01 F7"
+  ],
+  "map": [
+    {
+      "key": "CC7",
+      "id": "mixFad0",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad1",
+      "range": true,
+      "channel": 2
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad2",
+      "range": true,
+      "channel": 3
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad3",
+      "range": true,
+      "channel": 4
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad4",
+      "range": true,
+      "channel": 5
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad5",
+      "range": true,
+      "channel": 6
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad6",
+      "range": true,
+      "channel": 7
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad7",
+      "range": true,
+      "channel": 8
+    },
+    {
+      "key": "Note91",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "Note93",
+      "id": "cmd:record"
+    }
+  ],
+  "grid": {
+    "rows": 5,
+    "cols": 8,
+    "channel": 1,
+    "notes": {
+      "first": 0,
+      "rowStep": 8
+    },
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 10
+  }
+}

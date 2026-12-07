@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading Oktalyzer modules
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/Okt.h"
 
@@ -45,6 +45,7 @@ private:
     std::span<const uint8_t> b_;
 };
 
+// A failed parse with its message.
 XmParseResult fail(std::string e) {
     XmParseResult r;
     r.error = std::move(e);
@@ -93,10 +94,15 @@ void effect(XmModule& m, XmCell& x, uint8_t fx, uint8_t param) {
 
 }  // namespace
 
+// An Oktalyzer module starts with "OKTASONG".
 bool looksLikeOkt(std::span<const uint8_t> file) noexcept {
     return file.size() >= 8 && std::memcmp(file.data(), "OKTASONG", 8) == 0;
 }
 
+// After "OKTASONG", IFF-like chunks: a 4-letter name and a big-endian 32-bit size, then the data. CMOD: 4 words, one
+// per Amiga channel (non-zero: split into two voices). SAMP: 32-byte sample headers. SPEE: initial speed. PLEN: song
+// length. PATT: the orders. PBOD: one per pattern (row count, then 4-byte cells: note, sample, effect, parameter).
+// SBOD: the data of one sample.
 XmParseResult parseOkt(std::span<const uint8_t> file) {
     const Reader r(file);
     if (!looksLikeOkt(file)) return fail("Not an OKT module.");
@@ -151,6 +157,7 @@ XmParseResult parseOkt(std::span<const uint8_t> file) {
     if (m.order.empty()) return fail("Corrupt OKT module.");
 
     // Patterns: rows, then 4 bytes per cell, channel after channel.
+    const size_t sampleCount = std::min<size_t>(samp.size / kSampleHeader, kMaxSamples);
     for (const Chunk& c : pbod) {
         XmPattern pat;
         pat.rows = c.size >= 2 ? std::clamp<int>(r.u16(c.at), 1, kMaxRows) : 64;
@@ -161,7 +168,9 @@ XmParseResult parseOkt(std::span<const uint8_t> file) {
                 const size_t at = c.at + 2 + k * kCellBytes;
                 XmCell& x = pat.cells[k];
                 const uint8_t note = r.u8(at);
-                if (note >= 1 && note <= 36) {
+                // A sample number past the module's samples (255 read as 0, « no instrument », before) drops the
+                // note.
+                if (note >= 1 && note <= 36 && r.u8(at + 1) < sampleCount) {
                     x.note = uint8_t(note + 36);  // note 13, C-2: the XM C-4
                     x.instrument = uint8_t(r.u8(at + 1) + 1);
                     // A split channel plays its notes at full volume, the sample's volume aside.
@@ -172,15 +181,26 @@ XmParseResult parseOkt(std::span<const uint8_t> file) {
         }
         m.patterns.push_back(std::move(pat));
     }
+    // A missing pattern plays an empty one of 64 rows, added once (as in the XM).
+    const size_t known = m.patterns.size();
     for (uint8_t& o : m.order)
-        if (o >= m.patterns.size()) o = 0;
+        if (o >= known) {  // o is a byte: known < 256 here
+            if (m.patterns.size() == known) {
+                XmPattern empty;
+                empty.cells.assign(size_t(empty.rows) * size_t(m.channels), XmCell{});
+                m.patterns.push_back(std::move(empty));
+            }
+            o = uint8_t(known);
+        }
 
     // Samples: 32-byte headers; the data of each sample that has a length, in order, one SBOD each.
-    const size_t samples = std::min<size_t>(samp.size / kSampleHeader, kMaxSamples);
+    const size_t samples = sampleCount;
     size_t data = 0;
     for (size_t i = 0; i < samples; ++i) {
         const size_t h = samp.at + i * kSampleHeader;
         XmInstrument ins;
+        // Sample header: name (20 bytes), length (32-bit), repeat start and length in words at 24 and 26, volume at
+        // 28.
         ins.name = r.text(h, 20);
         XmSample s;
         s.name = ins.name;

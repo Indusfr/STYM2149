@@ -1,0 +1,72 @@
+{
+  "format": 1,
+  "id": "ni-maschine-studio",
+  "name": "Maschine Studio (MIDI mode)",
+  "vendor": "Native Instruments",
+  "ports": {
+    "in": [
+      "Maschine Studio"
+    ],
+    "out": [
+      "Maschine Studio"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC14",
+      "id": "vol",
+      "range": true
+    },
+    {
+      "key": "CC15",
+      "id": "ef",
+      "range": true
+    },
+    {
+      "key": "CC16",
+      "id": "np",
+      "range": true
+    },
+    {
+      "key": "CC17",
+      "id": "vibDepth",
+      "range": true
+    },
+    {
+      "key": "CC18",
+      "id": "vibRate",
+      "range": true
+    },
+    {
+      "key": "CC19",
+      "id": "chLevel",
+      "range": true
+    },
+    {
+      "key": "CC20",
+      "id": "atkNoise",
+      "range": true
+    },
+    {
+      "key": "CC21",
+      "id": "glide",
+      "range": true
+    }
+  ],
+  "grid": {
+    "rows": 4,
+    "cols": 4,
+    "channel": 1,
+    "notes": {
+      "first": 36,
+      "rowStep": 4
+    },
+    "colors": {
+      "off": 0,
+      "clip": 40,
+      "playing": 127,
+      "queued": 127,
+      "stopping": 20
+    }
+  }
+}

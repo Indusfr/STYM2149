@@ -1,5 +1,5 @@
 // STYM2149 — ymseq: sequencer tables (scales, figures, resolutions, time signatures, names)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Values and labels of the prototype (SCALES, FIGS, RESOS, SIGS, DRUMNAMES, SLIDE_CURVES, EUCLID_NAMES), in the same
@@ -20,7 +20,7 @@ struct Scale {
     std::array<int8_t, 12> degrees;  // the first `count` entries are used, in ascending order
     uint8_t count;  // 0: Off
 };
-inline constexpr int kScaleCount = 26;
+inline constexpr int kScaleCount = 26;  // entries of kScales, Off included (index 0)
 extern const std::array<Scale, kScaleCount> kScales;
 
 // 12-bit mask of the scale's degrees (the prototype's scaleMask); 0 for Off.
@@ -37,10 +37,10 @@ int snapTransposed(int absNote, int semis, int scale, int root, bool snap) noexc
 // the prototype does not have, comes after 1/32: the figures after it are one index further than in the prototype.
 // 1/32T, the note of the 1/32T resolution, comes last, after the other triplets.
 struct Figure {
-    std::string_view name;
-    double beats;
+    std::string_view name;  // menu label
+    double beats;           // duration in quarter notes; 0 = one step
 };
-inline constexpr int kFigureCount = 15;
+inline constexpr int kFigureCount = 15;  // entries of kFigures
 extern const std::array<Figure, kFigureCount> kFigures;
 inline constexpr std::array<int, 3> kFigureSeps = {1, 8, 11};  // after Step, before dotted, before triplets
 
@@ -51,7 +51,7 @@ struct Resolution {
     std::string_view label;  // button label ("1/16")
     double stepsPerBeat;     // steps per quarter note: 4 for 1/16, 1.5 for 1/4T
 };
-inline constexpr int kResolutionCount = 9;
+inline constexpr int kResolutionCount = 9;  // entries of kResolutions (= ymengine::kSeqResolutions)
 extern const std::array<Resolution, kResolutionCount> kResolutions;
 inline constexpr std::array<int, kResolutionCount> kResolutionOrder = {0, 1, 2, 3, 7, 4, 5, 6, 8};  // menu order
 inline constexpr int kResolutionSep = 5;  // separator before the triplets (position in kResolutionOrder)
@@ -59,10 +59,10 @@ inline constexpr int kDefaultResolution = 2;  // 1/16
 
 // Time signatures (SIGS).
 struct Signature {
-    std::string_view name;
-    uint8_t numerator, denominator;
+    std::string_view name;            // menu label ("4/4")
+    uint8_t numerator, denominator;   // beats per bar; the note that counts as a beat (4: quarter, 8: eighth)
 };
-inline constexpr int kSignatureCount = 12;
+inline constexpr int kSignatureCount = 12;  // entries of kSignatures
 extern const std::array<Signature, kSignatureCount> kSignatures;
 inline constexpr int kDefaultSignature = 2;  // 4/4
 
@@ -94,17 +94,17 @@ extern const std::array<std::string_view, 8> kDrumFullNames;
 
 // Slide curves (SLIDE_CURVES, SLIDE_SHORT) and menu separators (SLIDE_SEPS, a separator before each of these
 // indices). The index is the value of the CRV row.
-extern const std::array<std::string_view, 13> kSlideCurveNames;
-extern const std::array<std::string_view, 13> kSlideCurveShort;
-inline constexpr std::array<int, 4> kSlideCurveSeps = {4, 7, 9, 12};
+extern const std::array<std::string_view, 14> kSlideCurveNames;
+extern const std::array<std::string_view, 14> kSlideCurveShort;
+inline constexpr std::array<int, 5> kSlideCurveSeps = {4, 7, 9, 12, 13};  // menu separator before these indices
 
 // Known traditional Euclidean rhythms (EUCLID_NAMES, in the prototype's order): name of E(pulses, steps), empty
 // otherwise. The table also fills the Rhythms menu of the Euclidean generator (twelfth DAW test, item 157).
 struct EuclidRhythm {
-    int pulses, steps;
-    std::string_view name;
+    int pulses, steps;      // E(pulses, steps)
+    std::string_view name;  // the tradition it is known from
 };
 extern const std::array<EuclidRhythm, 23> kEuclidRhythms;
-std::string_view euclidName(int pulses, int steps) noexcept;
+std::string_view euclidName(int pulses, int steps) noexcept;  // its name in kEuclidRhythms, empty if none
 
 }  // namespace stym::ymseq

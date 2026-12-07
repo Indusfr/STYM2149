@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading and writing maxYMiser songs (.MYS) and voicesets (.MYV)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/MaxYm.h"
 
@@ -11,6 +11,9 @@ namespace stym::ymio {
 
 namespace {
 
+// Offsets of the layouts described in MaxYm.h. MYS: magic (8), editor header (64), song table (256 × 4), length,
+// repeat, patterns. MYV: 8 digidrum addresses (32), magic (8), 32 instruments × 64, 8 digidrum entries × 4,
+// sequences.
 constexpr char kMysMagic[] = "MYM0TRAK";
 constexpr char kMyvMagic[] = "MYM1INST";
 constexpr char kDigiMagic[] = "MYM1DIGI";
@@ -22,6 +25,7 @@ constexpr size_t kMyvDigiInfo = kMyvInst + 2048;  // digidrum lengths
 constexpr size_t kMyvSeq = kMyvDigiInfo + 32;     // first sequence
 constexpr size_t kSeqBytes = 128;
 
+// Big-endian (68000) fields; no bound check: the callers check the size first.
 uint16_t be16(std::span<const uint8_t> b, size_t at) { return uint16_t(b[at] << 8 | b[at + 1]); }
 uint32_t be32(std::span<const uint8_t> b, size_t at) { return uint32_t(be16(b, at)) << 16 | be16(b, at + 2); }
 void put16(std::vector<uint8_t>& out, size_t at, uint16_t v) {
@@ -42,6 +46,8 @@ MaxYmResult<T> fail(std::string e) {
 
 }  // namespace
 
+// The whole file must be patterns of whole 64-row groups up to its end; then the header, the song's pattern numbers
+// and the rows' instrument and volume are checked.
 MaxYmResult<MysSong> parseMys(std::span<const uint8_t> file) {
     if (file.size() < kMysPatterns || std::memcmp(file.data(), kMysMagic, 8) != 0)
         return fail<MysSong>("Not a maxYMiser song (.MYS).");
@@ -82,6 +88,8 @@ MaxYmResult<MysSong> parseMys(std::span<const uint8_t> file) {
     return {s, {}};
 }
 
+// Instruments, then sequences of 128 bytes until "MYM1DIGI", then the digidrums at the addresses of the file's head
+// (which must point after that signature).
 MaxYmResult<MyvVoiceset> parseMyv(std::span<const uint8_t> file) {
     if (file.size() < kMyvSeq || std::memcmp(file.data() + 32, kMyvMagic, 8) != 0)
         return fail<MyvVoiceset>("Not a maxYMiser voiceset (.MYV).");
@@ -121,6 +129,8 @@ MaxYmResult<MyvVoiceset> parseMyv(std::span<const uint8_t> file) {
     return {v, {}};
 }
 
+// Header and song table, then each pattern packed: a row is written (8 bytes) when it is the first one or not empty,
+// its last byte counting the empty rows skipped after it.
 std::vector<uint8_t> writeMys(const MysSong& song) {
     std::vector<uint8_t> out(kMysPatterns, 0);
     std::memcpy(out.data(), kMysMagic, 8);
@@ -150,6 +160,8 @@ std::vector<uint8_t> writeMys(const MysSong& song) {
     return out;
 }
 
+// Instruments, at least one sequence, "MYM1DIGI", then the digidrums, their addresses and lengths written in the
+// head.
 std::vector<uint8_t> writeMyv(const MyvVoiceset& voices) {
     const size_t sequences = std::clamp<size_t>(voices.sequences.size(), 1, kMyvMaxSequences);
     const size_t digi = kMyvSeq + kSeqBytes * sequences;
@@ -189,6 +201,7 @@ struct Block {
     char kind;  // 'I' voiceset, 'O' voiceset of the older layout, 'T' song, 'D' digidrums
 };
 
+// Every maxYMiser signature in the image, in file order (a byte-by-byte scan: the blocks are not aligned).
 std::vector<Block> blocksIn(std::span<const uint8_t> b) {
     static constexpr std::pair<const char*, char> kinds[] = {
         {kMyvMagic, 'I'}, {"MYM0INST", 'O'}, {kMysMagic, 'T'}, {kDigiMagic, 'D'}};
@@ -256,6 +269,7 @@ std::vector<uint8_t> songAt(std::span<const uint8_t> b, size_t trak, size_t end)
 
 }  // namespace
 
+// Each block ends where the next one starts; a song takes the last voiceset read before it.
 std::vector<MaxYmSong> maxYmSongsIn(std::span<const uint8_t> image) {
     const std::vector<Block> blocks = blocksIn(image);
     std::vector<MaxYmSong> out;

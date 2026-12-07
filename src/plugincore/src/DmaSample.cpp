@@ -1,9 +1,12 @@
 // STYM2149 — plugincore: sample of the STE DMA track
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of DmaSample.h: audio files to signed 8-bit DMA samples, resampling, and the DMA window's tools.
 #include "plugincore/DmaSample.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "plugincore/Digidrum.h"
@@ -78,14 +81,56 @@ void dmaGain(std::vector<int8_t>& bytes, double db) noexcept {
     for (int8_t& b : bytes) b = int8_t(std::clamp(std::floor(b * g + 0.5), -128.0, 127.0));
 }
 
-void dmaTool(std::vector<int8_t>& bytes, bool stereo, unsigned channels, DmaTool tool, double db) {
-    auto apply = [tool, db](std::vector<int8_t>& s) {
+int dmaAdvisedRate(std::span<const int8_t> bytes, bool stereo, int rate) {
+    rate = std::clamp(rate, 0, ymengine::kDmaRates - 1);
+    const size_t ch = stereo ? 2 : 1, frames = bytes.size() / ch;
+    if (frames == 0) return rate;
+    std::array<std::vector<int8_t>, 2> side;
+    double energy = 0;
+    for (size_t c = 0; c < ch; ++c) {
+        side[c].resize(frames);
+        for (size_t f = 0; f < frames; ++f) {
+            side[c][f] = bytes[f * ch + c];
+            energy += double(side[c][f]) * side[c][f];
+        }
+    }
+    if (energy == 0) return 0;
+    const double allowed = std::max(energy * 1e-3, double(frames * ch) * 0.5);
+    const double hz = ymengine::kDmaRateHz[size_t(rate)];
+    for (int k = 0; k < rate; ++k) {
+        double loss = 0;
+        for (size_t c = 0; c < ch; ++c) {
+            // Forward then backward: no phase shift, only what the low-pass takes away is lost.
+            std::vector<int8_t> f = side[c];
+            digiLowPass(f, hz, ymengine::kDmaRateHz[size_t(k)] / 2);
+            std::reverse(f.begin(), f.end());
+            digiLowPass(f, hz, ymengine::kDmaRateHz[size_t(k)] / 2);
+            std::reverse(f.begin(), f.end());
+            for (size_t i = 0; i < frames; ++i) loss += double(f[i] - side[c][i]) * (f[i] - side[c][i]);
+        }
+        if (loss <= allowed) return k;
+    }
+    return rate;
+}
+
+void dmaSwapSides(std::vector<int8_t>& bytes) noexcept {
+    for (size_t i = 0; i + 1 < bytes.size(); i += 2) std::swap(bytes[i], bytes[i + 1]);
+}
+
+void dmaTool(std::vector<int8_t>& bytes, bool stereo, unsigned channels, DmaTool tool, double db, double rateHz) {
+    auto apply = [tool, db, rateHz](std::vector<int8_t>& s) {
         switch (tool) {
         case DmaTool::Normalize: digiNormalize(s); break;
         case DmaTool::Reverse: digiReverse(s); break;
         case DmaTool::FadeOut: digiFadeOut(s); break;
         case DmaTool::Sign: dmaSign(s); break;
         case DmaTool::Gain: dmaGain(s, db); break;
+        case DmaTool::FadeIn: digiFadeIn(s); break;  // tools added
+        case DmaTool::Invert:
+            for (int8_t& b : s) b = int8_t(std::min(127, -int(b)));
+            break;
+        case DmaTool::LowPass: digiLowPass(s, rateHz, db); break;
+        case DmaTool::HighPass: digiHighPass(s, rateHz, db); break;
         }
     };
     channels &= 3u;

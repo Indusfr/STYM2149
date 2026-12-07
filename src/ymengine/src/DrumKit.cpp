@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: drum kit of the Chipdrum generator
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Transcription of the formulas of the prototype (worklet: buildDrums, buildChipDrums; page: KIT_BANKS), in the
@@ -62,7 +62,7 @@ std::span<const ChipDrumFrame> DrumKit::frames(int slot) const noexcept {
     return {frames_[size_t(slot)].data(), frameCount_[size_t(slot)]};
 }
 
-void DrumKit::build(const KitParams& kit, uint32_t vblHz, ymcore::MasterClock clock) noexcept {
+void DrumKit::build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClock clock) noexcept {
     const DrumParams& kick = kit.inst[0];
     const DrumParams& snare = kit.inst[1];
     const DrumParams& clap = kit.inst[2];
@@ -125,7 +125,7 @@ void DrumKit::build(const KitParams& kit, uint32_t vblHz, ymcore::MasterClock cl
     fill(7, drumTom(tom2, ph3));
 
     // ---- VBL frames (3-channel mode): tone period, noise, mixer, volume.
-    const double F = vblHz ? double(vblHz) : 50.0;
+    const double F = vblMilliHz ? double(vblMilliHz) / 1000.0 : 50.0;
     const double toneClock = clock.hz() / 16;  // 125 000 Hz at 2 MHz, like the prototype
     // tp: tone period of f (20 Hz at least); q: 4-bit volume; nf: frames until exp(−t × dec) falls to exp(−3),
     // about 5 % (2 to 48 frames).

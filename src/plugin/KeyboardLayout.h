@@ -1,5 +1,5 @@
 // STYM2149 — plugin: layout of the system keyboard, for Auto in Settings > Keyboard layout
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The prototype read the characters of the physical keys (navigator.keyboard.getLayoutMap). The editor asks the
@@ -10,9 +10,10 @@
 
 namespace stym::plugin {
 
-// "qwerty", "azerty" or "qwertz".
+// "qwerty", "azerty" or "qwertz". Message thread; asks the OS each time it is called (cheap), "qwerty" when the
+// platform cannot tell.
 std::string systemKeyboardLayout();
 // The layout named by the characters at the places of Q and Y (lower or upper case; 0: unknown).
-std::string layoutOfKeys(char32_t atQ, char32_t atY);
+std::string layoutOfKeys(char32_t atQ, char32_t atY);  // pure; testable without a keyboard
 
 }  // namespace stym::plugin

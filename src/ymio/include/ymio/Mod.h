@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading MOD modules
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // ProTracker MOD format, from its public description (the ProTracker 2.x documentation, "MOD format" texts): title
@@ -19,7 +19,7 @@
 
 namespace stym::ymio {
 
-inline constexpr int kModMaxChannels = 32;
+inline constexpr int kModMaxChannels = 32;  // "32CH" modules: the most channels a MOD signature names
 inline constexpr double kAmigaPalClock = 3546895;  // Paula's clock on a PAL Amiga: rate = clock / period
 inline constexpr int kModC2Period = 428;            // ProTracker's C-2, the XM C-4
 

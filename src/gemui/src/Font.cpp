@@ -1,7 +1,11 @@
 // STYM2149 — gemui: GEM font
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Glyph lookup and text metrics over the tables FontData.cpp reads from the BDF files of the Assets folder (Font.h).
 #include "gemui/Font.h"
+
+#include "gemui/Look.h"
 
 #include <algorithm>
 #include <cmath>
@@ -50,15 +54,24 @@ char32_t nextCodepoint(std::string_view s, size_t& pos) noexcept {
 
 namespace {
 // Glyph sets of the 8×16 font in use (useSizes); a process-wide setting, changed only by gemshot.
-const fontdata::Size* gSizes = fontdata::kSizes;
+const fontdata::Size* gSizes = nullptr;  // nullptr: the fonts of the Assets folder (fontdata::data)
 }  // namespace
 
-void Font::useSizes(const fontdata::Size* sizes) noexcept { gSizes = sizes ? sizes : fontdata::kSizes; }
+void Font::useSizes(const fontdata::Size* sizes) noexcept { gSizes = sizes; }
 
 const fontdata::Size& Font::size(int px) noexcept {
+    // Above the 8×8 font, the 8×16 font at its own size only (Indus, 02/12/2026: « Les caractères sont 6x6, 8x8 et
+    // 8x16. Il ne doit pas y avoir de tailles intermédiaires »): 13 to 15 px are drawn at 16, glyphs and
+    // advances; their line box stays the size's (lineBox, ascent), so that no box moves. The prototype's sizes
+    // (gemshot) and the prototype's look keep theirs.
+    if (!gSizes && px > fontdata::k8x8MaxPx && !prototypeLook()) px = 16;
+    return boxSize(px);
+}
+
+const fontdata::Size& Font::boxSize(int px) noexcept {
     // The table holds 8 to 16 px in order; other sizes take the nearest end.
     const int i = px < 8 ? 0 : px > 16 ? 8 : px - 8;
-    return gSizes[i];
+    return gSizes ? gSizes[i] : fontdata::data().sizes[i];
 }
 
 const uint16_t* Font::rows(int px, int index, int quarter, int* shift) noexcept {
@@ -71,12 +84,12 @@ Font::Raster Font::raster(int px, int index, int quarter, Face face) noexcept {
     Raster r;
     switch (cell(px, face)) {
     case 6:
-        r.rows8 = fontdata::k6x6[index];
+        r.rows8 = fontdata::data().s6x6[index];
         r.count = fontdata::k6x6Rows;
         r.top = fontdata::k6x6Top;
         return r;
     case 8:
-        r.rows8 = fontdata::k8x8[index];
+        r.rows8 = fontdata::data().s8x8[index];
         r.count = fontdata::k8x8Rows;
         r.top = fontdata::k8x8Top;
         return r;
@@ -89,8 +102,8 @@ Font::Raster Font::raster(int px, int index, int quarter, Face face) noexcept {
 }
 
 Font::LineBox Font::lineBox(std::string_view utf8, int px, Face face) noexcept {
-    utf8 = uiText(utf8);  // the text drawn, in the interface language
-    const fontdata::Size& f = size(px);
+    utf8 = uiTextOrSame(utf8);  // the text drawn, in the interface language
+    const fontdata::Size& f = boxSize(px);
     LineBox box{int(std::floor(f.asc64 / 64.0 + 0.5)), int(std::floor(f.desc64 / 64.0 + 0.5))};
     if (cell(px, face)) return box;
     // One character outside the GEM font is enough: the line also takes the fallback font's ascent and descent
@@ -123,12 +136,12 @@ int Font::glyph(char32_t c) noexcept {
     }
     // Fallback font (FontData.h): ♪, •, keyboard key legends, accented letters of the tooltips.
     for (int i = 0; i < fontdata::kFallbackCount; ++i)
-        if (fontdata::kFallbackCodes[i] == c) return fontdata::kFallbackFirst + i;
+        if (fontdata::data().fallbackCodes[i] == c) return fontdata::kFallbackFirst + i;
     return '?' - 0x20;
 }
 
 int Font::length(std::string_view utf8) noexcept {
-    utf8 = uiText(utf8);
+    utf8 = uiTextOrSame(utf8);
     int n = 0;
     for (size_t pos = 0; pos < utf8.size(); ++n) nextCodepoint(utf8, pos);
     return n;
@@ -140,7 +153,7 @@ double Font::advance(char32_t c, int px, Face face) noexcept {
 }
 
 double Font::width(std::string_view utf8, int px, double letterSpacing, Face face) noexcept {
-    utf8 = uiText(utf8);
+    utf8 = uiTextOrSame(utf8);
     double w = 0;
     for (size_t pos = 0; pos < utf8.size();) w += advance(nextCodepoint(utf8, pos), px, face) + letterSpacing;
     return w;

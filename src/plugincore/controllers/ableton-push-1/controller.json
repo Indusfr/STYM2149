@@ -1,0 +1,132 @@
+{
+  "format": 1,
+  "id": "ableton-push-1",
+  "name": "Push 1 (User mode)",
+  "vendor": "Ableton",
+  "ports": {
+    "in": [
+      "Ableton Push"
+    ],
+    "out": [
+      "Ableton Push"
+    ]
+  },
+  "init": [
+    "F0 47 7F 15 62 00 01 01 F7"
+  ],
+  "exit": [
+    "F0 47 7F 15 62 00 01 00 F7"
+  ],
+  "map": [
+    {
+      "key": "CC71",
+      "id": "mixFad0",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC72",
+      "id": "mixFad1",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC73",
+      "id": "mixFad2",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC74",
+      "id": "mixFad3",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC75",
+      "id": "mixFad4",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC76",
+      "id": "mixFad5",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC77",
+      "id": "mixFad6",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC78",
+      "id": "mixFad7",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC85",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "CC86",
+      "id": "cmd:record"
+    },
+    {
+      "key": "CC119",
+      "id": "cmd:undo"
+    },
+    {
+      "key": "CC44",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC45",
+      "id": "cmd:nextTrack"
+    },
+    {
+      "key": "CC46",
+      "id": "cmd:prevPattern"
+    },
+    {
+      "key": "CC47",
+      "id": "cmd:nextPattern"
+    }
+  ],
+  "grid": {
+    "rows": 8,
+    "cols": 8,
+    "channel": 1,
+    "notes": {
+      "first": 36,
+      "rowStep": 8
+    },
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ]
+  }
+}

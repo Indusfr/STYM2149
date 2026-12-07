@@ -1,13 +1,14 @@
 // STYM2149 — pluginui: instrument sequences of the focused track, a part of the Modulation window
 // (fifth DAW test)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // A STYM2149 addition (the prototype has none), inside the Modulation table that it extends, between its pitch rows
 // and its NSE and VOL rows (sixth DAW test, item 72): same columns (steps of 10 px spaced by 1 px), played
 // with it (on/off, length, loop and rate of the table). Its settings below the table.
-// Rows: PER (tone period offset), NP (noise period), MIX (channel mode 0 to 7), GEN (generator), FIX (fixed note),
-// then OUT, the pitch played at each step by a C4 (YM-Tracker preview, Y43). Settings: fixed note, detune, analog
+// Rows: PER (tone period offset), VIB (the chip vibrato's cycle), NP (noise period), MIX (channel mode 0 to
+// 7), GEN (generator), FIX (fixed note),
+// ENV (envelope period in semitones), then OUT, the pitch played at each step by a C4 (YM-Tracker preview, Y43). Settings: fixed note, detune, analog
 // randomness, hard sync, linked instrument, pitch matrix, vibrato table generator (written into PER). Each setting is
 // one undo step of the track. Until the fifth DAW test this was the Sequences window (Edit > Sequences, Ctrl+L).
 #pragma once
@@ -26,25 +27,40 @@ namespace stym::pluginui {
 class MainWindow;
 
 // Rows of the panel: 20 px label column then 64 columns of 10 px spaced by 1 px (those of #orngrid). PER: bars on
-// either side of the middle (41 px); NP: bar rising from the bottom (23 px); MIX, GEN and FIX: 11 px cells; OUT
+// either side of the middle (41 px); VIB (17 px): the 32 steps of the sound's chip vibrato, bars on either
+// side of the middle, as tall as the largest step of the cycle (7 units at least); NP: bar rising from the bottom
+// (23 px); MIX, GEN and FIX: 11 px cells; ENV
+// (23 px): bars on either side of the middle, ±48 semitones over the half height; EPR (23 px): bars
+// on either side of the middle, ±127 envelope period units over the half height; TMR (23 px): bars on either
+// side of the middle, ±4800 cents of the timer's own rate over the half height; SDP (23 px): bars on either
+// side of the middle, ±15 levels of the SID's low steps over the half height; BFM (23 px): bars on either
+// side of the middle, ±24 semitones of the buzzer FM's steps over the half height; OUT
 // (23 px, read only): a line at the step's pitch offset, ±12 semitones over the height of the cell. Beyond the
-// length of the table, the cells are faded as in #orngrid.
+// length of the table, the cells are faded as in #orngrid. 64 of the 128 steps show at once, from State::first, as
+// in OrnGrid.
 // Like OrnGrid, the grid draws a copy of the rows (State, given by SequencesPanel::refresh) and writes nothing itself:
 // the mouse calls the callbacks below.
 class SeqRowsGrid : public gemui::Widget {
 public:
-    static constexpr int kSteps = ymengine::kOrnamentSteps;
+    static constexpr int kSteps = ymengine::kOrnamentSteps, kVisible = 64;
     static constexpr int kLabelW = 20, kCellW = 10, kGap = 1;
-    static constexpr int kPerH = 41, kNpH = 23, kCellH = 11;
-    static constexpr int kWidth = kLabelW + kSteps * (kCellW + kGap);  // 724
-    enum class Row : uint8_t { Period, Noise, Mix, Gen, Fix, Out };  // from top to bottom
-    static constexpr int kRowCount = 6;
-    static constexpr std::array<int, kRowCount> kRowH = {kPerH, kNpH, kCellH, kCellH, kCellH, kNpH};  // by Row
-    static constexpr int kHeight = kPerH + 2 * kNpH + 3 * kCellH + 5 * kGap;  // 125
+    static constexpr int kPerH = 41, kNpH = 23, kCellH = 11, kVibH = 17;
+    static constexpr int kWidth = kLabelW + kVisible * (kCellW + kGap);  // 724
+    // Top to bottom. ChipVib (Indus, 03/12/2026 10:30, the chip vibrato a row of the table, which can run on
+    // its own): the cycle of TrackPatch::chipVib, its own 32 steps at most, under PER, whose unit it shares.
+    enum class Row : uint8_t { Period, ChipVib, Noise, Mix, Gen, Fix, Env, EnvPer, Timer, SidDepth, BuzzFm, Out };
+    static constexpr int kRowCount = 12;
+    static constexpr std::array<int, kRowCount> kRowH = {kPerH, kVibH, kNpH, kCellH, kCellH, kCellH,
+                                                         kNpH,  kNpH,  kNpH, kNpH,   kNpH,   kNpH};  // by Row
+    static constexpr int kHeight = kPerH + kVibH + 7 * kNpH + 3 * kCellH + 11 * kGap;  // 263
+    static constexpr int kVibSteps = ymengine::kChipVibSteps;  // the VIB row's cells
 
+    // Everything the grid draws, a copy taken from the focused track's patch by SequencesPanel::refresh.
     struct State {
         ymengine::SeqRows rows;
+        ymengine::ChipVibrato chip;  // the VIB row
         int length = 8;
+        int first = 0;     // first step shown
         bool live = true;  // table on (otherwise everything is faded)
         // Preview (OUT): period played at each step by the reference note, that of the note without a table, clock.
         // Defaults until the first refresh: C4 (MIDI 60) at a 2 MHz clock, tone period 478.
@@ -59,6 +75,7 @@ public:
         std::array<std::string, kRowCount> off{};
         bool operator==(const State&) const = default;
     };
+    // Repaints only when the state differs from the one drawn.
     void setState(const State& s);
     const State& state() const noexcept { return st_; }
 
@@ -71,6 +88,8 @@ public:
     // DAW test, item 74; the other rows go back to 0).
     std::function<void(Row row, int step, const gemui::Rect& cell)> onMenu, onSliderMenu;
 
+    // gemui::Widget overrides: drawing, strokes (a drag paints the cells it crosses on one row), the wheel (one notch =
+    // one step of the value), the pointer and the tooltips.
     void paint(gemui::Painter& p) override;
     bool acceptsMouse() const noexcept override { return true; }
     void mouseDown(const gemui::MouseEvent& e) override;
@@ -82,18 +101,23 @@ public:
     std::string tipAt(gemui::Point p) const override;
 
     // Value of a row and its bounds (OUT has none: 0). PER -127 to +127; NP 0 (the track's) to 31; MIX 0 (the track's
-    // mixer) or channel mode + 1 (1 to 8); GEN 0 (the note's generator) to 3; FIX 0 or 1.
+    // mixer) or channel mode + 1 (1 to 8); GEN 0 (the note's generator) to 3; FIX 0 or 1; ENV -48 to +48; EPR -127 to +127;
+    // TMR -4800 to +4800 cents; SDP -15 to +15; BFM -24 to +24.
+    // (the VIB row is not of the SeqRows: 0 here, its steps are ChipVibrato::delta, ±127)
     static int value(const ymengine::SeqRows& r, Row row, int step) noexcept;
     static int minValue(Row row) noexcept;
     static int maxValue(Row row) noexcept;
 
 private:
+    // Hit test: the row and step (absolute, first included) of a cell under p; false over the labels and the gaps.
     int rowTop(Row row) const noexcept;  // from the top of the grid
     bool cellAt(gemui::Point p, Row* row, int* step) const noexcept;
-    int valueAt(Row row, int step, double y) const noexcept;  // PER and NP: vertical position -> value
+    int valueAt(Row row, int step, double y) const noexcept;  // PER, NP, ENV, EPR, TMR, SDP, BFM: vertical position -> value
+    int valueOf(Row row, int step) const noexcept;  // the state's value of a cell, the VIB row's included
+    int vibReach() const noexcept;  // units over the half height of the VIB row: the cycle's largest step, 7 at least
 
     State st_;
-    std::optional<Row> paint_;  // stroke in progress (PER, NP, FIX)
+    std::optional<Row> paint_;  // stroke in progress (PER, NP, ENV, EPR, TMR, SDP, BFM, FIX)
     int fixPaint_ = 1;          // value a FIX stroke paints: the opposite of the cell pressed
     int lastStep_ = -1;         // step of the stroke's last write (-1: outside its row)
 };
@@ -102,6 +126,7 @@ private:
 // table. The rows (and their notes) show while the table is on, like the table itself; the settings always show.
 class SequencesPanel {
 public:
+    // Builds and wires the widgets; they are added to the Modulation window by addTo().
     explicit SequencesPanel(MainWindow& main);
     SequencesPanel(const SequencesPanel&) = delete;
     SequencesPanel& operator=(const SequencesPanel&) = delete;
@@ -136,8 +161,10 @@ public:
     static std::array<int8_t, ymengine::kOrnamentSteps> vibratoTable(int lo, int hi, int cycles, int ramp, int length);
 
 private:
+    // build creates the widgets and sets their ranges and tips; wire connects their callbacks.
     void build();
     void wire();
+    // A percussion track (Chipdrum or Digidrum): the rows hide and the settings are disabled.
     bool drum() const noexcept;
     bool dma() const noexcept;  // a DMA track: what moves no sample is greyed (Indus, 26/10/2026)
     const ymengine::TrackPatch& patch() const noexcept;  // the focused track's patch, as MainWindow last read it
@@ -156,6 +183,7 @@ private:
     gemui::ValueField fixv_, detv_, anav_;
     gemui::Slider fix_, det_, ana_;
     gemui::Button sync_{"Hard sync"}, link_{"Link: none"};
+    SwitchLabel labSync_{"Hard sync", 14};  // its name, before its check box
 
     gemui::Label labMx_{"Pitch matrix", 14};
     std::array<gemui::Label, 3> labSrc_{gemui::Label{"Table", 14}, gemui::Label{"Slide", 14},

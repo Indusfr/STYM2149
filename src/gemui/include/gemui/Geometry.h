@@ -1,5 +1,5 @@
 // STYM2149 — gemui: points, rectangles and rounding of layout positions
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Everything is in logical pixels (100 % zoom). The prototype's layout sometimes falls between two pixels (columns of
@@ -11,6 +11,7 @@
 
 namespace stym::gemui {
 
+// A pixel position in desktop coordinates (logical pixels), y growing downwards.
 struct Point {
     int x = 0, y = 0;
     friend bool operator==(const Point&, const Point&) = default;
@@ -60,6 +61,7 @@ struct Box {
     }
 };
 
+// The Box of a whole-pixel rectangle (snapped() gives r back).
 inline Box boxOf(const Rect& r) noexcept { return {double(r.x), double(r.y), double(r.w), double(r.h)}; }
 
 }  // namespace stym::gemui

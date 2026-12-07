@@ -1,6 +1,9 @@
 // STYM2149 — plugincore: import of maxYMiser songs (.MYS + .MYV) as editable patterns
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of MaxYmImport.h: the song played by the maxYMiser replay model into a RegisterTune and its layout,
+// then the register import with the song's own rows, notes and timer effects.
 #include "plugincore/MaxYmImport.h"
 
 #include <algorithm>
@@ -48,6 +51,10 @@ MaxYmTune maxYmTune(const ymio::MysSong& song, const ymio::MyvVoiceset& voices) 
         r[13] = k.reg[13];
         t.frames.push_back(r);
         t.restart.push_back(k.shapeWritten);
+        // 'U': the STe bass and treble, master volume and pan, as the Microwire commands of an SNDH:
+        // bxx, txx, gxx, lxx and rxx.
+        if (k.steBass >= 0 || k.steTreble >= 0 || k.lmcMaster >= 0 || k.lmcLeft >= 0 || k.lmcRight >= 0)
+            t.tones.push_back({frame, k.steBass, k.steTreble, k.lmcMaster, k.lmcLeft, k.lmcRight});
         // The SID, sync buzzer, square FM and digidrum effects become those of the engine; the others (pulse
         // width, sync square, buzzer FM, sync buzzer FM) are left out.
         bool fx = false;

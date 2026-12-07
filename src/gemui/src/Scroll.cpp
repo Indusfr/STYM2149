@@ -1,12 +1,16 @@
 // STYM2149 — gemui: scrolling area
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of ScrollPane and ScrollBar (Scroll.h): geometry of the parts, painting, press repeat, thumb drag
+// and wheel.
 #include "gemui/Scroll.h"
 
 #include <algorithm>
 #include <cmath>
 
 #include "gemui/Controls.h"
+#include "gemui/Look.h"
 #include "gemui/Painter.h"
 
 namespace stym::gemui {
@@ -18,6 +22,16 @@ constexpr int kRule = 2;  // rules of the parts
 bool vertical(ScrollPane::Part p) noexcept {
     using P = ScrollPane::Part;
     return p == P::Up || p == P::Down || p == P::TrackV || p == P::ThumbV;
+}
+
+// The thumb in the Color look (Indus, 20/11/2026 03:26): raised like the arrows (TOS 4.0x), inside its rules:
+// on its inner side, its outer side when closed, and its two ends.
+void thumbRelief(Painter& p, const Rect& th, bool v, bool closed) {
+    if (!falconLook() || th.empty()) return;
+    const int shut = closed ? kRule : 0;
+    const Rect in = v ? Rect{th.x + kRule, th.y + kRule, th.w - kRule - shut, th.h - 2 * kRule}
+                      : Rect{th.x + kRule, th.y + kRule, th.w - 2 * kRule, th.h - kRule - shut};
+    if (in.w > 2 && in.h > 2) relief(p, in, true, 1);
 }
 
 }  // namespace
@@ -34,6 +48,13 @@ void ScrollPane::setBarSize(int px) {
     scrollTo(scroll_);
 }
 
+void ScrollPane::setOwnBars(bool on) {
+    if (on == ownBars_) return;
+    ownBars_ = on;
+    scrollTo(scroll_);  // within the new viewport
+    repaint();
+}
+
 void ScrollPane::setClosed(bool on) {
     if (on == closed_) return;
     closed_ = on;
@@ -42,12 +63,13 @@ void ScrollPane::setClosed(bool on) {
 }
 
 bool ScrollPane::hasVertical() const noexcept {
+    if (!ownBars_) return false;
     const Rect r = bounds();
     if (contentH_ > r.h) return true;
     return contentW_ > r.w && contentH_ > r.h - bar_;  // the horizontal scrollbar takes bar_ px of height
 }
 
-bool ScrollPane::hasHorizontal() const noexcept { return contentW_ > bounds().w - (hasVertical() ? bar_ : 0); }
+bool ScrollPane::hasHorizontal() const noexcept { return ownBars_ && contentW_ > bounds().w - (hasVertical() ? bar_ : 0); }
 
 Rect ScrollPane::viewport() const noexcept {
     const Rect r = bounds();
@@ -111,13 +133,15 @@ Rect ScrollPane::partRect(Part p) const noexcept {
     const Rect r = bounds(), vp = viewport();
     const bool v = hasVertical(), h = hasHorizontal();
     const int bx = r.right() - bar_, by = r.bottom() - bar_;
+    // On a bar shorter than two arrows, each takes half of it: they never overlap.
+    const int av = std::min(bar_, (vp.bottom() - r.y) / 2), ah = std::min(bar_, (vp.right() - r.x) / 2);
     switch (p) {
-    case Part::Up: return v ? Rect{bx, r.y, bar_, bar_} : Rect{};
-    case Part::Down: return v ? Rect{bx, vp.bottom() - bar_, bar_, bar_} : Rect{};
+    case Part::Up: return v ? Rect{bx, r.y, bar_, av} : Rect{};
+    case Part::Down: return v ? Rect{bx, vp.bottom() - av, bar_, av} : Rect{};
     case Part::TrackV: return v ? Rect{bx, r.y + bar_, bar_, trackLength(true)} : Rect{};
     case Part::ThumbV: return v ? Rect{bx, r.y + bar_ + thumbOffset(true), bar_, thumbLength(true)} : Rect{};
-    case Part::Left: return h ? Rect{r.x, by, bar_, bar_} : Rect{};
-    case Part::Right: return h ? Rect{vp.right() - bar_, by, bar_, bar_} : Rect{};
+    case Part::Left: return h ? Rect{r.x, by, ah, bar_} : Rect{};
+    case Part::Right: return h ? Rect{vp.right() - ah, by, ah, bar_} : Rect{};
     case Part::TrackH: return h ? Rect{r.x + bar_, by, trackLength(false), bar_} : Rect{};
     case Part::ThumbH: return h ? Rect{r.x + bar_ + thumbOffset(false), by, thumbLength(false), bar_} : Rect{};
     case Part::Corner: return v && h ? Rect{bx, by, bar_, bar_} : Rect{};
@@ -167,8 +191,10 @@ void ScrollPane::paintTrack(Painter& p, bool v) const {
     if (v) p.fill({th.x, th.bottom() - kRule, th.w, kRule}, colors::kBlack);
     else p.fill({th.right() - kRule, th.y, kRule, th.h}, colors::kBlack);
     if (closed_) outer(th);
+    thumbRelief(p, th, v, closed_);
 }
 
+// The bars over the content: arrow, track and thumb, arrow for each bar present, then the dotted corner between them.
 void ScrollPane::paintOver(Painter& p) {
     if (hasVertical()) {
         paintButton(p, Part::Up);
@@ -219,17 +245,15 @@ void ScrollPane::stepPress() {
 }
 
 void ScrollPane::armRepeat(double ms) {
-    Desktop* d = desktop();
-    if (!d) return;
-    d->cancel(repeat_);
-    repeat_ = d->after(ms, [this] {
-        repeat_ = 0;
-        if (pressed_ == Part::None) return;
-        stepPress();
-        armRepeat(kRepeatMs);
-    });
+    if (Desktop* d = desktop())
+        d->repeat(repeat_, ms, kRepeatMs, [this] {
+            if (pressed_ == Part::None) return false;
+            stepPress();
+            return true;
+        });
 }
 
+// Thumb: remembers where the drag starts; arrows and track: one step at once, then the repeat while held.
 void ScrollPane::mouseDown(const MouseEvent& e) {
     if (e.button != MouseButton::Left) return;
     pressed_ = partAt(e.pos);
@@ -293,12 +317,24 @@ ScrollBar::~ScrollBar() {
 }
 
 void ScrollBar::setPage(double page, double jump) {
-    page_ = std::max(0.0, page);
-    jump_ = std::max(0.0, jump);
+    page = std::max(0.0, page);
+    jump = std::max(0.0, jump);
+    if (page == page_ && jump == jump_) return;  // nothing to repaint
+    page_ = page;
+    jump_ = jump;
     repaint();
 }
 
-int ScrollBar::trackLength() const noexcept { return std::max(0, bounds().h - 2 * ScrollPane::kBar); }
+int ScrollBar::trackLength() const noexcept {
+    return std::max(0, (horizontal_ ? bounds().w : bounds().h) - 2 * ScrollPane::kBar);
+}
+
+void ScrollBar::setHorizontal(bool on) {
+    if (on == horizontal_) return;
+    horizontal_ = on;
+    setVertical(!on);
+    repaint();
+}
 
 int ScrollBar::thumbLength() const noexcept {
     // ScrollPane's: in proportion to the visible part (the page) of the whole (the range plus the page).
@@ -309,16 +345,28 @@ int ScrollBar::thumbLength() const noexcept {
 }
 
 int ScrollBar::thumbOffset() const noexcept {
-    // The maximum at the top; truncated, at least 1 px off the end (Chromium's ThumbPosition).
+    // The maximum at the top (on the right when horizontal); truncated, at least 1 px off the end (Chromium's
+    // ThumbPosition).
     const double range = max() - min();
     if (range <= 0) return 0;
-    const double pos = (max() - value()) * double(trackLength() - thumbLength()) / range;
+    const double pos = (horizontal_ ? value() - min() : max() - value()) * double(trackLength() - thumbLength()) / range;
     return pos > 0 && pos < 1 ? 1 : int(pos);
 }
 
 Rect ScrollBar::partRect(Part part) const noexcept {
     const Rect r = bounds();
-    constexpr int kBar = ScrollPane::kBar;
+    // Arrows of half the bar each when it is shorter than two.
+    const int kBar = std::min(ScrollPane::kBar, (horizontal_ ? r.w : r.h) / 2);
+    if (horizontal_) {
+        switch (part) {
+        case Part::Up: return {r.x, r.y, kBar, r.h};
+        case Part::Down: return {r.right() - kBar, r.y, kBar, r.h};
+        case Part::Track: return {r.x + kBar, r.y, trackLength(), r.h};
+        case Part::Thumb: return {r.x + kBar + thumbOffset(), r.y, thumbLength(), r.h};
+        case Part::None: break;
+        }
+        return {};
+    }
     switch (part) {
     case Part::Up: return {r.x, r.y, r.w, kBar};
     case Part::Down: return {r.x, r.bottom() - kBar, r.w, kBar};
@@ -335,22 +383,55 @@ ScrollBar::Part ScrollBar::partAt(Point pt) const noexcept {
     return Part::None;
 }
 
+void ScrollBar::setClosed(bool on) {
+    if (on == closed_) return;
+    closed_ = on;
+    repaint();
+}
+
+// Drawn as ScrollPane's bar: arrow cell, dotted track, thumb, arrow cell (horizontal or vertical).
 void ScrollBar::paint(Painter& p) {
-    // ScrollPane's vertical bar: its right side against a window frame, without a rule.
-    paintArrowCell(p, partRect(Part::Up), Arrow::Up, {true, true, true, false});
+    if (horizontal_) {
+        // ScrollPane's horizontal bar: its buttons point inwards, its bottom side against a frame (a rule when closed).
+        const auto outer = [&p](const Rect& r) { p.fill({r.x, r.bottom() - kRule, r.w, kRule}, colors::kBlack); };
+        paintArrowCell(p, partRect(Part::Up), Arrow::Right, {true, true, closed_, true});
+        const Rect t = partRect(Part::Track);
+        if (t.w > 0 && t.h > 0) {
+            p.tile(t, tiles::sliderDots(), {t.x, t.y});
+            p.fill({t.x, t.y, t.w, kRule}, colors::kBlack);
+            if (closed_) outer(t);
+            const Rect th = partRect(Part::Thumb);
+            if (!th.empty()) {
+                p.fill(th, colors::kWhite);
+                p.fill({th.x, th.y, th.w, kRule}, colors::kBlack);
+                p.fill({th.x, th.y, kRule, th.h}, colors::kBlack);
+                p.fill({th.right() - kRule, th.y, kRule, th.h}, colors::kBlack);
+                if (closed_) outer(th);
+                thumbRelief(p, th, false, closed_);
+            }
+        }
+        paintArrowCell(p, partRect(Part::Down), Arrow::Left, {true, true, closed_, true});
+        return;
+    }
+    // ScrollPane's vertical bar: its right side against a window frame, without a rule (with one when closed).
+    const auto outer = [&p](const Rect& r) { p.fill({r.right() - kRule, r.y, kRule, r.h}, colors::kBlack); };
+    paintArrowCell(p, partRect(Part::Up), Arrow::Up, {true, true, true, closed_});
     const Rect t = partRect(Part::Track);
     if (t.w > 0 && t.h > 0) {
         p.tile(t, tiles::sliderDots(), {t.x, t.y});
         p.fill({t.x, t.y, kRule, t.h}, colors::kBlack);
+        if (closed_) outer(t);
         const Rect th = partRect(Part::Thumb);
         if (!th.empty()) {
             p.fill(th, colors::kWhite);
             p.fill({th.x, th.y, th.w, kRule}, colors::kBlack);
             p.fill({th.x, th.y, kRule, th.h}, colors::kBlack);
             p.fill({th.x, th.bottom() - kRule, th.w, kRule}, colors::kBlack);
+            if (closed_) outer(th);
+            thumbRelief(p, th, true, closed_);
         }
     }
-    paintArrowCell(p, partRect(Part::Down), Arrow::Down, {true, true, true, false});
+    paintArrowCell(p, partRect(Part::Down), Arrow::Down, {true, true, true, closed_});
 }
 
 void ScrollBar::move(double v) {
@@ -362,26 +443,25 @@ void ScrollBar::stepPress() {
     const Part under = partAt(pointer_);
     if (under != pressed_) return;  // the pointer left the part: the repeat waits for it
     switch (pressed_) {
-    case Part::Up: move(value() + 1); break;  // the maximum is at the top
-    case Part::Down: move(value() - 1); break;
+    // One step of the range at least: with a step above 1, ±1 snapped back to the same value.
+    case Part::Up: move(value() + (horizontal_ ? -1 : 1) * unit()); break;  // the maximum at the top, or on the right
+    case Part::Down: move(value() + (horizontal_ ? 1 : -1) * unit()); break;
     case Part::Track:
         // Towards the pointer, until the thumb reaches it.
-        move(value() + (pointer_.y < partRect(Part::Thumb).y ? jump_ : -jump_));
+        if (horizontal_) move(value() + (pointer_.x < partRect(Part::Thumb).x ? -jump_ : jump_));
+        else move(value() + (pointer_.y < partRect(Part::Thumb).y ? jump_ : -jump_));
         break;
     default: break;
     }
 }
 
 void ScrollBar::armRepeat(double ms) {
-    Desktop* d = desktop();
-    if (!d) return;
-    d->cancel(repeat_);
-    repeat_ = d->after(ms, [this] {
-        repeat_ = 0;
-        if (pressed_ == Part::None) return;
-        stepPress();
-        armRepeat(ScrollPane::kRepeatMs);
-    });
+    if (Desktop* d = desktop())
+        d->repeat(repeat_, ms, ScrollPane::kRepeatMs, [this] {
+            if (pressed_ == Part::None) return false;
+            stepPress();
+            return true;
+        });
 }
 
 void ScrollBar::mouseDown(const MouseEvent& e) {
@@ -391,7 +471,7 @@ void ScrollBar::mouseDown(const MouseEvent& e) {
     if (pressed_ == Part::None) return;
     if (onGestureStart) onGestureStart();
     if (pressed_ == Part::Thumb) {
-        dragFrom_ = e.pos.y;
+        dragFrom_ = int(horizontal_ ? e.pos.x : e.pos.y);
         dragValue_ = value();
         return;
     }
@@ -405,7 +485,8 @@ void ScrollBar::mouseDrag(const MouseEvent& e) {
     // The pointer's travel scaled from the thumb's room to the range; downwards lowers the value.
     const int room = trackLength() - thumbLength();
     if (room <= 0) return;
-    move(dragValue_ - (e.pos.y - dragFrom_) * (max() - min()) / room);
+    if (horizontal_) move(dragValue_ + (e.pos.x - dragFrom_) * (max() - min()) / room);
+    else move(dragValue_ - (e.pos.y - dragFrom_) * (max() - min()) / room);
 }
 
 void ScrollBar::mouseUp(const MouseEvent&) {
@@ -417,8 +498,8 @@ void ScrollBar::mouseUp(const MouseEvent&) {
 
 bool ScrollBar::mouseWheel(const WheelEvent& e) {
     if (!enabled() || e.dy == 0) return false;
-    // One per wheel event, whatever its size; towards the bottom (dy > 0) lowers the value.
-    move(value() + (e.dy > 0 ? -1 : 1));
+    // One per wheel event, whatever its size; towards the bottom (dy > 0) lowers the value (horizontal: moves right).
+    move(value() + ((e.dy > 0) != horizontal_ ? -1 : 1) * unit());
     return true;
 }
 

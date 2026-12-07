@@ -30,3 +30,8 @@ stym_check_commit("${juce_SOURCE_DIR}" ${STYM_JUCE_COMMIT} "JUCE ${STYM_JUCE_TAG
 
 FetchContent_MakeAvailable(clap_juce_extensions)
 stym_check_commit("${clap_juce_extensions_SOURCE_DIR}" ${STYM_CLAP_JUCE_COMMIT} "clap-juce-extensions")
+
+# VST2: JUCE's VST2 wrapper reads the interface's names from third_party/vst2-juce, written over Xaymar's
+# clean-room SDK (third_party/vst2sdk, BSD-3-Clause) and the interface's public documentation; no file of Steinberg's
+# VST2 SDK is used.
+juce_set_vst2_sdk_path("${CMAKE_SOURCE_DIR}/third_party/vst2-juce")

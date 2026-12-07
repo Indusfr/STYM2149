@@ -1,5 +1,5 @@
 // STYM2149 — plugincore: import of TTrak modules (.TPM) as editable patterns
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // As for a maxYMiser song (MaxYmImport.h): the module is played once through by our model of TTrak's replay routine
@@ -28,16 +28,18 @@ namespace stym::plugin {
 
 // The ticks of a TTrak module played once through (10 minutes at most) and the rows that place them.
 struct TtrakTune {
+    // tune: the register frames played; layout: where each row, pattern and note attack falls in them.
     RegisterTune tune;
     RegisterLayout layout;
     std::vector<int> sampleSlots;  // TTrak sample slot of each Digidrum slot of the import, in order
 };
+// Plays the module once through with the TTrak replay model. Allocates; message thread (import dialog callback).
 TtrakTune ttrakTune(const ymio::TtrakModule& module);
 
 // FM Voice multiple (index in ymengine::kFmMultiples) of a step of TTrak's FM timers, whose factor 0-3 divides the
 // note's period by 1, 2, 3 or 3/2; the factor of a multiple, -1 for those TTrak has not (x0.5, x4, x5, x6).
 uint8_t ttrakFmMultiple(uint8_t factor) noexcept;
-int ttrakFmFactor(uint8_t multiple) noexcept;
+int ttrakFmFactor(uint8_t multiple) noexcept;  // inverse of ttrakFmMultiple
 
 // Replaces patterns, Song, instruments, timing and the length of tracks 1 to 3 as importRegisters does.
 RegisterImportResult importTtrak(const ymio::TtrakModule& module, NonParamState& state);

@@ -1,5 +1,5 @@
 // STYM2149 — ymio: decompression of LZH / LHA archives
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // C++ port of pylzh, © 2026 Hirofumi Ukawa, Apache-2.0 licence (third_party/licenses/pylzh-LICENSE.txt),
@@ -26,6 +26,7 @@ namespace {
 
 constexpr uint64_t kMaxOriginalSize = uint64_t(64) << 20;  // a YM file is at most a few MiB
 
+// CRC-16 table of LHA (crc.py): polynomial $8005 reflected ($A001), initial value 0, built once.
 const std::array<uint16_t, 256>& crcTable() {
     static const std::array<uint16_t, 256> table = [] {
         std::array<uint16_t, 256> t{};
@@ -39,6 +40,7 @@ const std::array<uint16_t, 256>& crcTable() {
     return table;
 }
 
+// LHA headers are little-endian (MS-DOS). The caller checks the bounds.
 uint16_t le16(const uint8_t* p) noexcept { return uint16_t(p[0] | (p[1] << 8)); }
 uint32_t le32(const uint8_t* p) noexcept {
     return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
@@ -486,10 +488,12 @@ uint16_t lzhCrc16(std::span<const uint8_t> data, uint16_t init) noexcept {
     return crc;
 }
 
+// "-lh?-" at byte 2 and a header level 0-2 at byte 20 (the first member's header).
 bool isLzh(std::span<const uint8_t> data) noexcept {
     return data.size() >= 22 && data[2] == '-' && data[3] == 'l' && data[4] == 'h' && data[6] == '-' && data[20] <= 2;
 }
 
+// The members follow one another (header, packed data); a zero byte ends the archive.
 LzhResult unpackLzh(std::span<const uint8_t> whole) {
     LzhResult result;
     Header h;

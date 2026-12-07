@@ -1,5 +1,5 @@
 // STYM2149 — ymio
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Frame and effect rules taken from AtariAudio 1.26 (YmRenderer.cpp, © 2026 Arnaud Carré, MIT licence).
@@ -8,6 +8,8 @@
 #include <algorithm>
 
 #include "Ym2Drums.h"
+
+#include <numeric>
 
 namespace stym::ymio {
 
@@ -21,11 +23,22 @@ uint32_t atariAudioSamplesPerFrame(uint32_t hostRate, uint32_t playerRate) noexc
 constexpr uint32_t kYm4BitSamples = 1u << 2;  // YM5/YM6 attribute: digidrums already as 4-bit volumes
 }  // namespace
 
+// Only a dump at a VBL rate (50, 60, 70 or 71 Hz) follows the VBL replay; any other rate (a timer-driven dump) keeps
+// its own. The fraction is reduced so that frameCycle's products stay small.
+YmFrameRate ymFrameRate(uint32_t playerRate, uint32_t vblMilliHz) noexcept {
+    const uint32_t r = std::max<uint32_t>(1, playerRate);
+    const bool vbl = r == 50 || r == 60 || r == 70 || r == 71;
+    if (!vbl || vblMilliHz == 0 || vblMilliHz == r * 1000) return {r, 1};
+    const uint64_t g = std::gcd(uint64_t(vblMilliHz), uint64_t(1000));
+    return {vblMilliHz / g, 1000 / g};
+}
+
 YmPlayer::YmPlayer(const YmFile& file, YmTiming timing, uint32_t hostRate)
     : YmPlayer(file, YmPlayerOptions{timing, YmFxModel::Exact, 0, 1}, hostRate) {}
 
 YmPlayer::YmPlayer(const YmFile& file, const YmPlayerOptions& options, uint32_t hostRate)
-    : file_(file), options_(options), hostRate_(hostRate), spt_(atariAudioSamplesPerFrame(hostRate, file.playerRate)) {
+    : file_(file), options_(options), hostRate_(hostRate), spt_(atariAudioSamplesPerFrame(hostRate, file.playerRate)),
+      rate_(ymFrameRate(file.playerRate, options.vblMilliHz)), loopFrame_(file.loopFrame) {
     // YM5/YM6 digidrums: 4-bit volumes as is, otherwise the 4 most significant bits go through Mad Max's table
     // (YmRenderer::ConvertTo4Bits).
     drums_.reserve(file.digidrums.size());
@@ -40,25 +53,61 @@ YmPlayer::YmPlayer(const YmFile& file, const YmPlayerOptions& options, uint32_t 
                       options.jitterSeed);
 }
 
+// frameCount frames at rate_ × speed: frames × hostRate × 10000 × den / (num × speedCenti).
 uint64_t YmPlayer::songLengthSamples() const noexcept {
     if (options_.timing == YmTiming::AtariAudio) return uint64_t(file_.frameCount) * spt_;
-    return uint64_t(file_.frameCount) * hostRate_ / file_.playerRate;
+    return uint64_t(file_.frameCount) * hostRate_ * 10000 * rate_.den / (rate_.num * speed());
 }
 
+// Beyond the end, the frames from loopFrame_ to the last one repeat. A dump without frames gives 0 and a loop frame
+// at or beyond the end the last frame (the loop length was 0, a division by zero).
 uint32_t YmPlayer::songFrame(uint64_t frame) const noexcept {
     if (frame < file_.frameCount) return uint32_t(frame);
-    const uint64_t loopLen = file_.frameCount - file_.loopFrame;
-    return file_.loopFrame + uint32_t((frame - file_.frameCount) % loopLen);
+    if (file_.frameCount == 0) return 0;
+    const uint32_t loop = std::min(loopFrame_, file_.frameCount - 1);
+    const uint64_t loopLen = file_.frameCount - loop;
+    return loop + uint32_t((frame - file_.frameCount) % loopLen);
 }
+
+void YmPlayer::setLoopFrame(uint32_t frame) noexcept {
+    loopFrame_ = file_.frameCount > 0 ? std::min(frame, file_.frameCount - 1) : 0;
+}
+
+namespace {
+// floor(a × b / c) for c > a (the remainder of a division by c), exact on 128 bits without a compiler extension: a
+// clock of a YM5/6 file far above the chips' overflowed a × b on 64 bits.
+uint64_t mulDivBelow(uint64_t a, uint64_t b, uint64_t c) noexcept {
+    const uint64_t aLo = a & 0xffffffffu, aHi = a >> 32, bLo = b & 0xffffffffu, bHi = b >> 32;
+    const uint64_t ll = aLo * bLo, lh = aLo * bHi, hl = aHi * bLo, hh = aHi * bHi;
+    const uint64_t mid = (ll >> 32) + (lh & 0xffffffffu) + (hl & 0xffffffffu);
+    uint64_t hi = hh + (lh >> 32) + (hl >> 32) + (mid >> 32);
+    uint64_t lo = (mid << 32) | (ll & 0xffffffffu);
+    if (hi == 0) return lo / c;
+    // Long division of hi:lo by c; the quotient fits in 64 bits since a < c.
+    uint64_t q = 0;
+    for (int i = 0; i < 64; ++i) {
+        const bool top = (hi >> 63) != 0;
+        hi = hi << 1 | lo >> 63;
+        lo <<= 1;
+        q <<= 1;
+        if (top || hi >= c) {
+            hi -= c;
+            q |= 1;
+        }
+    }
+    return q;
+}
+}  // namespace
 
 uint64_t YmPlayer::frameCycle(const ymcore::ChipRenderer& renderer, uint64_t frame) const noexcept {
     frame -= origin_;
     if (options_.timing == YmTiming::AtariAudio) return renderer.cycleAtSample(frame * spt_);
-    // frame × num / (den × rate), from the quotient and remainder of frame / (den × rate): the product frame × num
-    // is never formed.
+    // frame × num × 10000 / (den × rate × speed), from the quotient and remainder of frame / (den × rate × speed):
+    // the product frame × num is never formed. The rate a fraction (VBL replay): its denominator in num.
     const ymcore::MasterClock clk = renderer.config().chip.clock;
-    const uint64_t den = uint64_t(clk.den) * file_.playerRate;
-    return (frame / den) * clk.num + ((frame % den) * clk.num) / den;
+    const uint64_t den = uint64_t(clk.den) * rate_.num * speed();
+    const uint64_t num = uint64_t(clk.num) * 10000 * rate_.den;
+    return (frame / den) * num + mulDivBelow(frame % den, num, den);
 }
 
 void YmPlayer::schedule(ymcore::ChipRenderer& renderer, uint64_t endSample) noexcept {
@@ -70,7 +119,7 @@ void YmPlayer::schedule(ymcore::ChipRenderer& renderer, uint64_t endSample) noex
             for (;;) {
                 const uint64_t fc = frameCycle(renderer, nextFrame_);
                 if (fc >= sampleEnd) break;
-                pushFrame(renderer, fc, songFrame(nextFrame_));
+                if (file_.frameCount) pushFrame(renderer, fc, songFrame(nextFrame_));  // no frame to read
                 ++nextFrame_;
             }
             for (int t = 0; t < 2; ++t)
@@ -99,22 +148,24 @@ void YmPlayer::schedule(ymcore::ChipRenderer& renderer, uint64_t endSample) noex
             timer_[1].acknowledge();
             serveTimer(renderer, next, 1);
         } else {
-            pushFrame(renderer, fc, songFrame(nextFrame_));
+            if (file_.frameCount) pushFrame(renderer, fc, songFrame(nextFrame_));  // no frame to read
             ++nextFrame_;
         }
     }
 }
 
-void YmPlayer::render(ymcore::ChipRenderer& renderer, float* out, uint32_t n) noexcept {
+void YmPlayer::render(ymcore::ChipRenderer& renderer, float* out, uint32_t n, uint16_t* levels) noexcept {
     while (n > 0) {
         const uint32_t k = std::min(n, kChunk);
         schedule(renderer, renderer.samplesRendered() + k);
-        renderer.render(out, k);
+        renderer.render(out, k, levels);
+        if (levels) levels += k;
         out += k;
         n -= k;
     }
 }
 
+// The timer of a slot, in the model chosen: the AtariAudio replica counts host samples, the exact model MFP cycles.
 void YmPlayer::setTimer(ymcore::ChipRenderer& renderer, uint64_t cycle, int slot, uint8_t prescaler, uint8_t count) noexcept {
     if (options_.fx == YmFxModel::AtariAudio) {
         aaTimer_[slot].write(prescaler, count);
@@ -219,6 +270,8 @@ uint32_t YmPlayer::decodeFx(ymcore::ChipRenderer& renderer, uint64_t cycle, uint
     return skip;
 }
 
+// One frame's register writes, at `cycle`. YM2 has its own rules (Mad Max's player); YM3 to YM6 share the YM3/5/6
+// driver, YM5/YM6 decoding their two effect slots first.
 void YmPlayer::pushFrame(ymcore::ChipRenderer& r, uint64_t cycle, uint32_t t) noexcept {
     const YmFile& f = file_;
     if (f.format == YmFormat::YM2) {

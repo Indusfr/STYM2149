@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: Drum Kit window (instruments, settings, Audition, Reset, Kits, kit name)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Behaviours taken from the prototype: KITSPEC, KITHELP, buildKitSliders, kitLabel, refreshKitName, refreshKit,
@@ -33,7 +33,9 @@ constexpr double kLabelW = 52;   // label{min-width:52px}
 constexpr double kRangeW = 129;  // natural width of a Chromium input[type=range] (max-content of the row)
 constexpr int kCols = 3;         // KITCOLS: field of three characters
 
-// KITSPEC: settings of each instrument (key, label, range) and the DrumParams field that holds them.
+// KITSPEC: settings of each instrument (key, label, range) and the DrumParams field that holds them. The ranges are
+// the prototype's and bound what the window lets the user set; the engine reads the same DrumParams fields (a, b, dec,
+// noise, vol), whose meaning depends on the instrument (DrumKit.h).
 struct Spec {
     std::string_view key, label;          // key of KITHELP, label of the row
     int min = 0, max = 0;                 // slider range, whole numbers
@@ -127,6 +129,7 @@ bool bankLess(std::string_view a, std::string_view b) {
 
 }  // namespace
 
+// Exact comparison of every field: a kit edited and set back by hand to a bank's values shows that bank's name again.
 std::string kitLabel(const KitParams& kit) {
     for (const auto& bank : ymengine::kKitBanks)
         if (bank.kit == kit) return std::string(bank.name);
@@ -135,6 +138,7 @@ std::string kitLabel(const KitParams& kit) {
 
 // ------------------------------------------------------------------------------------------- construction
 
+// The window starts hidden until MainWindow opens it (show).
 KitWindow::KitWindow(MainWindow& main) : m_(main) {
     build();
     wire();
@@ -171,16 +175,20 @@ void KitWindow::build() {
         body_.add(r.value);
     }
     for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&sep_, &play_, &reset_, &bank_, &hint_, &name_})
-        body_.add(*w);
+        body_.add(*w);    // OK and Cancel (Indus, 18/11/2026, point 9), outside the body, which is inert off a Chipdrum track.
+    okCancel_.build(*this, "kit", "Cancel: put back the drum kit as it was when the window opened, then close it",
+                    {},  // OK: the snapshot forgotten, the window closed (its onClose syncs the window buttons)
+                    [this] {
+                        okCancel_.putBack(m_, {{}, [](plugin::NonParamState& now, const plugin::NonParamState& before) {
+                                                   now.kit = before.kit;
+                                               }});
+                        close();
+                    });
 }
 
 void KitWindow::wire() {
     onClose = [this] { m_.syncWindowButtons(); };  // closeKit
-    for (size_t k = 0; k < inst_.size(); ++k)
-        inst_[k].onClick = [this, k] {
-            m_.host_.session().kitInst = int(k);
-            refresh();
-        };
+    for (size_t k = 0; k < inst_.size(); ++k) inst_[k].onClick = [this, k] { selectInst(int(k)); };
     for (int i = 0; i < kMaxRows; ++i) {
         Row& r = rows_[size_t(i)];
         // One undo step per drag: the first move makes it; each move rebuilds the kit.
@@ -193,6 +201,7 @@ void KitWindow::wire() {
             m_.dragging_ = nullptr;
             m_.refresh();
         };
+        // Values are whole numbers: the slider's double is rounded before it goes into the kit.
         r.slider.onChange = [this, i](double v) {
             Row& row = rows_[size_t(i)];
             const bool undo = row.armed;
@@ -210,27 +219,60 @@ void KitWindow::wire() {
             return true;
         };
     }
-    // Audition: a command to the engine on the audio thread, which plays the instrument once.
-    play_.onClick = [this] { m_.host_.seqCommand(Host::SeqCommand::DrumPreview, inst()); };
-    // Reset: the instrument of the default kit, the first factory bank ("Classic").
-    reset_.onClick = [this] {
-        const int k = inst();
-        editKit(true, [k](KitParams& kit) { kit.inst[size_t(k)] = ymengine::kKitBanks[0].kit.inst[size_t(k)]; });
-    };
-    bank_.onClick = [this] {
-        std::vector<const ymengine::KitBank*> banks;
-        for (const auto& b : ymengine::kKitBanks) banks.push_back(&b);
-        std::stable_sort(banks.begin(), banks.end(),
-                         [](const ymengine::KitBank* a, const ymengine::KitBank* b) { return bankLess(a->name, b->name); });
-        std::vector<MenuItem> items;
-        for (const ymengine::KitBank* b : banks) {
-            MenuItem m;
-            m.label = std::string(b->name);
-            m.pick = [this, b] { editKit(true, [b](KitParams& kit) { kit = b->kit; }); };
-            items.push_back(std::move(m));
-        }
-        m_.popup(bank_, std::move(items), -1);
-    };
+    play_.onClick = [this] { audition(); };
+    reset_.onClick = [this] { resetInst(); };
+    bank_.onClick = [this] { kitMenu(bank_); };
+}
+
+// Audition: a command to the engine on the audio thread, which plays the instrument once.
+void KitWindow::audition() { m_.host_.seqCommand(Host::SeqCommand::DrumPreview, inst()); }
+
+// Reset: the instrument of the default kit, the first factory bank ("Classic").
+void KitWindow::resetInst() {
+    const int k = inst();
+    editKit(true, [k](KitParams& kit) { kit.inst[size_t(k)] = ymengine::kKitBanks[0].kit.inst[size_t(k)]; });
+}
+
+// A whole factory kit replaces the current one, every instrument included (one undo step); the menu is sorted as the
+// prototype sorted it (bankLess).
+void KitWindow::kitMenu(Button& anchor) {
+    std::vector<const ymengine::KitBank*> banks;
+    for (const auto& b : ymengine::kKitBanks) banks.push_back(&b);
+    std::stable_sort(banks.begin(), banks.end(),
+                     [](const ymengine::KitBank* a, const ymengine::KitBank* b) { return bankLess(a->name, b->name); });
+    std::vector<MenuItem> items;
+    for (const ymengine::KitBank* b : banks) {
+        MenuItem m;
+        m.label = std::string(b->name);
+        m.pick = [this, b] { editKit(true, [b](KitParams& kit) { kit = b->kit; }); };
+        items.push_back(std::move(m));
+    }
+    m_.popup(anchor, std::move(items), -1);
+}
+
+std::string_view KitWindow::instName(int k) { return kInst[size_t(std::clamp(k, 0, ymengine::kDrumSlots - 1))].name; }
+int KitWindow::rowsOf(int k) { return kInst[size_t(std::clamp(k, 0, ymengine::kDrumSlots - 1))].count; }
+std::string_view KitWindow::rowLabel(int k, int row) {
+    return kInst[size_t(std::clamp(k, 0, ymengine::kDrumSlots - 1))].rows[size_t(std::clamp(row, 0, kMaxRows - 1))].label;
+}
+
+// The instrument shown, in this window and in the GENERATOR frame.
+void KitWindow::selectInst(int k) {
+    m_.host_.session().kitInst = std::clamp(k, 0, ymengine::kDrumSlots - 1);
+    m_.refresh();  // the frame, and this window through it
+}
+
+// What the GENERATOR frame shows for a row of the instrument shown, from KITSPEC and the kit in the state.
+KitWindow::RowView KitWindow::rowView(int row) const {
+    const int k = inst();
+    const Spec& s = kInst[size_t(k)].rows[size_t(std::clamp(row, 0, kMaxRows - 1))];
+    RowView v;
+    v.label = std::string(s.label);
+    v.tip = std::string(help(s.key)) + " (" + std::to_string(s.min) + " to " + std::to_string(s.max) + ")";
+    v.min = s.min;
+    v.max = s.max;
+    v.value = int(std::lround(m_.extras_.kit.inst[size_t(k)].*s.field));
+    return v;
 }
 
 // ------------------------------------------------------------------------------------------- state
@@ -252,6 +294,7 @@ void KitWindow::editKit(bool undo, const std::function<void(KitParams&)>& fn) {
     m_.pullExtras();
 }
 
+// A kit value is a double in DrumParams; the window only ever writes whole numbers within KITSPEC's range.
 void KitWindow::setField(int row, int v, bool undo) {
     const int k = inst();
     const Spec& s = kInst[size_t(k)].rows[size_t(row)];
@@ -261,7 +304,8 @@ void KitWindow::setField(int row, int v, bool undo) {
 }
 
 void KitWindow::show() {
-    // openKit: the window comes to the front.
+    // openKit: the window comes to the front; Cancel goes back to the kit it shows.
+    okCancel_.begin(m_);
     open();
     refresh();
     m_.syncWindowButtons();
@@ -321,7 +365,7 @@ void KitWindow::layout() {
     double contentW = std::max({instW, bottomW, rowW});
     if (!on) contentW = std::max(contentW, off_.naturalWidth());
 
-    double y = oy + 32;
+    double y = oy + 32;  // under the frame (6) and the 26 px title bar
     if (!on) {
         // #kitOff: .hint (margin-top 6), padding 8, 2 px bottom rule across the whole width.
         y += 6;
@@ -368,6 +412,7 @@ void KitWindow::layout() {
     for (FlexItem* it : {&bottom[3], &bottom[4]}) it->w->setBox({it->box.x, it->box.y + 6, it->box.w, 12});
     y += h + kPad;
     body_.setBox({ox + 6, top, contentW + 2 * kPad, y - top});
+    y = okCancel_.layout(x, x + contentW, y, 24) + kPad;
 
     // Window: content, padding of 8, border and margin of .gwin (6 on each side).
     const double w = contentW + 2 * kPad + 12;
@@ -386,7 +431,8 @@ std::optional<Rect> KitWindow::rectOf(std::string_view id) const {
         const gemui::Widget* w;
     };
     const Named named[] = {{"kitOff", &off_},     {"kitBody", &body_}, {"kitPlay", &play_},
-                           {"kitReset", &reset_}, {"kitBank", &bank_}, {"kitName", &name_}};
+                           {"kitReset", &reset_}, {"kitBank", &bank_}, {"kitName", &name_},
+                           {"kitCancel", &okCancel_.cancelButton()}, {"kitOk", &okCancel_.okButton()}};
     for (const Named& n : named)
         if (id == n.id) return n.w->visible() ? std::optional<Rect>(n.w->bounds()) : std::nullopt;
     return std::nullopt;

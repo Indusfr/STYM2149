@@ -1,5 +1,5 @@
 // STYM2149 — ymseq: editing of a pattern track
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Port of the prototype's editing functions, in the same order of operations. The intended deviations are marked
@@ -8,9 +8,11 @@
 #include "ymseq/Edit.h"
 
 #include <cmath>
+#include <random>
 #include <utility>
 
 #include "ymengine/Pitch.h"
+#include "ymseq/NoteTools.h"
 #include "ymseq/Tables.h"
 
 namespace stym::ymseq {
@@ -57,7 +59,7 @@ void LaneEditor::writeNoteAt(int s, int row) noexcept {
 }
 
 void LaneEditor::writeVoiceAt(int s, int row, int v) noexcept {
-    if (!inLane(s) || v < 1 || v > kPolyMax) return;
+    if (!inLane(s) || v < 1 || v > polyMax()) return;
     if (c_.drum) {  // percussion: the row is the instrument
         l_.vp(v, s) = int16_t(row);
         l_.vo(v, s) = 0;
@@ -208,7 +210,8 @@ int LaneEditor::setNoteStart(int s, int ns) noexcept {
     // Deviation: the pitch is kept as it is (writeNoteAt brought a note written before Snap to a degree).
     const auto pat = l_.pat[u(s)];
     const auto oct = l_.oct[u(s)];
-    const auto vol = l_.vol[u(s)], mx = l_.mix[u(s)], fx = l_.fx[u(s)], ins = l_.ins[u(s)];
+    const auto vol = l_.vol[u(s)], mx = l_.mix[u(s)], fx = l_.fx[u(s)];
+    const auto ins = l_.ins[u(s)];
     const auto sld = l_.slide[u(s)], slc = l_.slc[u(s)];
     for (int k = s; k <= end; ++k) {
         l_.pat[u(k)] = -1;
@@ -235,7 +238,8 @@ bool LaneEditor::splitNote(int s, int at) noexcept {
     // a degree).
     const auto pat = l_.pat[u(s)];
     const auto oct = l_.oct[u(s)];
-    const auto vol = l_.vol[u(s)], mx = l_.mix[u(s)], fx = l_.fx[u(s)], ins = l_.ins[u(s)];
+    const auto vol = l_.vol[u(s)], mx = l_.mix[u(s)], fx = l_.fx[u(s)];
+    const auto ins = l_.ins[u(s)];
     setNoteLen(s, at - s);
     l_.pat[u(at)] = pat;
     l_.oct[u(at)] = oct;
@@ -272,7 +276,8 @@ void LaneEditor::eraseAt(int c) noexcept {
     if (!inLane(c)) return;
     const size_t i = u(c);
     l_.pat[i] = -1;
-    l_.tie[i] = l_.slide[i] = l_.afl[i] = l_.cut[i] = l_.mix[i] = l_.fx[i] = l_.slt[i] = l_.gat[i] = l_.ins[i] = 0;
+    l_.tie[i] = l_.slide[i] = l_.afl[i] = l_.cut[i] = l_.mix[i] = l_.fx[i] = l_.slt[i] = l_.gat[i] = 0;
+    l_.ins[i] = 0;
     l_.oct[i] = 0;
     l_.vol[i] = 15;
 }
@@ -314,13 +319,13 @@ bool LaneEditor::eraseNoteAt(int c, int row) noexcept {
 // ---------------------------------------------------------------- chord voices
 
 int LaneEditor::voiceDur(int s, int v) const noexcept {
-    if (v < 2 || v > kPolyMax || !inLane(s)) return 1;
+    if (v < 2 || v > polyMax() || !inLane(s)) return 1;
     const int d = l_.vdur[u(v - 2)][u(s)];
     return std::max(1, d ? d : 1);
 }
 
 std::optional<int> LaneEditor::voiceRow(int s, int v) const noexcept {
-    if (!inLane(s) || v < 1 || v > kPolyMax) return std::nullopt;
+    if (!inLane(s) || v < 1 || v > polyMax()) return std::nullopt;
     const int p = l_.vp(v, s);
     if (p < 0) return std::nullopt;
     if (c_.drum) return p;  // percussion: the instrument
@@ -328,7 +333,7 @@ std::optional<int> LaneEditor::voiceRow(int s, int v) const noexcept {
 }
 
 int LaneEditor::voiceAt(int s, int row) const noexcept {
-    for (int v = 1; v <= kPolyMax; ++v)
+    for (int v = 1; v <= polyMax(); ++v)
         if (voiceRow(s, v) == row) return v;
     return 0;
 }
@@ -336,7 +341,7 @@ int LaneEditor::voiceAt(int s, int row) const noexcept {
 int LaneEditor::voiceCount(int s) const noexcept {
     if (!inLane(s)) return 0;
     int n = 0;
-    for (int v = 1; v <= kPolyMax; ++v)
+    for (int v = 1; v <= polyMax(); ++v)
         if (l_.vp(v, s) >= 0) ++n;
     return n;
 }
@@ -346,7 +351,7 @@ std::optional<VoiceHit> LaneEditor::voiceStartCovering(int s, int row) const noe
     // Deviation: every earlier step is searched; the prototype looked 64 steps back only, while a voice
     // can be held up to 256 steps (and is played that long).
     for (int k = s; k >= 0; --k)
-        for (int v = 2; v <= kPolyMax; ++v) {
+        for (int v = 2; v <= polyMax(); ++v) {
             if (voiceRow(k, v) != row) continue;
             if (k + voiceDur(k, v) > s) return VoiceHit{k, v};
         }
@@ -357,12 +362,12 @@ bool LaneEditor::stepBusy(int s) const noexcept {
     if (!inLane(s)) return false;
     if (l_.pat[u(s)] >= 0) return true;
     if (c_.drum) {  // percussion: no tie
-        for (int v = 2; v <= kPolyMax; ++v)
+        for (int v = 2; v <= polyMax(); ++v)
             if (l_.vp(v, s) >= 0) return true;
         return false;
     }
     if (noteStart(s) >= 0) return true;
-    for (int v = 2; v <= kPolyMax; ++v)  // chord voice that extends (all the way back)
+    for (int v = 2; v <= polyMax(); ++v)  // chord voice that extends (all the way back)
         for (int k = 0; k <= s; ++k)
             if (voiceRow(k, v) && k + voiceDur(k, v) > s) return true;
     return false;
@@ -370,7 +375,7 @@ bool LaneEditor::stepBusy(int s) const noexcept {
 
 int LaneEditor::freeVoice(int s) const noexcept {
     if (!inLane(s)) return 0;
-    for (int v = 2; v <= kPolyMax; ++v)
+    for (int v = 2; v <= polyMax(); ++v)
         if (l_.vp(v, s) < 0) return v;
     return 0;
 }
@@ -388,7 +393,7 @@ int LaneEditor::addVoiceAt(int s, int row) noexcept {
 }
 
 void LaneEditor::delVoiceAt(int s, int v) noexcept {
-    if (v < 2 || v > kPolyMax || !inLane(s)) return;
+    if (v < 2 || v > polyMax() || !inLane(s)) return;
     l_.vp(v, s) = -1;
     l_.vo(v, s) = 0;
     l_.vdur[u(v - 2)][u(s)] = 0;
@@ -397,7 +402,7 @@ void LaneEditor::delVoiceAt(int s, int v) noexcept {
 int LaneEditor::writeChord(int s, int row) noexcept {
     if (c_.chord < 0 || c_.chord >= int(ymengine::kChords.size())) return 0;
     if (c_.drum || c_.threeVoice || c_.mono) return 0;
-    for (int v = 2; v <= kPolyMax; ++v) delVoiceAt(s, v);  // start clean
+    for (int v = 2; v <= polyMax(); ++v) delVoiceAt(s, v);  // start clean
     const ymengine::Chord& ch = ymengine::kChords[u(c_.chord)];
     // Deviation: under Snap, the chord stands on the root brought into the scale and each voice goes to the
     // nearest degree (a major triad on D in C major gives D, F, A); a voice that lands on a pitch already written at
@@ -408,7 +413,7 @@ int LaneEditor::writeChord(int s, int row) noexcept {
     for (int i = 0; i < ch.count; ++i) {
         const int iv = ch.offsets[u(i)];
         if (iv == 0) continue;  // the root is already written
-        if (voiceCount(s) >= kPolyMax) break;
+        if (voiceCount(s) >= polyMax()) break;
         if (row + iv > 60) break;  // outside the playable range
         if (snaps && voiceAt(s, snapRow(row + iv))) continue;
         addVoiceAt(s, row + iv);
@@ -433,7 +438,7 @@ bool LaneEditor::demoteMain(int s) noexcept {
 }
 
 bool LaneEditor::promoteVoice(int c, const VoiceHit& hit) noexcept {
-    if (!inLane(c) || !inLane(hit.start) || hit.voice < 2 || hit.voice > kPolyMax) return false;
+    if (!inLane(c) || !inLane(hit.start) || hit.voice < 2 || hit.voice > polyMax()) return false;
     const int v = hit.voice, s0 = hit.start;
     const bool drum = c_.drum;
     const int mainAt = l_.pat[u(c)] >= 0 ? c : (drum ? -1 : noteStart(c));
@@ -465,7 +470,7 @@ bool LaneEditor::promoteVoice(int c, const VoiceHit& hit) noexcept {
 }
 
 bool LaneEditor::setVoiceLen(int s, int v, int n) noexcept {
-    if (!inLane(s) || v < 2 || v > kPolyMax) return false;
+    if (!inLane(s) || v < 2 || v > polyMax()) return false;
     const int n2 = std::max(1, n);
     if (n2 == voiceDur(s, v)) return false;
     l_.vdur[u(v - 2)][u(s)] = uint16_t(std::min(n2, kSteps));
@@ -473,7 +478,7 @@ bool LaneEditor::setVoiceLen(int s, int v, int n) noexcept {
 }
 
 std::optional<VoiceHit> LaneEditor::setVoiceStart(int s, int v, int row, int ns) noexcept {
-    if (!inLane(s) || v < 2 || v > kPolyMax || l_.vp(v, s) < 0) return std::nullopt;
+    if (!inLane(s) || v < 2 || v > polyMax() || l_.vp(v, s) < 0) return std::nullopt;
     const int end = s + voiceDur(s, v);  // the end does not move
     ns = std::max(0, std::min(end - 1, ns));
     if (ns == s || voiceAt(ns, row) != 0) return std::nullopt;
@@ -528,7 +533,7 @@ bool LaneEditor::pasteNoteAt(int s, int row, const NoteClip& clip) noexcept {
     l_.vol[u(s)] = uint8_t(clip.vol);
     l_.mix[u(s)] = uint8_t(clip.mix);
     l_.fx[u(s)] = uint8_t(clip.fx);
-    l_.ins[u(s)] = uint8_t(clip.ins);
+    l_.ins[u(s)] = uint16_t(clip.ins);
     l_.slide[u(s)] = uint8_t(clip.slide);
     l_.slc[u(s)] = uint8_t(clip.slc);
     setNoteLen(s, clip.len);
@@ -548,7 +553,7 @@ void LaneEditor::moveNoteTo(Moving& m, int c2, int row2) noexcept {
     if (!inLane(m.from) || !inLane(c2)) return;
     if (m.voice) {  // chord voice: separate storage (moveVoiceTo)
         const int v = m.voice;
-        if (v < 2 || v > kPolyMax) return;
+        if (v < 2 || v > polyMax()) return;
         const int16_t pv = l_.vp(v, m.from);
         const int8_t ov = l_.vo(v, m.from);
         l_.vp(v, m.from) = -1;  // free before testing
@@ -575,7 +580,7 @@ void LaneEditor::moveNoteTo(Moving& m, int c2, int row2) noexcept {
         // Deviation: the moved note's own start is not in the way (the prototype took it for a voice that
         // holds the pitch, so a long note could not go back by less than its length), but the held part of another
         // note is (the prototype wrote over it and cut that note short).
-        for (int v = 2; v <= kPolyMax; ++v)
+        for (int v = 2; v <= polyMax(); ++v)
             if (voiceRow(t, v) == row2) return;  // a voice already holds this pitch
         if (!c_.drum && l_.pat[u(t)] < 0 && l_.tie[u(t)]) {
             const int ns = noteStart(t);
@@ -620,17 +625,21 @@ std::vector<RectNote> LaneEditor::rectNotes(const RectBounds& r) const {
     std::vector<RectNote> out;
     for (int s = std::max(0, r.a); s <= std::min(r.b, kSteps - 1); ++s) {
         if (l_.pat[u(s)] >= 0) {
-            const int row = relNote(s);
+            // A percussion's row is its hit, as the grid draws it: its OCT shifts the hit, it is no octave.
+            const int row = c_.drum ? int(l_.pat[u(s)]) : relNote(s);
             if (row >= r.r1 && row <= r.r2) {
                 int d = 1;
                 while (s + d < kSteps && l_.tie[u(s + d)] && l_.pat[u(s + d)] < 0) ++d;
                 const int len = l_.tie[u(s)] ? d : 1;
-                if (s + len - 1 <= r.b) out.push_back({s, row, len, l_.vol[u(s)], l_.slide[u(s)], l_.slc[u(s)], 1});
+                if (s + len - 1 <= r.b) {
+                    out.push_back({s, row, len, l_.vol[u(s)], l_.slide[u(s)], l_.slc[u(s)], 1});
+                    if (c_.drum) out.back().hit = true, out.back().oct = l_.oct[u(s)], out.back().ton = l_.ton[u(s)];
+                }
             }
         }
         // Deviation: the chord voices in the box are part of it, as the grid shows them (the prototype took the
         // roots only: Delete, Cut, Copy and the moves left the voices behind).
-        for (int v = 2; v <= kPolyMax; ++v) {
+        for (int v = 2; v <= polyMax(); ++v) {
             const auto row = voiceRow(s, v);
             if (!row || *row < r.r1 || *row > r.r2) continue;
             RectNote n;
@@ -674,6 +683,10 @@ bool placeRectNote(LaneEditor& e, Lane& l, int s, const RectNote& n) {
         return true;
     }
     e.writeNoteAt(s, n.row);
+    if (n.hit) {
+        l.oct[u(s)] = int8_t(n.oct);
+        l.ton[u(s)] = int8_t(n.ton);
+    }
     l.vol[u(s)] = uint8_t(n.vol);
     l.slide[u(s)] = uint8_t(n.slide);
     l.slc[u(s)] = uint8_t(n.slc);
@@ -736,7 +749,7 @@ bool LaneEditor::moveNotes(const std::vector<RectNote>& src, int ds, int dr, std
             for (int k = 0; k < n.len && free; ++k) {
                 const int t = n.s + k;
                 if (l_.pat[u(t)] >= 0 || (!c_.drum && l_.tie[u(t)] && noteStart(t) >= 0)) free = false;
-                for (int v = 2; v <= kPolyMax && free; ++v)
+                for (int v = 2; v <= polyMax() && free; ++v)
                     if (voiceRow(t, v) == n.row) free = false;
             }
         if (!free || !placeRectNote(*this, l_, n.s, n)) {
@@ -826,7 +839,7 @@ bool LaneEditor::shiftSel(std::vector<SelKey>& keys, int dir) {
             for (int k = 0; k < std::max(1, it.ln1) && ns + k < N && free; ++k) {
                 const int t = ns + k;
                 if (l_.pat[u(t)] >= 0 || (!c_.drum && l_.tie[u(t)] && noteStart(t) >= 0)) free = false;
-                for (int v = 2; v <= kPolyMax && free; ++v)
+                for (int v = 2; v <= polyMax() && free; ++v)
                     if (voiceRow(t, v) == row) free = false;
             }
             if (free) {
@@ -845,6 +858,55 @@ bool LaneEditor::shiftSel(std::vector<SelKey>& keys, int dir) {
         }
     }
     keys = std::move(next);
+    return true;
+}
+
+std::vector<RectNote> LaneEditor::selNotes(const std::vector<SelKey>& keys) const {
+    std::vector<RectNote> src;
+    for (const SelNote& it : resolve(keys)) {
+        RectNote n;
+        n.s = it.s;
+        n.row = it.row;
+        n.v = it.v;
+        if (it.v == 1) {
+            n.len = noteLenAt(it.s);
+            n.vol = l_.vol[u(it.s)];
+            n.slide = l_.slide[u(it.s)];
+            n.slc = l_.slc[u(it.s)];
+        } else
+            n.len = voiceDur(it.s, it.v);
+        src.push_back(n);
+    }
+    return src;
+}
+
+std::vector<RectNote> LaneEditor::allNotes() const { return rectNotes({0, kSteps - 1, -100000, 100000}); }
+
+bool LaneEditor::replaceNotes(const std::vector<RectNote>& src, std::vector<RectNote> dst) {
+    const int N = length();
+    const int base = (c_.trackOctave + 1) * 12;
+    numberVoices(dst);
+    for (const RectNote& n : dst) {
+        if (n.s < 0 || n.s + (n.v >= 2 ? 1 : std::max(1, n.len)) > N) return false;
+        if (c_.drum ? n.row < 0 || n.row > 7 : n.row + base < kPlayLow || n.row + base > kMapHigh) return false;
+    }
+    const Lane before = l_;
+    clearNotes(src);
+    for (const RectNote& n : dst) {
+        bool free = true;
+        if (n.v >= 2) free = !voiceAt(n.s, n.row) && freeVoice(n.s) && relNote(n.s) != n.row;
+        else
+            for (int k = 0; k < std::max(1, n.len) && free; ++k) {
+                const int t = n.s + k;
+                if (l_.pat[u(t)] >= 0 || (!c_.drum && l_.tie[u(t)] && noteStart(t) >= 0)) free = false;
+                for (int v = 2; v <= polyMax() && free; ++v)
+                    if (voiceRow(t, v) == n.row) free = false;
+            }
+        if (!free || !placeRectNote(*this, l_, n.s, n)) {
+            l_ = before;
+            return false;
+        }
+    }
     return true;
 }
 
@@ -983,9 +1045,42 @@ void LaneEditor::blockPaste(int at, const BlockClip& clip) noexcept {
         if (at + i >= 0) copyStep(l_, at + i, clip.data, i, clip.row);
 }
 
+void LaneEditor::blockMix(int at, const BlockClip& clip) noexcept {
+    const int N = length();
+    const Lane& src = clip.data;
+    bool held = false;  // the note before was pasted: its hold follows on free lines
+    for (int i = 0; i < clip.n && at + i < N; ++i) {
+        const int d = at + i;
+        if (d < 0) continue;
+        const bool free = l_.pat[u(d)] < 0;  // a line held by the note before is empty on screen: the note cuts it
+        if (src.pat[u(i)] >= 0) {
+            held = free;
+            if (free) {
+                l_.pat[u(d)] = src.pat[u(i)];
+                l_.oct[u(d)] = src.oct[u(i)];
+                l_.tie[u(d)] = src.tie[u(i)];
+                for (int v = 0; v < kExtraVoices; ++v) {
+                    l_.vpat[u(v)][u(d)] = src.vpat[u(v)][u(i)];
+                    l_.voct[u(v)][u(d)] = src.voct[u(v)][u(i)];
+                    l_.vdur[u(v)][u(d)] = src.vdur[u(v)][u(i)];
+                }
+            }
+        } else if (held) {  // the hold of the note pasted, up to the next note there
+            held = free && src.tie[u(i)] != 0;
+            if (free) l_.tie[u(d)] = src.tie[u(i)];
+        }
+        for (int r = 0; r < kRowCount; ++r) {
+            const Row row = Row(r);
+            if (row == Row::Pat || row == Row::Tie || row == Row::Oct) continue;
+            const int e = Lane::emptyValue(row), v = src.get(row, i);
+            if (v != e && l_.get(row, d) == e) l_.set(row, d, v);
+        }
+    }
+}
+
 // ---------------------------------------------------------------- recording
 
-void LaneEditor::recordAt(int s, int note, int velocity) noexcept {
+void LaneEditor::recordAt(int s, int note, int velocity, bool subtracted) noexcept {
     if (!inLane(s)) return;
     if (c_.drum)  // pitch class folded onto the 8 percussion rows: C → 0 … G → 7, G# → 0 … B → 3
         l_.pat[u(s)] = int16_t(mod12(note) % 8);
@@ -996,7 +1091,7 @@ void LaneEditor::recordAt(int s, int note, int velocity) noexcept {
         // Deviation: octave 0 is written as -1 (octCode); the prototype wrote 0, which reads as "track octave".
         l_.oct[u(s)] = int8_t(octaveCode(oct, c_.trackOctave));
     }
-    l_.vol[u(s)] = uint8_t(std::max(1, int(std::floor(double(velocity) / 127.0 * 15.0 + 0.5))));  // velocity → accent
+    l_.vol[u(s)] = uint8_t(ymengine::velocityVol(velocity, subtracted));  // velocity → accent
 }
 
 int LaneEditor::recordVoiceAt(int s, int note) noexcept {
@@ -1070,14 +1165,97 @@ Lane fitLane(const Lane& src, int num, int den) {
         if (len > 1)
             for (int j = 0; j < len; ++j) out.tie[u(ns + j)] = 1;
     }
-    // A finer grid leaves held steps that no step of the source reaches: they take the VOL, SRC, GEN and PAN of the
-    // step before, which a held step otherwise sets back to the note's defaults (VOL 15: an imported module, with its
-    // volume on every held step, pulsed from one step to the next).
+    // A finer grid leaves held steps that no step of the source reaches: they take the SRC, GEN and PAN of the step
+    // before, which a held step otherwise sets back to the note's defaults. Their VOL stays at 15: a held step
+    // where nothing is set keeps the level in force (copied it, when 15 there meant F).
     for (int ns = 1; ns < N; ++ns) {
         if (landed[u(ns)] || out.pat[u(ns)] >= 0 || !out.tie[u(ns)] || !out.tie[u(ns - 1)]) continue;
-        for (const Row r : {Row::Vol, Row::Mix, Row::Fx, Row::Pnr}) out.set(r, ns, out.get(r, ns - 1));
+        for (const Row r : {Row::Mix, Row::Fx, Row::Pnr}) out.set(r, ns, out.get(r, ns - 1));
     }
     return out;
+}
+
+// ---------------------------------------------------------------- variations
+
+bool blockRepeat(LaneEditor& ed, int a, int b) noexcept {
+    const int N = ed.length();
+    a = std::clamp(a, 0, N - 1);
+    b = std::clamp(b, a, N - 1);
+    if (b + 1 >= N) return false;
+    const BlockClip clip = ed.blockCopy(a, b, std::nullopt);
+    for (int at = b + 1; at < N; at += clip.n) ed.blockPaste(at, clip);
+    return true;
+}
+
+namespace {
+// The row one degree of the Scale above (dir 1) or below (-1) a row of the track; a semitone without a scale.
+int degreeStep(const EditContext& c, int row, int dir) noexcept {
+    const int base = (c.trackOctave + 1) * 12;
+    for (int k = 1; k <= 12; ++k)
+        if (inScale(base + row + dir * k, c.scale, c.scaleRoot)) return row + dir * k;
+    return row + dir;
+}
+}  // namespace
+
+bool blockMutate(LaneEditor& ed, int a, int b, uint32_t seed) noexcept {
+    Lane& l = ed.lane();
+    const EditContext& c = ed.context();
+    const int N = ed.length();
+    a = std::clamp(a, 0, N - 1);
+    b = std::clamp(b, a, N - 1);
+    std::mt19937 rng(seed);
+    bool changed = false;
+    for (int s = a; s <= b; ++s) {
+        if (l.pat[u(s)] < 0) continue;
+        const uint32_t r = rng();
+        if (r % 4 != 0) continue;
+        const int dir = (r >> 8) & 1 ? 1 : -1;
+        if ((r >> 9) & 1) {  // the pitch
+            if (c.drum) {
+                l.pat[u(s)] = int16_t((l.pat[u(s)] + dir + 8) % 8);
+            } else {
+                const int len = ed.noteLenAt(s);
+                const int row = degreeStep(c, ed.relNote(s), dir);
+                const int A = (c.trackOctave + 1) * 12 + row;
+                if (A < 12 || A > 131) continue;
+                ed.writeNoteAt(s, row);
+                ed.setNoteLen(s, len);
+            }
+        } else {  // the VOL
+            const int v = std::clamp(ymengine::seqVol(l.vol[u(s)]) + dir * int(1 + (r >> 10) % 3), 1, 15);
+            if (v == ymengine::seqVol(l.vol[u(s)])) continue;
+            ymengine::seqSetVol(l, s, v);
+        }
+        changed = true;
+    }
+    return changed;
+}
+
+void blockRandom(LaneEditor& ed, int a, int b, int density, uint32_t seed) noexcept {
+    Lane& l = ed.lane();
+    const EditContext& c = ed.context();
+    const int N = ed.length();
+    a = std::clamp(a, 0, N - 1);
+    b = std::clamp(b, a, N - 1);
+    std::vector<int> rows;
+    if (c.drum)
+        for (int r = 0; r < 8; ++r) rows.push_back(r);
+    else
+        for (int r = 0; r < 12; ++r)
+            if (inScale((c.trackOctave + 1) * 12 + r, c.scale, c.scaleRoot)) rows.push_back(r);
+    if (rows.empty()) rows.push_back(0);
+    std::mt19937 rng(seed);
+    for (int s = a; s <= b; ++s) {
+        l.clearStep(s);
+        const uint32_t r = rng();
+        if (int(r % 100) >= std::clamp(density, 0, 100)) continue;
+        const int row = rows[size_t((r >> 8) % rows.size())];
+        if (c.drum) {
+            l.pat[u(s)] = int16_t(row);
+            l.oct[u(s)] = 0;
+        } else
+            ed.writeNoteAt(s, row);
+    }
 }
 
 }  // namespace stym::ymseq

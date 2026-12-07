@@ -1,5 +1,5 @@
 // STYM2149 — plugincore: a message received from the host, as the MIDI monitor lists it
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Filled on the audio thread, read by the editor: a message of up to three bytes as it came (status, data 1, data 2);
@@ -16,6 +16,8 @@ namespace stym::plugin {
 using MonitorMessage = std::array<uint8_t, 9>;
 constexpr int kSysExShown = 6;
 
+// Packs the raw bytes of one host MIDI message (data[0] is the status byte) into a MonitorMessage. noexcept and
+// allocation-free: called on the audio thread for each message received. A size of 0 or less gives an all-zero message.
 inline MonitorMessage monitorMessage(const uint8_t* data, int size) noexcept {
     MonitorMessage m{};
     if (size <= 0) return m;

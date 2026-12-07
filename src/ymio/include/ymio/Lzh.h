@@ -1,5 +1,5 @@
 // STYM2149 — ymio: LZH / LHA archives (compressed YM files): -lh5- decompression and compression
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // C++ port of pylzh (© 2026 Hirofumi Ukawa, Apache-2.0 licence, commit 37727d9): level 0, 1 and 2 headers

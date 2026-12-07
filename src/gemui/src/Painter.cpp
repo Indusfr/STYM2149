@@ -1,6 +1,9 @@
 // STYM2149 — gemui: drawing
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// The framebuffer backend of Painter (Painter.h) and the 4×4 tiles; JucePainter (src/plugin) overrides the virtual
+// primitives for the screen.
 #include "gemui/Painter.h"
 
 #include <algorithm>
@@ -31,12 +34,27 @@ Tile titleHatch() noexcept {
 }
 
 Tile desktop() noexcept {
+    // The Falcon look: the colour GEM's desktop is a plain colour, that of TOS 4.0x.
+    if (falconLook()) {
+        Tile t{1, 1, {}};
+        t.px[0] = colors::kFalconDesktop;
+        return t;
+    }
     // repeating-conic-gradient(green 0 25 %, #00A000 0 50 %) on 4x4: from noon clockwise, top-right quarter green,
     // bottom-right dark, bottom-left green, top-left dark.
     Tile t{4, 4, {}};
     for (int y = 0; y < 4; ++y)
         for (int x = 0; x < 4; ++x)
             t.px[size_t(y * 4 + x)] = (x < 2) == (y < 2) ? colors::kDesktopDark : colors::kGreen;
+    return t;
+}
+
+Tile desktopMono() noexcept {
+    // The 50 % pattern of the TOS desktop in high resolution, each of its pixels a 2 × 2 square like the icons
+    // (Indus, 03/11/2026 07:57): black where the green desktop is dark.
+    Tile t{4, 4, {}};
+    for (int y = 0; y < 4; ++y)
+        for (int x = 0; x < 4; ++x) t.px[size_t(y * 4 + x)] = (x < 2) == (y < 2) ? colors::kBlack : colors::kWhite;
     return t;
 }
 
@@ -52,6 +70,7 @@ Tile halftone(Color ink, Color paper) noexcept {
 }  // namespace tiles
 
 void Painter::fill(const Rect& r, Color c) noexcept {
+    c = themed(c);  // the look's colour
     const Rect d = r.intersect(clip_);
     if (d.empty()) return;
     for (int y = d.y; y < d.bottom(); ++y) {
@@ -62,10 +81,12 @@ void Painter::fill(const Rect& r, Color c) noexcept {
 
 void Painter::frame(const Rect& r, int t, Color c) noexcept {
     if (r.empty() || t <= 0) return;
-    fill({r.x, r.y, r.w, std::min(t, r.h)}, c);
-    fill({r.x, r.bottom() - t, r.w, std::min(t, r.h)}, c);
-    fill({r.x, r.y + t, std::min(t, r.w), r.h - 2 * t}, c);
-    fill({r.right() - t, r.y + t, std::min(t, r.w), r.h - 2 * t}, c);
+    // A border thicker than half the rectangle fills it, never past it.
+    t = std::min({t, (r.w + 1) / 2, (r.h + 1) / 2});
+    fill({r.x, r.y, r.w, t}, c);
+    fill({r.x, r.bottom() - t, r.w, t}, c);
+    fill({r.x, r.y + t, t, r.h - 2 * t}, c);
+    fill({r.right() - t, r.y + t, t, r.h - 2 * t}, c);
 }
 
 void Painter::tile(const Rect& r, const Tile& t, Point anchor) noexcept {
@@ -74,15 +95,43 @@ void Painter::tile(const Rect& r, const Tile& t, Point anchor) noexcept {
     // Phase of the pattern at the clipped area's corner; the double modulo stays positive left of or above the
     // anchor. Repainting any part of r thus gives the same pixels as painting r whole.
     const int tx0 = ((d.x - anchor.x) % t.w + t.w) % t.w;
+    Tile look = t;  // in the look's colours, once for the whole area, as JucePainter::tile
+    for (Color& c : look.px)
+        if (opaque(c)) c = themed(c);
     for (int y = d.y; y < d.bottom(); ++y) {
         const int ty = ((y - anchor.y) % t.h + t.h) % t.h;
-        const Color* row = t.px.data() + size_t(ty * t.w);
+        const Color* row = look.px.data() + size_t(ty * t.w);
         Color* p = s_->row(y);
         for (int x = d.x, tx = tx0; x < d.right(); ++x) {
             if (opaque(row[tx])) p[x] = row[tx];
             if (++tx == t.w) tx = 0;
         }
     }
+}
+
+void relief(Painter& p, const Rect& r, bool raised, int t) noexcept {
+    if (r.empty() || t <= 0) return;
+    const Color hi = raised ? colors::kPaper : colors::kShadow, lo = raised ? colors::kShadow : colors::kPaper;
+    p.fill({r.x, r.y, r.w - t, t}, hi);
+    p.fill({r.x, r.y + t, t, r.h - 2 * t}, hi);
+    p.fill({r.x, r.bottom() - t, r.w, t}, lo);
+    p.fill({r.right() - t, r.y, t, r.h - t}, lo);
+}
+
+void pressedRelief(Painter& p, const Rect& r) noexcept {
+    if (r.empty()) return;
+    p.fill({r.x, r.y, r.w, 1}, colors::kBlack);
+    p.fill({r.x, r.y + 1, 1, r.h - 1}, colors::kBlack);
+    p.fill({r.x + 1, r.bottom() - 1, r.w - 1, 1}, colors::kFace);
+    p.fill({r.right() - 1, r.y + 1, 1, r.h - 2}, colors::kFace);
+}
+
+Color gemButtonFace(Painter& p, const Rect& r, bool pressed) noexcept {
+    p.fill(r, pressed ? colors::kFaceDown : colors::kFace);
+    p.frame(r, 1, colors::kBlack);
+    if (pressed) pressedRelief(p, r.inset(1));
+    else relief(p, r.inset(1), true, 1);
+    return pressed ? colors::kPaper : colors::kBlack;
 }
 
 // Integer Bresenham with one error term for both axes (every octant), from a to b, both ends drawn.
@@ -111,6 +160,7 @@ void Painter::glyph(int index, int x, int baseline, int px, Color c, int quarter
     // Each row is 16 bits, bit 15 at column 0 (8×8 and 6×6 rows are widened to that layout by Raster::bits); shift:
     // extra columns to the right when an 8×16 quarter reuses the glyph set of another (FontData.h).
     const Font::Raster g = Font::raster(px, index, quarter, face);
+    c = themed(c);
     for (int r = 0; r < g.count; ++r) {
         const uint16_t bits = g.bits(r);
         if (!bits) continue;
@@ -123,7 +173,10 @@ void Painter::glyph(int index, int x, int baseline, int px, Color c, int quarter
 // normal); a character outside the GEM font makes the line box taller and moves the baseline down (Font::lineBox).
 void Painter::text(std::string_view utf8, double x, double top, int px, Color c, double letterSpacing,
                    Face face) noexcept {
-    const std::string_view shown = uiText(utf8);  // translated once
+    // A line wholly above, below or right of the area painted costs nothing: a play head's 2 px strip
+    // repaints a window's text only where it falls.
+    if (top > clip_.bottom() + 2 || top + 2 * px + 4 < clip_.y || x > clip_.right() + 2) return;
+    const std::string_view shown = uiTextOrSame(utf8);  // translated once
     const RawText raw;
     textAt(shown, x, snap(top + Font::lineBox(shown, px, face).ascent), px, c, letterSpacing, face);
 }
@@ -146,6 +199,7 @@ bool Outline::inside(double x, double y) const noexcept {
 }
 
 void Painter::bitmap(const Bitmap& b, int x, int y, Color c) noexcept {
+    c = themed(c);
     for (int r = 0; r < b.h; ++r)
         for (int k = 0; k < b.w; ++k)
             if (b.at(k, r)) put(x + k, y + r, c);
@@ -165,6 +219,7 @@ void Painter::image(const Rect& r, const Color* px, int w, int h) noexcept {
 }
 
 void Painter::shade(const Rect& r, Color c, double alpha) noexcept {
+    c = themed(c);
     const Rect d = r.intersect(clip_);
     for (int y = d.y; y < d.bottom(); ++y) {
         Color* row = s_->row(y);
@@ -176,11 +231,12 @@ void Painter::shade(const Rect& r, Color c, double alpha) noexcept {
 // not add up along the line. Spaces only advance.
 void Painter::textAt(std::string_view utf8, double x, int baseline, int px, Color c, double letterSpacing,
                      Face face) noexcept {
-    utf8 = uiText(utf8);
+    utf8 = uiTextOrSame(utf8);
     double pen = x;
     for (size_t pos = 0; pos < utf8.size();) {
         const char32_t cp = nextCodepoint(utf8, pos);
         const double at = pen;
+        if (at > clip_.right() + 2) break;  // the rest of the line right of the area
         pen += Font::advance(cp, px, face) + letterSpacing;
         if (cp == ' ' || cp == 0xA0) continue;
         const GlyphPos g = glyphPos(at);
@@ -214,7 +270,7 @@ void Painter::endOpacity() {
         for (int x = 0; x < g.r.w; ++x) {
             if (p[x] == u[x]) continue;
             if (!dither) p[x] = mix(p[x], u[x], g.alpha);
-            else if (!ditherKeeps(g.r.x + x, g.r.y + y)) p[x] = u[x];
+            else if (!ditherKeepsAt(g.r.x + x, g.r.y + y)) p[x] = u[x];
         }
     }
 }

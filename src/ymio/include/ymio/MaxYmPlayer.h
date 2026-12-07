@@ -1,5 +1,5 @@
 // STYM2149 — ymio: maxYMiser songs played tick by tick
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // What maxYMiser's replay routine does at each of its calls, for the three YM channels, written from how gwEm's
@@ -52,6 +52,7 @@ enum class MaxYmTimer : uint8_t {
     SquareFm = 0xF,
 };
 
+// What one call of the routine did on one YM channel (A, B or C), for the import and the player's timer effects.
 struct MaxYmChannelTick {
     uint8_t note = 0;        // current note (0: none)
     bool attack = false;     // a row starts a note: a note, or an instrument number that restarts the current one
@@ -67,16 +68,17 @@ struct MaxYmChannelTick {
     // semitones above the note in bits 0-6 of the low byte), one step per interrupt. SID, sync buzzer, square
     // FM and digidrum that play: the MFP setting written (prescaler 1-7 of 4, 10, 16, 50, 64, 100, 200; data 1-256): a
     // SID of n steps runs n interrupts per period of its note, a sync buzzer and an FM two, a digidrum one per sample.
-    uint8_t timerSteps = 0;
+    uint8_t timerSteps = 0;  // steps of timerWave used
     std::array<uint16_t, 16> timerWave{};
-    uint8_t timerPrescaler = 0;
-    uint16_t timerData = 0;
+    uint8_t timerPrescaler = 0;  // MFP prescaler index (1-7)
+    uint16_t timerData = 0;  // MFP data register value (1-256)
     uint8_t digidrum = 0;       // Digidrum: sample 1-8 and its MFP rate
     uint8_t digidrumRate = 0;
     bool digidrumStart = false;  // the digidrum starts at this tick
     bool startSync = false;      // the square was restarted (period 2 written first)
 };
 
+// Everything one call of the routine produced: the registers and, per channel, the notes and timer effects.
 struct MaxYmTick {
     int step = 0, row = 0;  // song step and row of this tick
     bool rowStart = false;  // the rows were read at this tick
@@ -88,8 +90,18 @@ struct MaxYmTick {
     int buzzerChannel = -1;            // channel whose buzzer the routine sets up (0-2), -1: none
     std::array<MaxYmChannelTick, 3> ch{};
     uint8_t sync = 0;  // demo sync byte ('Z')
+    // 'U' (STe microwire) at this tick, as the LMC1992 data the routine (gwEm's replay, read as the
+    // reference) sends; -1 unchanged. U00-U0C: the bass 0 to 12 (2·data − 12 dB); U10-U1C: the treble 0 to 12;
+    // U80-UA0: the master volume 8 to 40 (2·data − 80 dB, -64 to 0 dB); UC0-UE0: the pan, both side volumes 0 to 20
+    // (2·data − 40 dB): UC0-UCF the left at 20 and the right at 4 to 19, UD0-UE0 the right at 20 and the left at 20
+    // down to 4. The other values do nothing.
+    int8_t steBass = -1, steTreble = -1;
+    int8_t lmcMaster = -1, lmcLeft = -1, lmcRight = -1;
 };
 
+// A software model of maxYMiser's replay routine (see the file comment): one tick() per routine call (one VBL at 50
+// Hz in maxYMiser). Pure computation on its own copy of the song: no allocation in tick(), no shared state; used by
+// the maxYMiser import (one pass over the song) and by the YM/MOD Player.
 class MaxYmPlayer {
 public:
     // The song and voiceset are copied; the playback starts at step 0 as the routine's init does.
@@ -101,41 +113,44 @@ public:
     // Jam mode (the editor's live mode, saved with the song): off by default, the song plays as the editor plays
     // it outside that mode.
     void setJamMode(bool on) noexcept { jam_ = on; }
-    bool savedInJamMode() const noexcept { return song_.header[39] != 0; }
+    bool savedInJamMode() const noexcept { return song_.header[39] != 0; }  // editor header byte 39
 
-    int step() const noexcept { return step_; }
-    int row() const noexcept { return row_; }
-    // Steps played, in order, from the start (each step once, until the song goes back to its repeat step).
+    int step() const noexcept { return step_; }  // song step being played
+    int row() const noexcept { return row_; }  // row of that step (0-63)
+    // Times the song went back since the start (to its repeat step, or sent back by a looping pattern in jam mode):
+    // 0 during the first pass.
     int loops() const noexcept { return loops_; }
 
 private:
     struct Voice {
         std::array<uint8_t, 48> rec{};  // the instrument as the effects left it (bytes 16-63 of its record)
-        int8_t noiseTranspose = 0;
+        int8_t noiseTranspose = 0;  // 'O': added to the noise sequence's values
         uint8_t seqTick = 0;  // ticks into the current sequence step
         bool synced = false;  // start sync done
-        uint8_t volumeColumn = 0;
-        int16_t portaRate = 0, portaAcc = 0;
-        std::array<uint8_t, 2> extraArp{};
+        uint8_t volumeColumn = 0;  // attenuation of the row's volume column
+        int16_t portaRate = 0, portaAcc = 0;  // portamento ('P') speed and offset so far
+        std::array<uint8_t, 2> extraArp{};  // semitones of the 'X' arpeggio effect (two nibbles)
         uint8_t extraArpStep = 0;
         bool digidrumStarted = false;
         int8_t transpose = 0;
         std::array<uint8_t, 7> pos{};  // positions of the volume, arpeggio, vibrato, mixer, noise, fixed, PWM sequences
         bool pulseSet = false;         // '9' set the pulse width: its slide no longer counts
-        uint16_t vol = 0, mix = 0, noise = 0, fix = 0;
+        uint16_t vol = 0, mix = 0, noise = 0, fix = 0;  // current values of the sequences
         int16_t arp = 0, vib = 0;
         uint8_t pwm = 0;
         uint8_t done = 0;  // sequences that stopped (bit 0 volume ... bit 6 pulse width)
-        int16_t slideRate = 0, slideAcc = 0;
+        int16_t slideRate = 0, slideAcc = 0;  // pitch slide effect speed and offset
         int8_t pwmSlideRate = 0;  // kept by the row reads
         int16_t pwmSlideAcc = 0;
         uint8_t instrument = 0;
-        uint8_t note = 0;
+        uint8_t note = 0;  // current note (0: none)
         // Fresh state of a row with an instrument (rec and what follows it is cleared up to the slide).
         void restart() noexcept;
         void cut() noexcept;  // note off: everything up to the slide, the instrument forgotten
     };
 
+    // Steps of one call, in tick() order: the rows (readRow, then the two effect columns), the sequences, the volume
+    // and periods, the timer effects, the slides, then the song's position (nextStep).
     uint16_t sequenceWord(uint8_t n, int at) const noexcept;
     void readRow(int c, uint8_t pattern, int row, MaxYmChannelTick& o);
     void effect(int c, uint8_t fx, uint8_t param, bool muted);
@@ -150,20 +165,26 @@ private:
     MysSong song_;
     MyvVoiceset voices_;
     std::array<Voice, 3> v_{};
-    std::array<uint8_t, 4> patterns_{};
+    std::array<uint8_t, 4> patterns_{};  // patterns of the current step: A, B, C, DMA
     int step_ = 0, next_ = 1, row_ = 0, counter_ = 0, speed_ = 6, loops_ = 0;
-    uint8_t timerMask_ = 7, mutes_ = 0;
-    bool midiClock_ = false, jam_ = false;
+    uint8_t timerMask_ = 7, mutes_ = 0;  // header bytes 36 and 37 ('Y' changes the mask)
+    bool midiClock_ = false, jam_ = false;  // midiClock_: header byte 31 bit 0, 'S' ignored
     std::array<uint8_t, 13> buf_{};  // registers as computed (R0-R12)
-    std::array<uint16_t, 3> toneWord_{};
+    std::array<uint16_t, 3> toneWord_{};  // last square period word per channel
     uint16_t buzzWord_ = 0;
-    std::array<uint8_t, 14> chip_{};
+    std::array<uint8_t, 14> chip_{};  // R0-R13 as the chip holds them
     std::array<uint8_t, 3> timerKind_{};   // effect that the timer of each channel plays between two calls (0: stopped)
     std::array<int16_t, 3> timerShape_{};  // shape that a sync buzzer timer leaves in R13 (-1: it changes along its steps)
     int chipShape_ = 0;                    // R13 as the chip holds it, the timers' writes included (-1: unknown)
     uint32_t d2_ = 0;  // what the sequences leave in a stopped sequence's position (see sequences())
-    uint8_t sync_ = 0;
+    uint8_t sync_ = 0;  // last 'Z' value
+    int8_t steBass_ = -1, steTreble_ = -1;  // 'U' of the rows of this tick
+    int8_t lmcMaster_ = -1, lmcLeft_ = -1, lmcRight_ = -1;  // 
 };
+
+// Ticks of one pass of a song: from the start until it goes back to its repeat step (or a looping pattern
+// sends it back), as MaxYmPlayer plays it; 0 when that takes more than `maxTicks`.
+uint32_t maxYmSongTicks(const MysSong& song, const MyvVoiceset& voices, uint32_t maxTicks);
 
 // The note tables of the routine: square period of note n (0-127) at 2 MHz, buzzer period, and the semitone factors
 // (32 × 2^(i/12)) used to scale portamentos.

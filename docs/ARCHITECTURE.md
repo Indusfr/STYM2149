@@ -1,17 +1,18 @@
 # STYM2149 architecture
 
-Programming: Pascal "Indus" Nowak (with Claude's help) — Copyright © 2026 Indus / PRISM. Licence: AGPLv3.
+Programming: Pascal 'Indus' Nowak (with Claude's help) — Copyright © 2026 Indus / PRISM. Licence: AGPLv3.
 
 This guide is for developers who take over or contribute to STYM2149. It describes the code as it is in the
 repository; every statement points to the file that backs it. Items still open are marked **TO CONFIRM**.
 
 Conventions you will meet everywhere:
 
-- Source comments are in English. Comments cite fidelity thresholds (`S1` to `S11`) from the development records,
-  which are not published in this repository.
+- Source comments are in English; thresholds `S1` to `S11` are the fidelity thresholds of the emulation.
 - Comments often cite `STYM2149_SPEC.md` (the specification) and `YM2149_Prototype.html` (the JavaScript
-  prototype the product reproduces). Neither file is versioned in this repository; tools that need the prototype
-  take its path as an argument.
+  prototype the product reproduces). Neither file is versioned in this repository.
+- The tests (`tests/`) and the development tools (`tools/`, except `tools/replay`) are kept in the development
+  repository and are not published here; where this guide or a source comment names one of their files, it names
+  a file of that repository.
 - Namespaces: `stym::ymcore`, `stym::ymengine`, `stym::ymseq`, `stym::ymio`, `stym::plugin` (plugincore and the
   JUCE glue), `stym::gemui`, `stym::pluginui`.
 
@@ -24,11 +25,12 @@ STYM2149 is a stack of static libraries. Only `src/plugin` includes JUCE; every 
 | Module (CMake target) | Responsibility | Key files |
 |---|---|---|
 | `src/ymcore` (`ymcore`) | YM2149F model at clk/8 (250 kHz at 2 MHz), ported from AtariAudio 1.26; measured 32×32×32 mixing table (DAC); timestamped register writes; chip → host rate (`OutputMode::Raw` Kaiser sinc, `RawBox` AtariAudio averaging, `Retro` last internal step); DC removal; ST/STE board filters | `Ym2149.h`, `ChipRenderer.h`, `SincResampler.h`, `RegisterQueue.h`, `BoardFilters.h`, `TickStreamOutput.h`, `ChipConfig.h` |
-| `src/ymengine` (`ymengine`) | Voice engine: 32 lane + 160 chord + 16 pool voices, 208 in all (`Engine::kVoices`, `Engine.h`; 32 tracks); modes `Studio16` and `Studio32` (16 or 32 virtual channels, stereo; `studioMode`, `studioTracks`), `Authentic3` and `Dual3` (real chips, mono like the ST; stereo with the STE DMA sound); MFP 68901 timers; generators Chip, SID, Digidrum, Sync Buzzer, Chipdrum, DMA (STE); ADSR, vibrato, LFO, arpeggio, slides; echo of the notes (repeats on `VoiceTag::Echo` voices, every mode) and the 16 ch stereo delay fed by send buses (`StereoDelay`); sequencer playback; register capture | `Engine.h`, `src/EngineImpl.h`, `src/StereoDelay.h`, `src/Sequencer.cpp`, `VirtualChannel.h`, `Mfp68901.h`, `DrumKit.h`, `Dma.h`, `Pitch.h`, `Sequence.h`, `Params.h` |
+| `src/ymengine` (`ymengine`) | Voice engine: 32 lane + 160 chord + 16 pool voices, 208 in all (`Engine::kVoices`, `Engine.h`; 32 tracks); modes `Studio16` and `Studio32` (16 or 32 virtual channels, stereo; `studioMode`, `studioTracks`), `Authentic3` and `Dual3` (real chips, mono like the ST; stereo with the STE DMA sound); MFP 68901 timers; generators Chip, SID, Digidrum, Sync Buzzer, Chipdrum, DMA (STE); ADSR, vibrato, LFO, arpeggio, slides; echo of the notes (repeats on `VoiceTag::Echo` voices, every mode) and the 16 ch stereo delay fed by send buses (`StereoDelay`); effects on the main output and on each track, 16 and 32 ch (`FxChain`: drive, filter, phaser, flanger, tape, chorus, reverb, compressor; a track's voices on a bus of their own, `Tap`, while its effects are on, mixed before and after them by its Insert); sub-oscillator; two LFOs per sound; sequencer playback; register capture | `Engine.h`, `src/EngineImpl.h`, `src/StereoDelay.h`, `src/FxChain.h`, `src/Sequencer.cpp`, `VirtualChannel.h`, `Mfp68901.h`, `DrumKit.h`, `Dma.h`, `Pitch.h`, `Sequence.h`, `Params.h` |
 | `src/ymseq` (`ymseq`) | Sequencer editing model: patterns of up to 256 steps (32 patterns, 4 banks × 8), lane edits, euclidean generator, Song (extended with Rest/Note-off/Loop), Ticks timing, CMD row, undo history (50 steps) | `Pattern.h`, `Edit.h`, `Song.h`, `Project.h`, `Undo.h`, `Timing.h`, `Commands.h`, `Euclid.h` |
-| `src/ymio` (`ymio`) | File formats (section 5): YM, LHA, SNDH (+ICE), SMF, WAV, ZIP, XM, MOD, S3M, OKT, register dumps | `YmFile.h`, `YmPlayer.h`, `Sndh.h`, `SndhWriter.h`, `YmWriter.h`, `Lzh.h`, `Smf.h`, `Wav.h`, `Zip.h`, `Xm.h`, `Mod.h`, `S3m.h`, `Okt.h` |
+| `src/ymio` (`ymio`) | File formats (section 5): YM, LHA, SNDH (+ICE), SMF, WAV, FLAC, MP3, ZIP, XM, MOD, S3M, OKT, register dumps | `YmFile.h`, `YmPlayer.h`, `Sndh.h`, `SndhWriter.h`, `YmWriter.h`, `Lzh.h`, `Smf.h`, `Wav.h`, `Flac.h`, `Mp3.h`, `Zip.h`, `Xm.h`, `Mod.h`, `S3m.h`, `Okt.h` |
 | `src/plugincore` (`stym_plugincore`) | Plugin core without JUCE: parameter table, parameter→engine mapping, plugin state, `Driver` (runs the engine on the audio thread), lock-free primitives, offline render, exports/imports, MIDI learn, `EngineStatus` | `Parameters.h`, `Mapping.h`, `State.h`, `Driver.h`, `Mailbox.h`, `TripleBuffer.h`, `EngineStatus.h`, `Offline.h` |
-| `src/gemui` (`gemui`) | GEM desktop drawn pixel by pixel into a framebuffer: widgets, EmuTOS fonts, `Painter`/`Surface`, menus, alerts, scroll panes, tooltips. No dependency at all | `Desktop.h`, `Widget.h`, `Controls.h`, `Painter.h`, `Surface.h`, `Font.h`, `Menu.h`, `Alert.h`, `Scroll.h` |
+| `src/assets` (`stym_assets`) | The Assets folder: where it is (`setFolder`, `STYM2149_ASSETS`), its files read once and kept (`file`, `text`, `list`), PNG decoding and inflate. The fonts, icons, factory sounds, demo songs, sc68 replays, STYMREPL binaries and factory controllers are read from it, not compiled in; the Information demo's files are compiled in (`assets/README.md`) | `Assets.h`, `Inflate.h` |
+| `src/gemui` (`gemui`) | GEM desktop drawn pixel by pixel into a framebuffer: widgets, EmuTOS fonts, `Painter`/`Surface`, menus, alerts, scroll panes, tooltips. Depends only on `stym_assets` (its fonts and pictures) | `Desktop.h`, `Widget.h`, `Controls.h`, `Painter.h`, `Surface.h`, `Font.h`, `Menu.h`, `Alert.h`, `Scroll.h` |
 | `src/pluginui` (`stym_pluginui`) | The editor: `MainWindow` and 18 floating window classes, the `Host` interface, `EditorSession`, File menu, export jobs, tooltip languages | `MainWindow.h`, `Host.h`, `Session.h`, `FileMenu.cpp`, `BackgroundJob.h`, `TipLanguage.h`, `TipCatalog.cpp` |
 | `src/plugin` (`STYM2149`) | JUCE glue: `StymProcessor` (AudioProcessor) and `StymEditor` (AudioProcessorEditor + `pluginui::Host`) | `PluginProcessor.h/.cpp`, `PluginEditor.h/.cpp` |
 
@@ -55,14 +57,21 @@ graph TD
   ymio --> ymengine
   ymio -.-> aamachine["stym_atariaudio_machine<br/>(68000 Musashi, MFP, STE DAC)"]
   ymio -.-> aatables["stym_atariaudio_tables<br/>(headers)"]
+  ymio -.-> lame["stym_lame<br/>(LAME 3.100, MP3 encoder)"]
   ymengine --> ymcore
   ymcore -.-> aatables
+  gemui --> assets["stym_assets<br/>src/assets (Assets folder)"]
+  ymio --> assets
 ```
 
-`ymio` also links `Threads::Threads` publicly. Third-party code (`cmake/AtariAudio.cmake`, `cmake/Juce.cmake`):
-`third_party/AtariAudio` (MIT) gives an INTERFACE target for its tables, a static machine used to play SNDH, and
-`stym_atariaudio` (the rest, built only with tests, never linked into the plugin); JUCE 8.0.15 and
+`ymio` also links `Threads::Threads` publicly. Third-party code (`cmake/AtariAudio.cmake`, `cmake/Lame.cmake`,
+`cmake/Juce.cmake`): `third_party/AtariAudio` (MIT) gives an INTERFACE target for its tables, a static machine used
+to play SNDH, and `stym_atariaudio` (the rest, built only with tests, never linked into the plugin);
+`third_party/lame` (LGPL) gives `stym_lame`, LAME's encoder built as plain C for the MP3 export; JUCE 8.0.15 and
 clap-juce-extensions are fetched with `FetchContent` and their commits are checked (`stym_check_commit`).
+
+The Assets folder is read at run time: `src/plugin` finds it with `findAssets` (`DataFolders.cpp`); the tests
+and tools read the build's, `<build>/Assets`, through `stym_dev_assets` (`cmake/AssetsFolder.cmake`).
 
 Tools and tests: `stym_tools_common` (PNG codec, file reading) ← `ym2wav` (+`ymio`), `stym_gemshot_scenes`
 (+`stym_pluginui`) ← `gemshot`; `ymbench` → `ymengine`. Test executables are listed in section 7.
@@ -75,6 +84,7 @@ Tools and tests: `stym_tools_common` (PNG codec, file reading) ← `ym2wav` (+`y
 | Message (JUCE) | `ServiceTimer` at 30 Hz → `serviceMessageThread` (`PluginProcessor.cpp:58`, `:363`); `StymEditor` timer at 30 Hz → `frame()` (`PluginEditor.cpp:131`, `:225`); mouse/keyboard callbacks | Tells the host about parameters changed by MIDI CCs (with gestures); `Driver::service` (builds engines requested by the audio thread, destroys retired objects); collects a finished recorder take; updates latency. Editor: `MainWindow::tick` (`MainWindow.cpp:1114`) re-reads parameters, non-parameter state (`extrasVersion`), `EngineStatus`, host notes and learn messages, then repaints. File dialogs, imports (YM/SNDH, MIDI, tracker songs, Patches library, Digidrum and DMA audio samples) run here, in the dialog callbacks |
 | Any host thread | `prepareToPlay`, `getStateInformation`, `setStateInformation` | Under `controlLock_` (`PluginProcessor.h:171`), which the audio thread never takes |
 | Export worker | `pluginui::BackgroundJob` (`BackgroundJob.h`), started by `MainWindow::startJob` (`FileMenu.cpp:295`) | One job at a time: MIDI, WAV/stems and register exports. The job works on copies of the parameters and `NonParamState`, renders with its own `OfflineRender` (a second `Driver` and engine, `Offline.h`), honours a cancel flag; `done` runs on the message thread from `MainWindow::tick` via `poll()`. The desktop shows the busy pointer meanwhile |
+| Length worker | `StymProcessor::measureProject` (`PluginProcessor.cpp`) | One thread per project loaded in the YM Player: `plugincore::measureProject` renders a copy of the project with its own `OfflineRender` at 8000 Hz up to the sequencer's stop (one hour at most) and keeps the total and the first frame of each Song entry under `lengthLock_`; a new load or the processor's destruction cancels it (`measureCancel_`) and joins it |
 | SNDH worker | `ymio::SndhStream` (`src/ymio/include/ymio/Sndh.h`) | One thread per `SndhStream` (started on the message thread when an SNDH playback is prepared): AtariAudio's 68000 machine runs about 0.5 s ahead (`Options::lookahead`) and fills a single-producer ring read by `SndhPlayer` on the audio thread |
 
 The host may create and destroy the plugin off JUCE's message thread (LV2 on Linux): the processor's timer is a
@@ -119,7 +129,7 @@ How tests enforce them:
 | Parameters changed by a CC | audio → message | `notifyFifo_{1024}`; the timer calls `setValueNotifyingHost` inside a gesture | `PluginProcessor.cpp:357-370` |
 | Non-parameter settings | message → audio | `Mailbox<Snapshot> snapshots_` | `Driver.h:255`, `Driver::publish` (`Driver.cpp:176`), `takeSnapshot` (`:279`) |
 | Engine rebuilds | audio → message (request), message → audio (engine) | atomic `request_` (serial, active flag, `ConfigKey`), then `Mailbox<EngineSlot> built_` | `Driver.h:280-281`, `service` (`Driver.cpp:182`) |
-| YM Player | message → audio | `Mailbox<YmSlot> ymBox_`; status atomics (`ymOn_`, `ymPosition_`, `ymRegsLo_/Hi_`, `ymEnded_`…). A slot holds a tune's `YmPlayback`, or for File > Play... of a project an `OfflineRender` (a second `Driver`) built on the message thread from a copy of the project, rendered in the audio thread without allocating and stopped at its end | `Driver.h` (`ymLoad`, `ymLoadProject`) |
+| YM Player | message → audio | `Mailbox<YmSlot> ymBox_`; status atomics (`ymOn_`, `ymPosition_`, `ymRegsLo_/Hi_`, `ymEnded_`…). A slot holds a tune's `YmPlayback`, or for File > Play... of a project an `OfflineRender` (a second `Driver`) built on the message thread from a copy of the project, rendered in the audio thread without allocating and stopped at its end. A cross-fade of the Player view's playlist keeps the outgoing slot (`ymFade_`) playing beside the new one for the fade, then retires it; the playback volume is an atomic gain ramped per chunk | `Driver.h` (`ymLoad`, `ymLoadProject`, `ymCrossfade`, `ymVolume`) |
 | Register recorder | both | `std::atomic<RecBuffer*> recIn_/recOut_`, `recState_`, `recStop_` | `Driver.h:249-254` |
 | Engine status | audio → editor | `TripleBuffer<EngineStatus>` inside `EngineStatusTap` | `EngineStatus.h:50` |
 | SNDH capture | worker → audio | SPSC ring with atomic `head_`, `tail_`, `ready_` | `ymio/Sndh.h` (`SndhStream`) |
@@ -179,13 +189,13 @@ builds JUCE parameters from it (`makeParameter`, `PluginProcessor.cpp:15`): `Boo
 linear) or `Float` with a custom range (geometric for `envPeriod`).
 
 - IDs are stable and never renamed once published: globals in camelCase (`master`, `voiceMode`,
-  `chipClock`, …, `computer`, `chipClockHz`), track parameters `tNN_<field>` (`t01_level` … `t32_link`). Display names
-  "T3 Env Period"; JUCE groups `global` and `t01`…`t32`.
+  `chipClock`, …, `computer`, `chipClockHz`), track parameters `tNN_<field>` (`t01_level` … `t64_mono`). Display names
+  "T3 Env Period"; JUCE groups `global` and `t01`…`t64`.
 - `ParamSpec::version` is the JUCE `ParameterID` version (needed by AU): 1 for the first set, 2 for `freeTempo`,
   `swing`, `gate`, `gateAll`, `tNN_gate`, 3 for `computer`, 4 for `chipClockHz` (`since(...)` in `Parameters.cpp`), 12 for every parameter of tracks 17 to 32
-  and for `masterMono` and `tNN_mono`.
-- Not automatable: the six MIDI settings `midiRouting`, `velocity`, `bendRange`, `wheelDepth`, `arpClock`,
-  `arpDivision` (`isMidiSetting`, `Parameters.cpp:146`), and `chipClockHz`, the frequency of the Custom chip clock
+  and for `masterMono` and `tNN_mono`, 13 for the 31 master effects `fx*` and for every parameter of tracks 33 to 64.
+- Not automatable: the MIDI settings `midiRouting`, `velocity`, `bendRange`, `wheelDepth`, `arpClock`, …
+  (`isMidiSetting`, `Parameters.cpp`), and `chipClockHz`, the frequency of the Custom chip clock
   (16 and 32 ch only), since each value builds a new engine.
 - Values travel "in clear" (table units) in `ParamValues`. The driver diffs them against the last applied values
   at each block start (`Driver::sync`); a prototype MIDI CC that changes a parameter splits the render at its
@@ -209,8 +219,9 @@ linear) or `Float` with a custom range (geometric for `envPeriod`).
 | `SEQS`, `PATN`, `SONG` | always | Sequencer settings, created patterns (non-empty cells only), Song entries |
 | `SNGX` | if a Song entry is special or a restart point | Extended Song |
 | `INST` | if an instrument exists | Project instruments as compact JSON (Patches format) |
-| `TSEQ` | if a track has instrument sequences | Sequences, timer waves, tuned buzzer, LFO, echo, FM wave |
+| `TSEQ` | if a track has instrument sequences | Sequences, timer waves, tuned buzzer, LFO (LFO 2; start phase), echo, FM wave, track effects, sub-oscillator, Insert, chip vibrato |
 | `TIMG` | if not default | Ticks timing and groove |
+| `NTAB` | if the project has one | The tune's table of note periods: its chip clock and the tone period of each MIDI note |
 | `DMAS` | if not default | STE DMA bank: eight slots, or up to the last sample loaded (127 at most), then Start and End of each, then their names |
 | `DIGS` | if not default | Digidrum editor slots (name, playback with Start and End, 8-bit source) |
 | `STEM` | if not 4 MB | Memory of the Atari the samples share in the 3-channel modes |
@@ -295,10 +306,13 @@ project model lives in `plugincore`; dialogs and jobs in `pluginui/src/FileMenu.
 | SNDH (plain or ICE!) | `parseSndh`, `SndhCapture`, `SndhStream`, `SndhPlayer` (`Sndh.h`); `iceDepack` (`Ice.h`) | `YmTune`; `RegisterImport` (frames written by the emulated play routine) | YM Player; File > Import > SNDH / YM file (patterns) |
 | maxYMiser song (.MYS) and voiceset (.MYV) | `parseMys`, `parseMyv`, `writeMys`, `writeMyv` (`MaxYm.h`); `MaxYmPlayer` (`MaxYmPlayer.h`: the replay routine, tick by tick) | `MaxYmImport` (frames of the player through `RegisterImport`, with the song's rows); `MaxYmExport` (capture of the register exports written as rows and instruments) | File > Import > Tracker song (told by its content), File > Export song > maxYMiser; `mymimport` |
 | TTrak module (.TPM), instrument (.TPI), 4-bit sample (.4BI) | `parseTtrakModule`, `writeTtrakModule`, `parseTtrakInstrument`, `writeTtrakInstrument`, `parseTtrak4bi` (`TTrak.h`); `TtrakPlayer` (`TTrakPlayer.h`: the replay routine, tick by tick) | `TTrakImport` (ticks of the player through `RegisterImport`, with the module's rows); `TTrakExport` (the Song captured by `SongCapture`, as for `MaxYmExport`, written as rows and instruments, played back by `TtrakPlayer`) | File > Import > Tracker song (told by its content), File > Play..., File > Export song > TTrak; `ttrakimport` |
+| Arkos Tracker song (.aks: ZIP of its XML, or the XML; Arkos Tracker 2 and 3) | `isArkosSong`, `parseArkos` (`Arkos.h`); `ArkosPlayer` (`ArkosPlayer.h`: port of Arkos Tracker 3's player, tick by tick) | `ArkosImport` (ticks of the player through `RegisterImport`, with the song's lines and positions) | File > Import > Tracker song (told by its content, the subsong on a slider), File > Play..., the playlist; `arkosimport` |
 | SNDH writer | `sndhFile` (`SndhWriter.h`, 68000 routine via `src/Asm68k.h`) | `RegisterExport` (capture), `RegisterFiles` (writing) | Register exports (ST or STE) |
 | VBL source, YM3, YM6 writers | `vblSource`, `ym3File`, `ym6File` (`YmWriter.h`) | `RegisterExport` (capture), `RegisterFiles` (writing) | Song/pattern register export, recorder take export |
 | Standard MIDI File | `readSmf` (formats 0, 1), `writeSmf` (format 1) (`Smf.h`) | `MidiFiles` | MIDI import and export |
-| WAV 16/24-bit, 32-bit float | `WavWriter` (`Wav.h`) over `ByteSink` | `AudioExport` | WAV export |
+| WAV 16/24-bit, 32-bit float | `WavWriter` (`Wav.h`) over `ByteSink` | `AudioExport` | WAV export, YM Player's export |
+| FLAC 16/24-bit | `FlacWriter` (`Flac.h`, written from RFC 9639: fixed predictors, Rice coding, stereo decorrelation) over `ByteSink` | `AudioExport` (`exportTune`, `exportProject`) | YM Player's export |
+| MP3 (MPEG-1 layer III, constant bitrate) | `Mp3Writer` (`Mp3.h`, LAME 3.100) over `ByteSink` | `AudioExport` (`exportTune`, `exportProject`) | YM Player's export |
 | ZIP (stored) | `ZipWriter` (`Zip.h`) | `AudioExport` | Stems export |
 | XM 1.04 | `parseXm` (`Xm.h`) | `XmImport` (`importModule`, the format told by `moduleFormat`) | File > Import > Tracker song (patterns, Song, DMA instruments), File > Play... |
 | MOD (ProTracker, FLT8, 15-sample Soundtracker) | `parseMod` (`Mod.h`), read into the XM shape | `XmImport` | The way of the XM import |
@@ -338,19 +352,26 @@ scenes compared with the prototype's screenshots, so the places stay the same an
 geometry differ.
 
 **Fonts.** EmuTOS glyphs (GPL v2 or later): the 8×16 system font (bitmaps for 8 to 16 px, quarter-pixel origins)
-in `src/gemui/src/FontData.cpp`, and the 8×8 and 6×6 fonts for small texts in `FontDataSmall.cpp`. Both are
-generated, versioned files (`tools/gemfont/extract.mjs`, `emutos_small.mjs`; see `tools/gemfont/README.md`): 151
+and the 8×8 and 6×6 fonts for small texts, read when the program starts from the BDF files of the Assets folder
+(`assets/fonts/`, which `tools/gemfont/extract.mjs` and `emutos_small.mjs` made from EmuTOS; see
+`assets/README.md`) by `src/gemui/src/FontData.cpp`, which rasterises the 8×16 at each size and quarter: 151
 characters, including the accented Atari ST letters used by translated tooltips. Each 8×16 glyph keeps its place in
 the EmuTOS cell; the prototype's TrueType started each one at the origin, and gemshot draws the prototype's
 scenes with that placement (`tools/gemshot/PrototypeFont.cpp`, `Font::useSizes`). Characters outside the font
-render as "?" (`Font.h`). Icons and drawn cursors come from `src/pluginui/src/IconData.cpp`, rasterised from
-the prototype's SVGs; the desktop icons are drawn for STYM2149 in `src/pluginui/src/DeskIcons.cpp`.
+render as "?" (`Font.h`). Icons and drawn cursors are the PNG files of `assets/icons/`, rasterised from the
+prototype's SVGs, read as `gemui::AssetBitmap` (`AssetPicture.h`): `src/pluginui/src/IconData.cpp` (with the Atari
+logo), the EmuTOS desktop icons in `DeskIcons.cpp`, the application icons in `AppIcon.cpp`, the alert images in
+`src/gemui/src/AlertIcons.cpp`. A missing or malformed file leaves its picture blank, and the editor says so when
+the folder is missing.
 
-**pluginui.** `MainWindow` (`MainWindow.h`) is a `gemui::Widget` owning the `Desktop` of 1344 × 984 logical pixels
-(`kWidth`, `kHeight`), the main window and the floating windows (`SeqWindow`, `SongWindow`, `MixerWindow`,
+**pluginui.** `MainWindow` (`MainWindow.h`) is a `gemui::Widget` owning the `Desktop` of 1600 × 1080 logical pixels
+by default (`kWidth`, `kHeight`; `deskWidth()`, `deskHeight()` after Settings > Desktop columns and
+rows, which `resizeDesktop` applies and `StymEditor::applyDesktopSize` follows), the main window and the floating windows (`SeqWindow`, `SongWindow`, `MixerWindow`,
 `ArpWindow`, `ModulationWindow` (with its `SequencesPanel`, and `LfoPanel`), `KitWindow`, `PatchesWindow`, `InstrumentsWindow`,
-`EchoWindow` (the Effects window), `DmaWindow`, `RecorderWindow`, `YmPlayerWindow`, `DigidrumWindow`,
-`CurveWindow`, `KbdWindow`, `HelpWindow`, and one `ScopeWindow` per track created on demand). It knows neither JUCE nor the
+`MasterFxWindow` (MASTER FX and TRACK FX in frames; with the Delay and the Echo of the former Effects window), `DmaWindow`, `RecorderWindow`, `YmPlayerWindow`, `DigidrumWindow`,
+`CurveWindow`, `KbdWindow`, `HelpWindow`, and one `ScopeWindow` per track created on demand). The controls of the YM/MOD
+Player are a `PlayerPanel`, held by `YmPlayerWindow` and by the `PlayerView`, which takes the place of the tabs and of
+the instrument's frames in the Player view with its `VoiceMeters` and `PlaylistBox`. It knows neither JUCE nor the
 processor: everything goes through `pluginui::Host` (`Host.h`), on the message thread. Hosts are `StymEditor`,
 `FakeHost` in `tools/gemshot/Scenes.cpp`, and the `TestHost`/`FileHost` classes of `tests/gemui`.
 
@@ -374,7 +395,7 @@ it, else English. Tooltips are written in English in the code; menus and labels 
 the only language built in: `src/pluginui/src/TipCatalog.cpp` (`tipcatalog::kLines`, generated by
 `tools/tipcatalog/tipcatalog.py` from `tools/tipcatalog/en.txt`) lists every English line, for the template of a new
 language and the tests. Every other language is a gettext PO file: French, German, Spanish, Portuguese and
-Italian are `languages/*.po` in the sources, installed by the installers into `C:\ProgramData\STYM2149\Languages`,
+Italian are `languages/*.po` in the sources, installed by the installers into `C:\ProgramData\STYM2149\Languages` (or `Languages` in the data folder chosen in the Windows installer, registry value `HKLM\SOFTWARE\PRISM\STYM2149\DataDir`),
 `~/.local/share/STYM2149/Languages` (Linux, also the other XDG data folders) or `/Library/Application
 Support/STYM2149/Languages` (macOS); the user's own files are in the Languages folder next to the preferences.
 `Host::languageFiles` returns both (`TextFile::installed`), `MainWindow::scanTipLanguages` makes the menu of them
@@ -384,49 +405,25 @@ otherwise English patterns with placeholders `{1}`…`{9}`, each capturing a non
 specific pattern (longest literal text) winning, the captures substituted into the translation. A line missing from
 every file stays in English. Native-speaker review of the translations is still open (**TO CONFIRM**).
 
-## 7. Build and tests
+## 7. Build
 
 ```sh
-tools/fetch_refdata.sh
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release            # presets: cmake --preset linux | windows
-cmake --build build --parallel
-ctest --test-dir build --output-on-failure                # Windows: -C Release
-cmake -S . -B build-plugin -DCMAKE_BUILD_TYPE=Release -DSTYM_BUILD_PLUGIN=ON   # plugin + plugin tests
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSTYM_BUILD_PLUGIN=ON   # presets: cmake --preset linux | windows | windows-x86
+cmake --build build --parallel --target STYM2149_All STYM2149_CLAP
 ```
 
-| Option | Default | Defined in | Effect |
-|---|---|---|---|
-| `STYM_BUILD_TOOLS` | ON | `CMakeLists.txt:13` | `ym2wav`, `ymbench`, `ymimport`, `mymimport` (`gemshot` and `tools/common` build with tools or tests) |
-| `STYM_BUILD_TESTS` | ON | `CMakeLists.txt:14` | `tests/` (Catch2 v3.7.1 fetched) and the `stym_atariaudio` oracle library |
-| `STYM_ORACLE_CRATE` | OFF | `CMakeLists.txt:15` | `oracle_crate`: ym2149-rs 0.9.1 built by `cargo` (`tests/oracle_crate/ymffi`) |
-| `STYM_BUILD_PLUGIN` | OFF | `CMakeLists.txt:16` | JUCE target `STYM2149` (Linux: VST3, LV2, Standalone; Windows: VST3, AAX, Standalone; macOS: AU, VST3, AAX, Standalone; CLAP everywhere) and the `plugin` test |
-| `STYM_RTSAN` | OFF | `tests/CMakeLists.txt:124` | `stym_realtime` with `-fsanitize=realtime` (clang ≥ 20) |
-| `STYM_REFDATA` | `refdata/` | `CMakeLists.txt:17` | Reference tunes |
-
-| CTest | Executable | Content |
+| Option | Default | Effect |
 |---|---|---|
-| `unit` | `stym_unit` | Chip, chains, MFP, engine (`[engine]`), sequencer (`[seq]`), `ymseq`, prototype parity (`[proto]`, data in `tests/data/proto`), plugin core (`[plugin]`), every file format |
-| `ui` | `stym_ui` | gemui and every pluginui window (`tests/gemui`), visual regression |
-| `realtime` | `stym_realtime` | S11 allocation count (plain `main`, not Catch2) |
-| `oracle` / `oracle_s9` | `stym_oracle "~[S9]"` / `"[S9]"` | S1, S2, LZH, SNDH, MFP against AtariAudio 1.26 / HQ chain against its YM player |
-| `oracle_crate` | `stym_oracle_crate` | S3 against ym2149-rs (with `STYM_ORACLE_CRATE`) |
-| `plugin` | `stym_plugin_tests` | Processor, editor, stress, tooltips (with `STYM_BUILD_PLUGIN`; Linux needs `xvfb-run -a`) |
+| `STYM_BUILD_PLUGIN` | OFF | JUCE targets `STYM2149`, `STYM2149Player` and `STYM2149Synth` (Linux: VST3, VST2, LV2, Standalone; Windows x64: VST3, VST2, AAX, Standalone; Windows x86: VST3, VST2, Standalone; macOS: AU, VST3, VST2, AAX, Standalone; CLAP everywhere; VST2 from `third_party/vst2-juce`). Without it, only the core libraries are built |
+| `STYM_BUILD_TOOLS`, `STYM_BUILD_TESTS` | OFF | The development tools and the tests are not part of this repository: leave both OFF |
 
-Test environment: without `refdata/` tune tests are skipped unless `STYM_REQUIRE_REFDATA=1` (set in CI);
-`STYM_METRICS=<file>` appends every measurement; `STYM_REFDATA` overrides the folder (`tests/support`).
+The 68000 replay routine STYMREPL (`src/ymio/replay/STYMREPL.S`) is embedded as assembled binaries kept beside its
+source; `cmake/Stymrepl.cmake` stops the configuration if the source changed without reassembling them with
+`cmake -P tools/replay/build.cmake` (GNU 68000 assembler). `tools/replay/vasm_check.sh` assembles the same modes
+with vasm in Devpac mode.
 
-**Visual tests** (`tests/gemui/test_visual.cpp`, scenes in `tools/gemshot/Scenes.cpp`): 45 prototype scenes
-compared with captures in `tests/data/visual` (a pixel differs when a channel is off by more than 4/255; under 1 %
-of the original 1016 × 944 desktop, 2 % for `seq`, `seq_demo`, `song`, `song_demo`; declared masked zones excepted), and 18
-STYM2149-only scenes compared with renders in `tests/data/visual/stym` with no pixel allowed to differ. See
-`tests/data/visual/README.md` for regenerating references.
-
-| Tool | Kind | Purpose |
-|---|---|---|
-| `ym2wav` | C++ | Render a YM file to WAV (`--rate`, `--mode`, `--chain`, `--seconds`, …) |
-| `ymbench` | C++ | Voice-engine CPU load; `--seq --notes 6 --noise` is the worst case, `--hash` fingerprints the output |
-| `gemshot` | C++ | Render scenes to PNG without host or JUCE; `--ref` writes diff images |
-| `tools/gemfont` | Node | Generate and verify the GEM font files |
+`.github/workflows/macos.yml` builds the universal macOS plugin on GitHub's hosted runners, validates it (`auval`,
+pluginval level 10, clap-validator) and uploads the package.
 
 ## 8. Where to start for common changes
 
@@ -484,7 +481,7 @@ STYM2149-only scenes compared with renders in `tests/data/visual/stym` with no p
    windows in several states and fails on any line missing from the catalogue or using a character outside the
    font, for each file of `languages/`; `STYM_TIPS_DUMP=<file>` lists every English line. Re-render `tip_fr` /
    `tip_de` if they change.
-4. A missing glyph means extending `FALLBACK` in `tools/gemfont/raster.mjs` and regenerating the font files
-   (`FontData.cpp`, `tools/gemshot/PrototypeFont.cpp`, `FontDataSmall.cpp`).
+4. A missing glyph means extending `FALLBACK` in `tools/gemfont/raster.mjs`, regenerating the BDF files of
+   `assets/fonts/` and `tools/gemshot/PrototypeFont.cpp` (the program reads the BDF files when it starts).
    A new language shipped with STYM2149 means one more PO file in `languages/` (copy `template.pot`, fill its
    header and translations); the installers take every `.po` file of the folder.

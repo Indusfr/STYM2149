@@ -1,9 +1,9 @@
 # STYM2149 file format
 
 This document describes the binary format that STYM2149 writes for the host's saved state and for the files of
-**File > Load / Save / Save as**: projects (`.stym`), patterns (`.stympat`), Songs (`.stymsng`) and Chipdrum kits
+**File > Load / Save / Save as**: projects (`.stym`), presets (`.stympre`), patterns (`.stympat`), Songs (`.stymsng`) and Chipdrum kits
 (`.stymkit`), and for the configurations of the standalone application (`.stymcfg`, File > Configuration). STYM2149 writes and reads no other project file: the JSON files of the prototype are gone;
-only the Patches library stays in JSON.
+only the Patches library stays in JSON (its entries: `name`, `patch`, `arp`, and `category`, `fav` and `date`).
 
 The reference implementation is `src/plugincore/src/State.cpp` (`encodeState`, `decodeState`) and
 `src/plugincore/src/ProjectFiles.cpp` (`encodeNativeFile`, `readNativeFile`).
@@ -34,8 +34,9 @@ Kind of the content (bits 0 to 3 of the flags):
 |     0 | Host state, or a project file | `.stym`    | all of them (below); a project file has no `RECD` or `RSYN` |
 |     0 | Configuration (standalone)    | `.stymcfg` | the host state, `RECD` and `RSYN` included        |
 |     1 | Pattern                       | `.stympat` | `PATN`, with the pattern alone as pattern 0       |
-|     2 | Song                          | `.stymsng` | `SEQS`, `PATN` (the created patterns), `SONG`, `SNGX` |
+|     2 | Song                          | `.stymsng` | `INFO` (the tags), `SEQS`, `PATN` (the created patterns), `SONG`, `SNGX`, `SNGS` (every Song with its name), `AUTO` (their curves) |
 |     3 | Chipdrum kit                  | `.stymkit` | `KIT `                                           |
+|     4 | Preset | `.stympre` | those of a project file with the patterns, Songs, curves and tags of a new project, then `PRST` |
 
 The host's state and a project file are the same blob: a project file is the state without the register recorder
 take. A configuration of the standalone application is the host's state itself, written as it is; its load
@@ -71,7 +72,7 @@ gives missing parameters their default and clamps every value to its range.
 
 | Type      | Field                                  |
 |-----------|----------------------------------------|
-| u8        | Track count (32; 16 in older files)    |
+| u8        | Track count (64; 32, and 16 before that, in earlier versions)      |
 | per track: | |
 | u32       | Length of the track's fields           |
 | fields    | Below                                  |
@@ -85,14 +86,14 @@ Fields of a track, in this order:
 | u8        | Ornament length                                                         |
 | u8        | Ornament loop: 0 or 1                                                   |
 | u8        | Ornament rate                                                           |
-| 64 × i8   | Ornament pitch, per step                                                |
-| 64 × u8   | Ornament noise, per step                                                |
-| 64 × u8   | Ornament volume, per step                                               |
+| 128 × i8  | Ornament pitch, per step                                                |
+| 128 × u8  | Ornament noise, per step                                                |
+| 128 × u8  | Ornament volume, per step                                               |
 | u8        | Arpeggiator Track: 0 or 1                                               |
 | u8        | Arpeggiator Land: 0 or 1                                                |
-| u8        | Arpeggio mode: 0 Up, 1 Down, 2 Up/Down, 3 Order, 4 Random, 5 Table      |
-| u8        | Arpeggio octaves                                                        |
-| 16 × i8   | Arpeggio table, in semitones                                            |
+| u8        | Arpeggio mode: 0 Up, 1 Down, 2 Up/Down, 3 Order, 4 Random, 5 Table, 6 Converge, 7 Diverge, 8 Up/Down with the ends repeated, 9 Random walk (6 to 9) |
+| u8        | Arpeggio octaves, 1 to 4 (3 earlier)                              |
+| 16 × i8   | Arpeggio table, in semitones (−12 to +24, 0 to 24 before)  |
 | u8        | Arpeggio table length                                                   |
 | [i8]      | DMA sample of the track; written only when it is not -1 ("by position") |
 | [i16]     | DMA sample of the track (-1 to 254)                                     |
@@ -106,8 +107,7 @@ as the sample of the track's position.
 
 | Type      | Field                                                        |
 |-----------|--------------------------------------------------------------|
-| u8        | Channel taken by the Digidrum track of chip 1: 0 A, 1 B, 2 C |
-| u8        | The same for chip 2                                          |
+| 16 × u8   | Channel taken by the Digidrum track of chips 1 to 16: 0 A, 1 B, 2 C |
 | u16       | Scale of the scale-locked slides: 12-bit mask, bit 0 = tonic |
 | u8        | Tonic of the scale, 0 to 11                                  |
 | 32 × f32  | Points of the Custom slide curve                             |
@@ -134,7 +134,7 @@ Written only when a track is named.
 
 | Type      | Field                                               |
 |-----------|-----------------------------------------------------|
-| u8        | Track count (32; 16 in older files)                 |
+| u8        | Track count (64; 32, and 16 before that, in earlier versions)                   |
 | per track: u8 length, then the name in printable ASCII (8 characters at most; empty: the track number) | |
 
 ### TINS: instrument of each track (optional)
@@ -143,8 +143,8 @@ Written only when a track has an instrument.
 
 | Type      | Field                                                        |
 |-----------|--------------------------------------------------------------|
-| u8        | Track count (32; 16 in older files)                          |
-| count × u8 | Instrument slot + 1 (1 to 127), 0 when the track has none    |
+| u8        | Track count (64; 32, and 16 before that, in earlier versions)                            |
+| count × u16 | Instrument slot + 1 (1 to 4096; u8 1 to 255 earlier), 0 when the track has none |
 
 ### SEQS: sequencer settings
 
@@ -159,10 +159,13 @@ Written only when a track has an instrument.
 | u8        | Displayed bank (0 to 3)                                                               |
 | 4 × u8    | Last pattern of each bank                                                             |
 | u32       | Created patterns: bit n set when pattern n exists                                     |
-| u8        | Track count (32; 16 in older files)                                                   |
+| u8        | Track count (64; 32, and 16 before that, in earlier versions)                                                     |
 | per track: u8 octave of the grid rows (0 to 9), u16 own length in steps (0: the pattern's, 1 to 64) | |
 | [u8]      | Metronome level, 0 to 100 % (100 when missing)                                        |
 | [u8]      | Length of the fade of a CUT, 1 to 100 ms (5 when missing)                             |
+| [u8]      | Arpeggio division, in half pulses of the MIDI clock: 48, 24, 16, 12, 8, 6, 4, 3 or 2 (1/4 to 1/64, Tick); 12 (1/16) when missing or another value (the host parameter `arpDivision` before) |
+| [64 × u8] | Effect columns of each track in the Tracker, 1 to 4 (2 when missing)          |
+| [64 × u8] | Chord voice columns of each track in the Tracker, 0 to 7 (0 when missing)    |
 
 In a Song file, only the Song flag and the created patterns are read from this chunk.
 
@@ -213,14 +216,69 @@ clamps each value to the row's range.
 |      13 | Condition                             | 0 to 7       |     0 |
 |      14 | Slide curve                           | 0 to 12      |     0 |
 |      15 | Transpose, semitones                  | -12 to 12    |     0 |
-| 16 to 30| Chord voices 2 to 6, three rows each: note (-1 to 12, empty -1), octave code (-3 to 9), duration in steps (0 to 256; 0 is one step) | | |
-|      31 | INS: instrument slot + 1              | 0 to 32      |     0 |
-| 32 to 52| Commands, one row per kind (below)    | kind × 256 + parameter | 0 |
+| 16 to 36| Chord voices 2 to 8 (2 to 6 earlier), three rows each: note (-1 to 12, empty -1), octave code (-3 to 9), duration in steps (0 to 256; 0 is one step) | | |
+|      37 | INS: instrument slot + 1              | 0 to 4096 |     0 |
+| 38 to 69| Commands, one row per kind (below)    | kind × 256 + parameter | 0 |
 
-Command rows, in order from 32: X (retired, dropped when read), S, R, Z, T, V, A, P (retired, dropped when read), D,
-C, B, N, E, O, F, L, M, J, G, K, Q. The value of a command cell is its kind × 256 + its parameter (0 to 255), the
+Command rows, in order from 38: X (retired, dropped when read), S, R, Z, T, V, A, P (retired, dropped when read), D,
+C, B, N, E, O, F, L, M, J, G, K, Q, I, W, Y, U, H, b, t, g, l, r, m. The value of a command cell is its kind × 256 + its parameter (0 to 255), the
 kind being 1 for X, 2 for S and so on in the same order. A command read in a row of another kind goes to the row of
 its own kind; an unknown kind leaves the cell empty.
+
+### STFX: effects of the FX and SND cells (optional)
+
+Written only when the project has one. A `Yxx` command plays TRACK FX slot xx, a `Uxx` MASTER FX slot xx.
+
+| Type      | Field                                                                  |
+|-----------|------------------------------------------------------------------------|
+| u8        | Count of the TRACK FX slots (0 to 255)                                 |
+| per slot: 240 bytes, the effects as in the sound of a track, without its Insert (below) | |
+| u8        | Count of the MASTER FX slots (0 to 255)                                |
+| per slot: the same 240 bytes; the filter envelope and key tracking are ignored | |
+| per TRACK FX slot, then per MASTER FX slot: 6 bytes, the Sync of the Phaser, the Flanger and the Chorus: u8 on, u8 division (0 to 11: 4/1, 2/1, 1/1, 1/2, 1/4, 1/8, 1/8T, 1/16, 1/16T, 1/32, 1/32T, 1/64) for each; missing, no Sync | |
+| per TRACK FX slot, then per MASTER FX slot: 25 bytes, the Drive: u8 type (0 Off, 1 Saturation, 2 Overdrive, 3 Distortion, 4 Fuzz), f64 drive, tone, mix (0 to 1); missing, no Drive | |
+| per TRACK FX slot, then per MASTER FX slot: 17 bytes, the chain: 8 × u8 the first eight places of the order, u8 Bypass, f64 Mix of the Compressor | |
+| per TRACK FX slot: 184 bytes, the Track FX (below); missing, those effects off | |
+
+The 240 bytes of a slot: u8 filter type, f64 cutoff (Hz), f64 resonance; u8 phaser on, f64 rate, depth, feedback,
+mix; u8 flanger on, the same four f64; u8 tape on, f64 drive, wow; u8 chorus on, u8 chorus mode, f64 rate, depth,
+mix; u8 reverb on, f64 size, damping, mix; u8 compressor on, f64 threshold (dB), ratio, attack (ms), release (ms),
+make-up (dB); f64 filter envelope amount (octaves), attack, decay (ms), sustain (0 to 1), release (ms), key tracking
+(0 to 1).
+
+The Track FX (184 bytes, after the other effects of a track's sound in TSEQ and after the chains of the
+TRACK FX slots in STFX): 5 × u8 the places 9 to 13 of the chain's order (the blocks: 0 Filter, 1 Phaser, 2 Flanger,
+3 Tape, 4 Chorus, 5 Reverb, 6 Compressor, 7 Drive, 8 Gate, 9 EQ, 10 Bitcrusher, 11 Delay, 12 Width; an order that
+misses some is completed in the default order); 5 × u8 Gate, EQ, Bitcrusher, Delay and Width on; f64 Gate threshold
+(dB), range (dB), attack and release (ms); f64 EQ low frequency (Hz), low gain (dB), middle frequency, middle gain,
+middle Q, high frequency, high gain; f64 Bitcrusher bits (1 to 16), down (1 to 64), mix; f64 Delay time (ms, 1 to
+1000), feedback (0 to 0.95), mix; u8 Delay sync, u8 ping-pong, u8 division (as the Delay of MASTER FX); f64 Width
+(0 to 2), Haas (ms, 0 to 30), Mix of the Filter, Mix of the Tape (0 to 1); u16 the blocks bypassed one by one (bit =
+block number); i8 the Compressor's key, the track whose sound it listens to (-1: its own). The solo of a block is never
+written. The first eight places of the order stay in the chain's bytes, as earlier.
+
+### PBNK: the bank of pitch tables (optional)
+
+Written only when the project has a pitch table in its bank. An `Mxx` command of a track's row, `M02` to `MFF`,
+names table xx - 1: the note takes it at its attack in the place of the ARP, PER and FIX rows of its sound, and the
+table runs on its own length, loop and speed. `M00` holds the tables, `M01` plays the sound's own rows.
+
+| Type       | Field                                                                                   |
+|------------|-----------------------------------------------------------------------------------------|
+| u8         | Count of the tables (1 to 254); table n is entry n - 1                                  |
+| per table: | |
+| u8         | Length of the name (0 to 16)                                                            |
+| n × u8     | Name, printable ASCII                                                                   |
+| u8         | Length of the table in steps (0 to 128); 0: an empty slot, nothing follows for it       |
+| u8         | 1: Loop; 0: Hold on the last step                                                       |
+| u8         | Loop point, the step the loop goes back to (0-based, under the length)                  |
+| u8         | Speed, VBL frames per step (1 to 4)                                                     |
+| length × i8| Pitch of each step, in semitones                                                        |
+| length × i8| PER of each step, in period units                                                       |
+| length × u8| FIX of each step: 1, the pitch is a fixed note                                          |
+
+An empty slot keeps the numbers of the tables after it; the empty slots at the end are not written. An `Mxx` that
+names an empty or absent table plays as `M01`. A table cut short is left out with those after it.
 
 ### SONG: Song
 
@@ -241,15 +299,29 @@ Written only when an entry is not a plain pattern or marks the restart point.
 | u16       | Argument: length in steps (Rest, Note-off), or entries replayed (Loop) |
 | u8        | Flags: 1 restart point                                                |
 
+### SNGS: the Songs of the project (optional)
+
+Written only when the project has several Songs or its Song has a name. `SONG` and `SNGX` hold the current Song's
+entries.
+
+| Type      | Field                                                                    |
+|-----------|--------------------------------------------------------------------------|
+| u8        | Song count (1 to 32)                                                     |
+| u8        | Current Song (0-based)                                                   |
+| per Song: | |
+| u8 + bytes | Name (0 to 32 bytes; empty: "Song n")                                   |
+| u16       | Entry count (0 for the current Song)                                     |
+| per entry: u8 pattern, u16 repeats, u16 tempo, u8 kind, u16 argument, u8 flags (as `SONG` and `SNGX`) | |
+
 ### INST: project instruments (optional)
 
 Written only when an instrument exists.
 
 | Type      | Field                                                                  |
 |-----------|------------------------------------------------------------------------|
-| u8        | Count of the instruments that follow                                   |
+| u16       | Count of the instruments that follow (u8 earlier)                 |
 | per instrument: | |
-| u8        | Slot (0 to 31)                                                         |
+| u16       | Slot (0 to 1023; u8 0 to 254 earlier, 127 earlier, 32 before) |
 | u32       | Length of the text                                                     |
 | N × u8    | The instrument as compact JSON, in the format of a Patches library entry (name included) |
 
@@ -264,21 +336,23 @@ Written for the tracks whose sequences, timer waves, buzzer, LFO or echo differ 
 
 | Type      | Field                                                                       |
 |-----------|-----------------------------------------------------------------------------|
-| 64 × i8   | PER row                                                                     |
-| 64 × u8   | NP row                                                                      |
-| 64 × u8   | MIX row                                                                     |
-| 64 × u8   | GEN row                                                                     |
-| 64 × u8   | FIX row                                                                     |
+| 128 × i8  | PER row                                                                     |
+| 128 × u8  | NP row                                                                      |
+| 128 × u8  | MIX row                                                                     |
+| 128 × u8  | GEN row                                                                     |
+| 128 × u8  | FIX row                                                                     |
+| 128 × i8  | ENV row: envelope period offset in semitones, -48 to +48 |
+| 128 × i8  | EPR row: envelope period offset after ENV, -127 to +127 |
 | u8        | Fixed note                                                                  |
 | f64       | Detune, cents                                                               |
 | f64       | Analog randomness, cents                                                    |
 | u8        | Hard sync: 0 or 1                                                           |
-| u8        | Chained instrument                                                          |
+| u16       | Chained instrument, 0 to 4096 (u8 earlier)                             |
 | u16       | Pitch matrix                                                                |
 | u8        | Steps of the SID wave                                                       |
 | 16 × u8   | Volumes of the SID wave bars                                                |
 | u8        | Steps of the Sync Buzzer                                                    |
-| 8 × u8    | R13 shapes of the Sync Buzzer steps                                         |
+| 16 × u8   | R13 shapes of the Sync Buzzer steps (8 before); 16: Hold |
 | u8        | Tuned envelope: 0 or 1                                                      |
 | u8        | N of the tuned envelope ratio                                               |
 | u8        | D of the tuned envelope ratio                                               |
@@ -306,10 +380,53 @@ Written for the tracks whose sequences, timer waves, buzzer, LFO or echo differ 
 | 16 × u8   | Multiples of the FM wave steps, 0 to 7: x0.5, x1, x1.5, x2, x3, x4, x5, x6   |
 | u8        | Scale of the FM wave: 0 Ratios, 1 Semitones |
 | 16 × u8   | Semitones of the FM wave steps, 0 to 127, played in Semitones               |
+| …         | Articulation, LFO 2, effects of the track, sub-oscillator, LFO phases, Insert, Sync, Drive, chain, grid amplitude, Echo place |
+| f64       | Own rate of the timer, Hz, 20 to 50 000; 0: the timer follows the note |
+| 128 × i16 | TMR row: the own rate moved by the step, in cents, -4800 to +4800 |
+| 128 × i8  | SDP row: the SID's levels below 15 moved by the step, -15 to +15 |
+| 16 × u8   | Buzzer FM: each Sync Buzzer step's envelope period, 0 to 127 semitones above the track's |
+| u8        | Sync square of the Chip Voice: 0 Off, 1 On |
+| 128 × i8  | BFM row: the buzzer FM's semitones moved by the step, -24 to +24 |
+| u8        | Timer B of the Sync Buzzer: 0 Off, 1 On |
+| u8        | Timer B: the R13 shape its interrupts write, 0 to 15                         |
+| f32       | Timer B: its rate off the first timer's, in cents, -1200 to +1200            |
+| 2 × u8    | Track FX setting LFO 1 and LFO 2 move, the number in the list (24 settings, 39) |
+| 184 bytes | Track FX (below)                                                   |
+| 6 × u8    | The table's loop point and release part, the length and speed of the NSE row, those of the VOL row |
+| u8        | Chip vibrato: 0 Off, 1 On |
+| u8        | Chip vibrato flags: bit 0, its units double at each octave below C5; bit 1, Free run |
+| u8        | Chip vibrato: steps of its cycle, 0 to 32                                    |
+| 32 × i8   | Chip vibrato: period units of each step, -127 to +127 (0 beyond the cycle)   |
 
 Fields missing at the end of the chunk keep their default; the reader rebuilds the form of the SID wave from the
 older fields when it is missing, and a missing FM wave is the note then its octave (x1, x2); a missing scale is
 Ratios, with the semitones 0 then 12.
+
+### MIDM: the project's MIDI map (optional)
+
+Written when the project has a MIDI map of its own, or when its map comes first.
+
+| Type      | Field                         |
+|-----------|-------------------------------|
+| u8        | The map that comes first: 0 the user's, 1 the project's |
+| u32       | Length of the text |
+| bytes     | The map, a JSON array of bindings (plugincore `dumpMidiMap`) |
+
+### TARP: arpeggio settings of the tracks (optional)
+
+Written for the tracks whose arpeggio settings differ from the default (the mode, the octaves, the table and its length stay in TRKX; the table holds −12 to +24).
+
+| Type      | Field                         |
+|-----------|-------------------------------|
+| u8        | Count of the tracks that follow |
+| per track: | |
+| u8        | Track number |
+| u8        | Direction of the octaves: 0 Up, 1 Down, 2 Both |
+| u8        | Bit 0: Latch; bit 1: Key sync |
+| u8        | Swing, 0 to 75 % |
+| 16 × u8   | Volume of each step, 0 to 15 |
+| 16 × u8   | Gate of each step, 10 to 100 % |
+| 16 × u8   | Ratchet of each step, 1 to 4 |
 
 ### TIMG: Ticks timing (optional)
 
@@ -321,6 +438,28 @@ Written only when the settings are not the defaults.
 | u8        | Speed: ticks per line                     |
 | u8        | Groove length (1 to 16)                   |
 | 16 × u8   | Ticks added to the successive lines       |
+| u8        | Frames played, N of every M VBL frames; 0: every frame |
+| u8        | M, 2 to 64; 0: every frame                |
+| u8        | Start of the count, M − N to M − 1        |
+| u8        | Step volume: 0 Subtracted, 1 Scaled |
+
+The last four bytes are optional (a file written earlier has none: every frame; one written earlier has
+no step volume byte: Subtracted). The count takes N at each VBL
+frame; the frame is played when it reaches M, which it then loses.
+
+### NTAB: the tune's table of notes (optional)
+
+Written only when the project has a table of notes of its own (an imported SNDH or SC68 whose replay routine has one).
+Without the chunk, every note is tuned from Tuning A4 in equal temperament.
+
+| Type       | Field                                                                                   |
+|------------|-----------------------------------------------------------------------------------------|
+| f64        | Chip clock the periods are for, in Hz (0.1 to 16 MHz; anything else: no table)          |
+| 128 × u16  | Tone period of each MIDI note, 0 to 127 (1 or more; beyond 4095 the chip plays 4095)    |
+| u8         | 1: Note table on Equal, the table kept and not played; 0 or absent: played     |
+
+A whole semitone plays its period; a pitch between two semitones plays the period of the semitone below times
+2^(-f/3072), f the 256ths of a semitone above it. At another chip clock the periods are scaled to it.
 
 ### DMAS: STE DMA bank (optional)
 
@@ -361,11 +500,56 @@ Written only when a slot is not at its defaults. The played 4-bit values stay in
 
 ### STEM: memory of the Atari (optional)
 
-Written only when it is not 4 MB. The samples share this memory in Authentic 3ch and Dual chip 2x3ch.
+Written only when it is not 4 MB. The samples share this memory in the Authentic modes (once per chip with several).
 
 | Type      | Field                                                   |
 |-----------|---------------------------------------------------------|
 | u8        | Memory: 0 512 KB, 1 1 MB, 2 2 MB, 3 4 MB                |
+
+### TGTF: target format (optional)
+
+Written only when a target is chosen, Options > Target format. A value out of range reads as None.
+
+| Type      | Field                                                                     |
+|-----------|---------------------------------------------------------------------------|
+| u8        | Target: 0 None, 1 maxYMiser, 2 TTrak, 3 YM-Tracker, 4 Arkos Tracker      |
+
+### TAGS: headers of the exported tune (optional)
+
+Written only when one is set, in the headers box of the SNDH and YM6 exports. Each text is a u8 length then its bytes (ASCII, 255 at most). Empty: the export's default.
+
+| Type      | Field                                                                     |
+|-----------|---------------------------------------------------------------------------|
+| u8 + text | Title (SNDH TITL, YM6 song name)                                          |
+| u8 + text | Composer (SNDH COMM, YM6 author)                                          |
+| u8 + text | Ripper (SNDH RIPP)                                                        |
+| u8 + text | Year (SNDH YEAR)                                                          |
+| u8 + text | Converter (SNDH CONV; empty: STYM2149)                                    |
+| u8        | Default subsong (SNDH !#), 1-based                                        |
+
+### SLOT: count of the slots shown (optional)
+
+Written only when a count is not 127. The windows show that many slots of each kind, never fewer than the
+last one used; a value of 0 reads as 127.
+
+| Type      | Field                                                   |
+|-----------|---------------------------------------------------------|
+| u16       | Instruments, 1 to 4096 (u8 1 to 255 before)      |
+| u16       | Digidrums, 1 to 255                                     |
+| u16       | DMA samples, 1 to 255                                   |
+
+### PRST: preferences and libraries of a preset (preset only)
+
+| Type | Field |
+|---|---|
+| u32 | count of the preferences |
+| per preference: u16 + bytes, u16 + bytes | its key (a Settings row kept as a preference, `playerStTable`, `key.<id>` for a keyboard shortcut) and its value, UTF-8 |
+| u32 + bytes | the Patches library (JSON), empty if none |
+| u32 + bytes | the Digidrums library, empty if none |
+| u32 + bytes | the DMA library, empty if none |
+
+Loading a preset puts its parameters (the voice mode excepted), its state and these preferences in place; the
+patterns, Songs, curves, Session, tags and global timing of the project are kept.
 
 ### RECD: register recorder take (host state only)
 

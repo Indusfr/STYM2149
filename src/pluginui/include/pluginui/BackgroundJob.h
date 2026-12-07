@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: long job outside the message thread (exports of the File menu)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The prototype ran its exports in the page, which stayed frozen under the bee (busyWrap); here, the offline render
@@ -30,6 +30,8 @@ public:
     bool start(Work work, std::function<void()> done);
     // From start until poll has collected the finished job (the thread is joinable until then).
     bool running() const noexcept { return thread_.joinable(); }
+    // Asks the job to stop early (a Cancel button: Record all of the Player view); `done` is still called.
+    void cancel() noexcept { cancel_.store(true, std::memory_order_relaxed); }
     // Message thread: true if the job has just finished (`done` called).
     bool poll();
 

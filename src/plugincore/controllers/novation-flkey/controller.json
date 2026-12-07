@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "id": "novation-flkey",
+  "name": "FLkey 37 / 49 / 61",
+  "vendor": "Novation",
+  "ports": {
+    "in": [
+      "FLkey 37",
+      "FLkey 49",
+      "FLkey 61"
+    ],
+    "out": [
+      "FLkey 37",
+      "FLkey 49",
+      "FLkey 61"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC21",
+      "id": "vol",
+      "range": true
+    },
+    {
+      "key": "CC22",
+      "id": "ef",
+      "range": true
+    },
+    {
+      "key": "CC23",
+      "id": "np",
+      "range": true
+    },
+    {
+      "key": "CC24",
+      "id": "vibDepth",
+      "range": true
+    },
+    {
+      "key": "CC25",
+      "id": "vibRate",
+      "range": true
+    },
+    {
+      "key": "CC26",
+      "id": "chLevel",
+      "range": true
+    },
+    {
+      "key": "CC27",
+      "id": "atkNoise",
+      "range": true
+    },
+    {
+      "key": "CC28",
+      "id": "glide",
+      "range": true
+    }
+  ]
+}

@@ -1,6 +1,9 @@
 // STYM2149 — plugincore: MIDI import and export of the File menu
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of MidiFiles.h: the MIDI file import (SMF 0/1 to patterns and Song), then the export
+// (MidiExportCapture reads the sequencer log of an offline render).
 #include "plugincore/MidiFiles.h"
 
 #include <algorithm>
@@ -36,12 +39,12 @@ int gmSlot(int n) noexcept {
     return 7;
 }
 
-std::vector<int> midiImportTracks(VoiceMode mode) {
-    switch (mode) {
-    case VoiceMode::Authentic3: return {0, 1, 2};
-    case VoiceMode::Dual3: return {0, 1, 2, 4, 5, 6};
-    case VoiceMode::Studio16:
-    case VoiceMode::Studio32: break;
+std::vector<int> midiImportTracks(VoiceMode mode, int ste) {
+    if (const int chips = chipsOf(mode); chips > 0) {  // the three voices of each chip
+        std::vector<int> voices;
+        for (int k = 0; k < chips; ++k)
+            for (int v = 0; v < 3; ++v) voices.push_back(ymengine::chipTrack(mode, ste, k, v));
+        return voices;
     }
     std::vector<int> all(size_t(studioTracks(mode)));
     for (int t = 0; t < studioTracks(mode); ++t) all[size_t(t)] = t;
@@ -55,7 +58,10 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
     const double spq = m->division / std::max(options.stepsPerQuarter, 0.25);  // ticks per step
     auto st = [spq](int64_t t) { return jsRound(double(t) / spq); };
     int64_t total = 0;
-    for (const ymio::SmfNote& n : m->notes) total = std::max(total, st(n.end));
+    // Each note holds a step at least: a short last note quantised onto the last bar's end still gets its step
+    // (bug review 26/11/2026).
+    for (const ymio::SmfNote& n : m->notes)
+        total = std::max({total, st(n.end), std::max<int64_t>(0, st(n.start)) + 1});
     // The patterns from the current one. Their length: that of the file in whole bars, in one pattern
     // up to 256 steps, otherwise in patterns of the most bars that 256 steps hold, the last one of the bars left; or
     // (prototype) that of the current pattern. As many patterns as the file needs, up to the last one (32).
@@ -86,13 +92,15 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
     std::vector<int> order, tracks;
     if (one) {
         order = {chans[0]};
-        const bool chip = options.track < 4 * chipCount(mode);
-        tracks = {!digidrumTrack ? options.track : chip ? options.track / 4 * 4 + 3 : kMidiDigidrumTrack};
+        const ymengine::TrackRole r = ymengine::trackRole(mode, options.ste, options.track);
+        tracks = {!digidrumTrack ? options.track
+                  : r.ym()       ? ymengine::chipTrack(mode, options.ste, r.chip, 3)
+                                 : kMidiDigidrumTrack};
     } else {
         for (int c : chans)
             if (c != 9) order.push_back(c);
         if (percussion && !digidrumTrack) order.push_back(9);
-        tracks = midiImportTracks(mode);
+        tracks = midiImportTracks(mode, options.ste);
         if (order.size() > tracks.size()) order.resize(tracks.size());
         tracks.resize(order.size());
         if (digidrumTrack) {
@@ -134,10 +142,14 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
             // Deviation: TIE also on the first step of a held note (stretchNote), otherwise it did not hold.
             if (std::min<int64_t>(b, int64_t(T)) > a + 1) L.tie[s0] = 1;
         }
-        L.vol[s0] = uint8_t(std::clamp<int64_t>(jsRound(n.velocity / 127.0 * 15), 1, 15));
-        // The VOL of each step of a held note applies: the velocity over the whole note.
-        for (int64_t s = a + 1; s < std::min<int64_t>(b, int64_t(T)) && n.channel != drumCh; ++s)
-            if (L.pat[size_t(s)] < 0 && L.tie[size_t(s)]) L.vol[size_t(s)] = L.vol[s0];
+        // (Subtracted, the YM tracks of the 3-channel modes; bug review 04/12/2026)
+        const bool sub = ymengine::stepVolSubtracts(options.volSubtract, project.tracks[size_t(tracks[i])].stepVol) &&
+                         !studioMode(mode) && n.channel != drumCh &&  // the track's own Step volume first
+                         !dmaTrack(mode, options.ste, tracks[i]);
+        L.vol[s0] = uint8_t(sub ? ymengine::velocityVol(n.velocity, true)
+                                : std::clamp<int64_t>(jsRound(n.velocity / 127.0 * 15), 1, 15));
+        // The held steps set nothing: the note keeps its velocity over its whole length (wrote it on
+        // each of them).
     }
 
     MidiImport r;
@@ -223,7 +235,7 @@ std::vector<std::string> midiImportMessage(const MidiImport& r, const std::strin
 MidiExportCapture::MidiExportCapture(const ParamValues& values, const NonParamState& extras, uint32_t sampleRate)
     : rate_(std::max<uint32_t>(1, sampleRate)) {
     const VoiceMode mode = voiceMode(values);
-    const bool ste = steMachine(values);
+    const int ste = steMachine(values);
     studio_ = studioMode(mode);
     for (int t = 0; t < kTracks; ++t) {
         const Generator g = effectiveGenerator(values, t);
@@ -323,10 +335,10 @@ void MidiExportCapture::feed(std::span<const Engine::SeqLogRecord> log) {
         case 'S':
             if (voice) slideTo_[size_t(v)] = int(std::clamp<int64_t>(jsRound(r.x), 0, 127));
             break;
-        case 'L':  // arrival of a slide: the arrival note, at the accent logged in x (16 and 32 channels)
+        case 'L':  // arrival of a slide: the arrival note, at the accent logged in x (16 to 64 channels)
             if (voice && open_[size_t(v)].on && slideTo_[size_t(v)] >= 0 && !drum_[size_t(open_[size_t(v)].track)] &&
                 slideTo_[size_t(v)] != open_[size_t(v)].key) {
-                // In 16 and 32 channels the arrival note takes its velocity from the record's z; otherwise it keeps the
+                // In 16 to 64 channels the arrival note takes its velocity from the record's z; otherwise it keeps the
                 // velocity of the note it replaces.
                 const Open o = open_[size_t(v)];
                 close(v, r.sample);
@@ -361,7 +373,11 @@ int MidiExportCapture::tracks() const noexcept {
     return n;
 }
 
-std::vector<uint8_t> MidiExportCapture::file() const {
+bool MidiExportCapture::hasNotes(int track) const noexcept {
+    return track >= 0 && track < kTracks && !notes_[size_t(track)].empty();
+}
+
+std::vector<uint8_t> MidiExportCapture::file(int only) const {
     std::vector<std::vector<ymio::SmfEvent>> out;
     std::vector<ymio::SmfEvent> head;
     // SMF writes the denominator as a power of two: another denominator gets no time signature.
@@ -376,6 +392,7 @@ std::vector<uint8_t> MidiExportCapture::file() const {
         const bool drum = drum_[size_t(t)];
         const int ch = drum ? 9 : (mch == 9 ? ++mch : mch);  // channel 10: GM percussion
         if (!drum) mch = std::min(15, mch + 1);
+        if (only >= 0 && t != only) continue;  // MIDI track: the channel counted, the track left out
         std::vector<ymio::SmfEvent> ev = notes_[size_t(t)];
         for (ymio::SmfEvent& e : ev) e.bytes[0] = uint8_t((e.bytes[0] & 0xF0) | ch);
         // At the same tick, note offs (0x80) come before note ons (0x90): a note repeated at once is not cut by the
@@ -390,10 +407,26 @@ std::vector<uint8_t> MidiExportCapture::file() const {
 }
 
 std::optional<MidiExport> exportMidi(OfflineRender::Source source, const ParamValues& values,
-                                     const NonParamState& extras, const std::atomic<bool>* cancel) {
+                                     const NonParamState& extras, const std::atomic<bool>* cancel, int onlyTrack) {
     // The rate of the render only sets the time resolution of the note positions.
     constexpr uint32_t kRate = 48000;
-    OfflineRender render(source, kRate, values, extras);
+    // The pattern with tracks of their own lengths (polymetry): played until they all meet again, as a Song
+    // of that pattern repeated (64 times at most).
+    std::optional<NonParamState> unfolded;
+    if (source == OfflineRender::Source::Pattern) {
+        const ymseq::Project& pr = extras.seq;
+        const long long n = pr.realignSteps(extras.global.resolution);
+        const int steps = std::max(1, pr.steps());
+        if (n > steps && n % steps == 0 && n / steps <= 64) {
+            unfolded = extras;
+            ymseq::SongEntry e;
+            e.pat = pr.current;
+            e.rep = int(n / steps);
+            unfolded->seq.song.entries = {e};
+            source = OfflineRender::Source::Song;
+        }
+    }
+    OfflineRender render(source, kRate, values, unfolded ? *unfolded : extras);
     MidiExportCapture capture(render.values(), render.extras(), kRate);
     const auto max = uint64_t(kOfflineMaxSeconds * kRate);
     MidiExport out;
@@ -408,8 +441,8 @@ std::optional<MidiExport> exportMidi(OfflineRender::Source source, const ParamVa
         if (n == 0 && !render.finished()) break;  // no progress: stop rather than loop
     }
     capture.finish(render.position());
-    out.bytes = capture.file();
-    out.tracks = capture.tracks();
+    out.bytes = capture.file(onlyTrack);
+    out.tracks = onlyTrack >= 0 ? (capture.hasNotes(onlyTrack) ? 1 : 0) : capture.tracks();
     out.seconds = double(render.position()) / kRate;
     return out;
 }

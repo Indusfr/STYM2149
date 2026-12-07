@@ -1,5 +1,5 @@
 // STYM2149 — plugincore: passing objects between the message thread and the audio thread, without lock or allocation
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The message thread posts an object (post); the audio thread takes it (take), uses it, then hands it back (retire)
@@ -24,7 +24,8 @@ public:
     Mailbox(const Mailbox&) = delete;
     Mailbox& operator=(const Mailbox&) = delete;
 
-    // Message thread.
+    // Message thread. post() hands over an object (deleting one posted earlier and not taken); collect() deletes the
+    // objects the audio thread retired; hasPending(): an object waits to be taken.
     void post(std::unique_ptr<T> item) noexcept { delete pending_.exchange(item.release(), std::memory_order_acq_rel); }
     void collect() noexcept {
         uint32_t h = head_.load(std::memory_order_relaxed);
@@ -43,9 +44,11 @@ public:
     }
 
     // Audio thread.
-    bool canRetire() const noexcept {
-        return tail_.load(std::memory_order_relaxed) - head_.load(std::memory_order_acquire) < Capacity;
+    // Room for `count` more retired objects; check it before take(), so that the object replaced can always be retired.
+    bool canRetire(uint32_t count = 1) const noexcept {
+        return tail_.load(std::memory_order_relaxed) - head_.load(std::memory_order_acquire) + count <= Capacity;
     }
+    // The object posted (ownership passes to the caller), or nullptr.
     T* take() noexcept { return pending_.exchange(nullptr, std::memory_order_acq_rel); }
     // Hands an object back to the message thread. False if the queue is full (check canRetire() before taking).
     bool retire(T* item) noexcept {
@@ -60,6 +63,7 @@ public:
 private:
     std::atomic<T*> pending_{nullptr};  // posted, not yet taken
     std::array<T*, Capacity> ring_{};   // retired objects: written at tail_ (audio), freed from head_ (message)
+    // Head_: next to free (message thread); tail_: next to fill (audio thread)
     std::atomic<uint32_t> head_{0}, tail_{0};
 };
 

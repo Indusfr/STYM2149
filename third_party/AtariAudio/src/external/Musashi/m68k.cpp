@@ -51,8 +51,11 @@ int M68k::Execute(int num_cycles)
 			}
 
 			/* Read an instruction and call its handler */
-			REG_IR = m68ki_read_imm_16();
-			(this->*m68ki_instruction_jump_table[REG_IR])();
+			// STYM2149 (D-1615): the opcode indexes the table from a local. GCC's UBSan checked the index
+			// against another register (the cycles left) and stopped the sanitized tests.
+			const uint opcode = m68ki_read_imm_16();
+			REG_IR = opcode;
+			(this->*m68ki_instruction_jump_table[opcode])();
 			USE_CYCLES(CYC_INSTRUCTION[REG_IR]);
 
 			/* Trace m68k_exception, if necessary */

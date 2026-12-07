@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: the demo of the Information box, after the title screen of ST BLIX
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "pluginui/InfoDemo.h"
 
@@ -15,22 +15,6 @@ namespace {
 
 using gemui::Color;
 
-// Indus's text (29/10/2026 04:03; SECTOR ONE and EQUINOX on 29/10/2026 10:54; the features of the plugin
-// brought up to date on 01/11/2026), two typos corrected (EXPECIALLY, PRSIM) and the curly quotes drawn with
-// the font's (notes/demo-scroll.txt in the project's files).
-constexpr std::string_view kText =
-    "YO! INDUS ...EX MEGADETH... OF PRISM PROUDLY PRESENTS... STYM2149 !!! THE YM2149 SOUNDCHIP REBORN AS A "
-    "PLUGIN! VST3 AU CLAP LV2 AND STANDALONE... 3, 2X3, 16 OR 32 CHANNELS. BUZZER. SYNC BUZZER. SID VOICES. FM "
-    "VOICES IN TTRAK RATIOS OR MAXYMISER SEMITONES. CHIPDRUMS. DIGIDRUMS AND STE DMA. ALL CYCLE EXACT AS THE GOOD "
-    "OLD ST INTENDED. STEP SEQUENCER. ECHO AND DELAY. PLAYS WITH MIDI CONTROLLERS, AFTERTOUCH AND MPE. GEM DESKTOP "
-    "IN SIX LANGUAGES. LOADS AND SAVES MAXYMISER, TTRAK, YM TRACKER, MIDI, YM AND SNDH... "
-    "AND EATS XM, MOD, S3M AND OKT MODULES TOO! CODED BY PASCAL \"INDUS\" NOWAK WITH THE HELP OF CLAUDE. RESPECT "
-    "TO LEONARD OF OXYGENE. GWEM. SLIPPYEX AND THE EMUTOS TEAM. GREETINGS TO ALL ATARI ST MUSICIANS AND SCENERS "
-    "AROUND THE WORLD AND ESPECIALLY MY FRIENDS FROM OVERLANDERS, NOEXTRA, THE REPLICANTS, HEMOROIDS, SECTOR ONE, "
-    "MJJ PROD, YES CREW, MPS, DUNE, ELITE ... AND ALL MY RETIRED SCENERS FROM PRISM, THE PENDRAGONS, MAD, THE "
-    "FIREHAWKS, ST CONNEXION, THE LEGACY, EQUINOX, PARADIZE, AND EVERYBODY I FORGOT ... KEEP THE 8 MHZ SPIRIT "
-    "ALIVE!";
-
 constexpr int kGlyph = 32, kSpace = 16;  // advance of a glyph and of a space
 constexpr int kShadow = 5;               // shadow of the logo and of the letters: right and down (ombtit_shft)
 // Logo (AFF_TITL.S): 29 lines, hidden above the screen at -35, 50 steps down (a line each) to 15; 2 s hidden, 20 s
@@ -43,33 +27,15 @@ constexpr int kTextTop = 72, kWave = 12, kWobble = 2, kScroll = 2;
 // One sine of the table (0..32768 around 16384) times amp, rounded: -amp to amp.
 int sine(int degrees, int amp) noexcept {
     const int a = ((degrees % 360) + 360) % 360;
-    return ((int(demo::kSine[size_t(a)]) - 16384) * amp + 8192) >> 14;
+    return ((int(demo::data().sine[size_t(a)]) - 16384) * amp + 8192) >> 14;
 }
 
 // Glyph of a character of the text (-1: a space, or a character the font has not).
 int glyphOf(char c) noexcept {
-    const size_t at = demo::kFontChars.find(c);
+    const size_t at = demo::data().fontChars.find(c);
     return at == std::string_view::npos ? -1 : int(at);
 }
 
-// Each character's left edge in the text and its glyph; the width of the whole text.
-struct Layout {
-    std::vector<int> x, glyph;
-    int width = 0;
-};
-const Layout& layout() {
-    static const Layout l = [] {
-        Layout t;
-        for (const char c : kText) {
-            const int g = glyphOf(c);
-            t.x.push_back(t.width);
-            t.glyph.push_back(g);
-            t.width += g < 0 ? kSpace : kGlyph;
-        }
-        return t;
-    }();
-    return l;
-}
 
 // Pixels of the crate in its colours, and the rasters.
 struct Colours {
@@ -83,17 +49,17 @@ const Colours& colours() {
         Colours k;
         for (int y = 0; y < 32; ++y)
             for (int x = 0; x < 32; ++x)
-                k.crate[size_t(y * 32 + x)] = InfoDemo::colour(demo::kWoodPalette[size_t(demo::kCrate.at(x, y))]);
-        for (size_t i = 0; i < k.rasters.size(); ++i) k.rasters[i] = InfoDemo::colour(demo::kRasters[i]);
+                k.crate[size_t(y * 32 + x)] = InfoDemo::colour(demo::data().wood[size_t(demo::data().crate.at(x, y))]);
+        for (size_t i = 0; i < k.rasters.size(); ++i) k.rasters[i] = InfoDemo::colour(demo::data().rasters[i]);
         for (size_t p = 0; p < k.logo.size(); ++p)
-            for (size_t i = 0; i < 16; ++i) k.logo[p][i] = InfoDemo::colour(demo::kLogoPalettes[p][i]);
-        for (size_t i = 0; i < 16; ++i) k.font[i] = InfoDemo::colour(demo::kFontPalette[i]);
+            for (size_t i = 0; i < 16; ++i) k.logo[p][i] = InfoDemo::colour(demo::data().logoPalettes[p][i]);
+        for (size_t i = 0; i < 16; ++i) k.font[i] = InfoDemo::colour(demo::data().fontPalette[i]);
         return k;
     }();
     return c;
 }
 
-const demo::Picture& logoPicture(int logo) noexcept { return logo == 0 ? demo::kStymLogo : demo::kPrismLogo; }
+const demo::Picture& logoPicture(int logo) noexcept { return logo == 0 ? demo::data().stymLogo : demo::data().prismLogo; }
 
 // Layers of colour indices (-1 transparent) laid over the picture: they reach kShadow pixels beyond its top and left
 // edges, whose shadow falls inside.
@@ -117,12 +83,21 @@ void lay(std::vector<Color>& px, const Layer& layer, const std::array<Color, 16>
 
 }  // namespace
 
-InfoDemo::InfoDemo(uint32_t seed) : seed_(seed ? seed : 0x2149u), px_(size_t(kW * kH)) {
+InfoDemo::InfoDemo(uint32_t seed, std::string_view text) : seed_(seed ? seed : 0x2149u), px_(size_t(kW * kH)) {
+    // Each character's left edge in the text and its glyph; the width of the whole text.
+    for (const char c : text) {
+        const int g = glyphOf(c);
+        textX_.push_back(textW_);
+        textGlyph_.push_back(g);
+        textW_ += g < 0 ? kSpace : kGlyph;
+    }
     makeCurves();
     newLogo();
     render();
 }
 
+// Atari palette word 0x0RGB, one nibble per component: bits 0-2 are the ST's three bits, bit 3 the STE's extra lowest
+// bit. The nibble is reordered to a 0-15 level, then × 17 gives 0-255.
 Color InfoDemo::colour(uint16_t word) noexcept {
     const auto level = [word](int shift) {
         const uint32_t n = (word >> shift) & 15u;
@@ -150,7 +125,7 @@ void InfoDemo::makeCurves() {
         for (int i = 0; i < 360; ++i) {
             int sum = base;
             for (const Term& k : t)
-                sum += ((int(demo::kSine[size_t((k.phase + k.harmonic * i) % 360)]) - 16384) * k.amp) >> 14;
+                sum += ((int(demo::data().sine[size_t((k.phase + k.harmonic * i) % 360)]) - 16384) * k.amp) >> 14;
             v[size_t(i)] = int16_t(sum >> 1);
         }
         return v;
@@ -168,6 +143,7 @@ int InfoDemo::backgroundY() const noexcept { return curveY_[size_t(curve_)] & 31
 
 Color InfoDemo::raster(int y) const noexcept { return colours().rasters[size_t((vbl_ + uint64_t(y)) % 512)]; }
 
+// Called each time the logo is hidden: the other logo, then its palette, phase step and amplitude drawn.
 void InfoDemo::newLogo() {
     logo_ ^= 1;
     palette_ = int(random() & 7u);
@@ -178,6 +154,8 @@ void InfoDemo::newLogo() {
     angle_ = 0;
 }
 
+// One step every other VBL (25 a second): the background's point on its curves, the logo's phase machine (Hidden 2 s,
+// Down 2 s a line per step, Shown 20 s, Up 2 s), and the logo wave's phase.
 void InfoDemo::step() {
     curve_ = (curve_ + 1) % 360;
     switch (phase_) {
@@ -212,6 +190,32 @@ bool InfoDemo::advanceTo(uint64_t vbl) {
     return true;
 }
 
+bool InfoDemo::follow(double elapsedMs) {
+    // One VBL per frame of the host, as an ST draws one at each VBL of its screen: the frames come at the
+    // display's refresh, 60 Hz most often, and the demo no longer waits for a 50 Hz clock (one picture in five shown
+    // twice, the scroller's jerks). Frames less than 12 ms apart (a screen above 83 Hz) take one VBL in two, so that it
+    // stays between 50 and 83 VBLs a second.
+    // Never fewer than 50 VBLs a second (Indus, 20/11/2026 16:08, « deux fois trop lents »): frames slower than
+    // 50 a second (the editor's 30 Hz timer when the screen's refresh does not reach it) take as many VBLs as the time
+    // gone by holds, the remainder kept for the next frame; a long pause is caught up the same way.
+    const double t = std::max(0.0, elapsedMs);
+    if (stepped_ && t - lastStepMs_ < 12.0) return false;
+    uint64_t n = 1;
+    if (stepped_) {
+        credit_ += (t - lastStepMs_) / 20.0;
+        n = std::max<uint64_t>(1, uint64_t(credit_));
+        credit_ = std::max(0.0, credit_ - double(n));
+    }
+    stepped_ = true;
+    lastStepMs_ = t;
+    return advanceTo(vbl_ + n);
+}
+
+void InfoDemo::setMono(bool on) {
+    mono_ = on;
+    render();
+}
+
 void InfoDemo::render() {
     // Background: the crate, its point (x, y) of the curves at the screen's top-left corner, moving right and up.
     const Colours& k = colours();
@@ -223,19 +227,30 @@ void InfoDemo::render() {
     }
     drawLogo();
     drawText();
+    if (!mono_) return;
+    // Mono: brightness 0 to 16 against the 4 × 4 Bayer threshold of the pixel's place, black or white.
+    static constexpr std::array<int, 16> kBayer = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+    for (int y = 0; y < kH; ++y)
+        for (int x = 0; x < kW; ++x) {
+            Color& c = px_[size_t(y * kW + x)];
+            const int r = int((c >> 16) & 0xFF), g = int((c >> 8) & 0xFF), b = int(c & 0xFF);
+            const int level = (r * 299 + g * 587 + b * 114) * 16 / (255 * 1000);  // 0 to 16
+            c = level > kBayer[size_t((y & 3) * 4 + (x & 3))] ? gemui::colors::kWhite : gemui::colors::kBlack;
+        }
 }
 
 void InfoDemo::drawLogo() {
     if (logoY_ + 29 + kShadow <= 0) return;
     const demo::Picture& pic = logoPicture(logo_);
     Layer layer(size_t(kLayerW * kLayerH), -1);
+    // Centred on the screen at the middle of its sway (0 to 6 × 2^s pixels to the right).
     const int base = (kW - pic.w) / 2 - 3 * (1 << shift_);
     for (int i = 0; i < pic.h; ++i) {
         const int y = logoY_ + i;
         if (y < -kShadow || y >= kH) continue;
         // AFF_TITL.S: the table's sine × 12 << s >> 16, from 0 to 6 × 2^s pixels.
         const int a = (angle_ + i * speed_) % 360;
-        const int x0 = base + ((int(demo::kSine[size_t(a)]) * 12) << shift_ >> 16);
+        const int x0 = base + ((int(demo::data().sine[size_t(a)]) * 12) << shift_ >> 16);
         for (int c = 0; c < pic.w; ++c)
             if (const int x = x0 + c; x >= -kShadow && x < kW)
                 if (const int idx = pic.at(c, i); idx >= 0) layer[cell(x, y)] = int8_t(idx);
@@ -244,8 +259,7 @@ void InfoDemo::drawLogo() {
 }
 
 void InfoDemo::drawText() {
-    const Layout& t = layout();
-    const int period = t.width + kW;  // the text enters from the right, leaves on the left, and comes again
+    const int period = textW_ + kW;  // the text enters from the right, leaves on the left, and comes again
     const int at = int(scroll_ % uint64_t(period)) - kW;  // text column at the screen's left edge
     // Glyph and column of the text under each column u of the layer, before the lines' wobble (-1: none).
     constexpr int kLeft = kShadow + kWobble;
@@ -254,10 +268,10 @@ void InfoDemo::drawText() {
         const int tx = at + u;
         int& g = glyph[size_t(u + kLeft)];
         g = -1;
-        if (tx < 0 || tx >= t.width) continue;
-        const size_t i = size_t(std::upper_bound(t.x.begin(), t.x.end(), tx) - t.x.begin()) - 1;
-        g = t.glyph[i];
-        column[size_t(u + kLeft)] = tx - t.x[i];
+        if (tx < 0 || tx >= textW_) continue;
+        const size_t i = size_t(std::upper_bound(textX_.begin(), textX_.end(), tx) - textX_.begin()) - 1;
+        g = textGlyph_[i];
+        column[size_t(u + kLeft)] = tx - textX_[i];
     }
     const int wave = int((vbl_ * 2) % 360), wobble = int((vbl_ * 6) % 360);
     Layer layer(size_t(kLayerW * kLayerH), -1);
@@ -267,9 +281,10 @@ void InfoDemo::drawText() {
             const int u = x - dx;
             const int g = glyph[size_t(u + kLeft)];
             if (g < 0) continue;
+            // The column's vertical offset: 9/4 degree a pixel, a period of 160 pixels.
             const int row = y - kTextTop - sine(u * 9 / 4 - wave, kWave);
             if (row < 0 || row >= kGlyph) continue;
-            if (const int idx = demo::kFont[size_t(g)].at(column[size_t(u + kLeft)], row); idx >= 0)
+            if (const int idx = demo::data().font[size_t(g)].at(column[size_t(u + kLeft)], row); idx >= 0)
                 layer[cell(x, y)] = int8_t(idx);
         }
     }

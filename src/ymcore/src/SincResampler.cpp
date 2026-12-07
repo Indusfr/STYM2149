@@ -1,5 +1,5 @@
 // STYM2149 — ymcore
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Kaiser filter: J. F. Kaiser, "Nonrecursive digital filter design using the I0-sinh window function"
@@ -7,8 +7,24 @@
 #include "ymcore/SincResampler.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <map>
+#include <mutex>
 #include <numeric>
+#include <tuple>
+
+#if defined(__x86_64__) || defined(_M_X64) || defined(__i386__) || defined(_M_IX86)
+#define STYM_SINC_AVX 1
+#include <immintrin.h>
+#if defined(_MSC_VER) && !defined(__clang__)
+#include <intrin.h>
+#define STYM_AVX_TARGET
+#else
+#include <cpuid.h>
+#define STYM_AVX_TARGET __attribute__((target("avx")))
+#endif
+#endif
 
 namespace stym::ymcore {
 
@@ -27,6 +43,57 @@ double besselI0(double x) {
     return sum;
 }
 
+// Tables already computed in this process, by design (exact or not, phases, half-length, cut-off, β): a Kaiser table
+// of 1025 rows costs tens of milliseconds, and every chip of an engine, every engine rebuilt (a parameter of the
+// clock, the chain or the resampling) and every instance of the plugin asks for the same few (Indus, 11/11/2026: the
+// Atari ST and STE clocks have no small exact ratio). The tables are read only once built.
+using TableKey = std::tuple<bool, int, int, uint64_t, uint64_t>;
+std::mutex gTableMutex;
+std::map<TableKey, std::shared_ptr<std::vector<float>>>& tableCache() {
+    static std::map<TableKey, std::shared_ptr<std::vector<float>>> cache;
+    return cache;
+}
+constexpr size_t kTableCacheMax = 32;
+
+#if STYM_SINC_AVX
+// The dot products of pull() with 8 floats at a time (optimisation review, Indus 17/11/2026): lane j of the vector
+// sum is the partial sum a_j of the plain code, built with the same multiplications and additions in the same order
+// (AVX without FMA: no fused rounding), so the result is identical to the last bit.
+bool avxReady() noexcept {
+#if defined(_MSC_VER) && !defined(__clang__)
+    int r[4];
+    __cpuid(r, 1);
+    const bool osxsave = (r[2] & (1 << 27)) != 0, avx = (r[2] & (1 << 28)) != 0;
+    return osxsave && avx && (_xgetbv(0) & 6) == 6;
+#else
+    unsigned a = 0, b = 0, c = 0, d = 0;
+    if (!__get_cpuid(1, &a, &b, &c, &d)) return false;
+    if (!(c & (1u << 27)) || !(c & (1u << 28))) return false;
+    unsigned lo = 0, hi = 0;
+    __asm__("xgetbv" : "=a"(lo), "=d"(hi) : "c"(0));
+    return (lo & 6) == 6;
+#endif
+}
+const bool kAvx = avxReady();
+
+STYM_AVX_TARGET void dotAvx(const float* x, const float* h, int T, float lanes[8], int& k) noexcept {
+    __m256 acc = _mm256_setzero_ps();
+    for (k = 0; k + 8 <= T; k += 8) acc = _mm256_add_ps(acc, _mm256_mul_ps(_mm256_loadu_ps(x + k), _mm256_loadu_ps(h + k)));
+    _mm256_storeu_ps(lanes, acc);
+}
+STYM_AVX_TARGET void dot2Avx(const float* x, const float* h0, const float* h1, int T, float l0[8], float l1[8],
+                             int& k) noexcept {
+    __m256 a0 = _mm256_setzero_ps(), a1 = _mm256_setzero_ps();
+    for (k = 0; k + 8 <= T; k += 8) {
+        const __m256 v = _mm256_loadu_ps(x + k);
+        a0 = _mm256_add_ps(a0, _mm256_mul_ps(v, _mm256_loadu_ps(h0 + k)));
+        a1 = _mm256_add_ps(a1, _mm256_mul_ps(v, _mm256_loadu_ps(h1 + k)));
+    }
+    _mm256_storeu_ps(l0, a0);
+    _mm256_storeu_ps(l1, a1);
+}
+#endif
+
 uint32_t nextPow2(uint32_t v) {
     uint32_t p = 1;
     while (p < v) p <<= 1;
@@ -35,6 +102,10 @@ uint32_t nextPow2(uint32_t v) {
 }  // namespace
 
 void SincResampler::prepare(uint64_t inNum, uint64_t inDen, uint32_t outRate, const Design& design) {
+    // A host that announces 0 Hz (or a zero clock) divides by zero below (SIGFPE): 1 Hz, 1/1 at least.
+    outRate = std::max<uint32_t>(outRate, 1);
+    inNum = std::max<uint64_t>(inNum, 1);
+    inDen = std::max<uint64_t>(inDen, 1);
     const double inRate = double(inNum) / double(inDen);
     // Reduced ratio: step = inNum / Q input samples per output.
     const uint64_t g = std::gcd(inNum, inDen * outRate);
@@ -68,16 +139,29 @@ void SincResampler::prepare(uint64_t inNum, uint64_t inDen, uint32_t outRate, co
     // The interpolated table has one row more (p = P) so that pull() can always read rows p and p + 1.
     const int T = 2 * K_;
     const int rows = exact_ ? P_ : P_ + 1;
-    table_.assign(size_t(rows) * size_t(T), 0.0f);
-    std::vector<double> row(size_t(T), 0.0);
-    for (int p = 0; p < rows; ++p) {
-        double sum = 0;
-        for (int k = 0; k < T; ++k) {
-            row[k] = impulse(double(p) / P_ + (K_ - 1) - k);
-            sum += row[k];
+    const TableKey key{exact_, P_, K_, std::bit_cast<uint64_t>(fc_), std::bit_cast<uint64_t>(beta_)};
+    {
+        const std::lock_guard<std::mutex> lock(gTableMutex);
+        if (auto it = tableCache().find(key); it != tableCache().end()) table_ = it->second;
+        else table_.reset();
+    }
+    if (!table_) {
+        auto made = std::make_shared<std::vector<float>>(size_t(rows) * size_t(T), 0.0f);
+        std::vector<float>& table = *made;
+        std::vector<double> row(size_t(T), 0.0);
+        for (int p = 0; p < rows; ++p) {
+            double sum = 0;
+            for (int k = 0; k < T; ++k) {
+                row[k] = impulse(double(p) / P_ + (K_ - 1) - k);
+                sum += row[k];
+            }
+            // DC gain exactly one for every phase (no ripple of the DC component).
+            for (int k = 0; k < T; ++k) table[size_t(p) * T + k] = float(row[k] / sum);
         }
-        // DC gain exactly one for every phase (no ripple of the DC component).
-        for (int k = 0; k < T; ++k) table_[size_t(p) * T + k] = float(row[k] / sum);
+        table_ = made;
+        const std::lock_guard<std::mutex> lock(gTableMutex);
+        if (tableCache().size() >= kTableCacheMax) tableCache().clear();
+        tableCache().emplace(key, std::move(made));
     }
 
     // Smallest whole delay L (in outputs) such that L × step >= K: the window never goes past the known input.
@@ -95,21 +179,43 @@ void SincResampler::prepare(uint64_t inNum, uint64_t inDen, uint32_t outRate, co
     reset();
 }
 
+void SincResampler::prepareLike(const SincResampler& other) {
+    // Ratio, design and positions, the table shared; every member but the ring, which is sized and cleared here
+    // instead of copied from `other` and then replaced. A new member goes in this list too.
+    inNum_ = other.inNum_;
+    Q_ = other.Q_;
+    stepInt_ = other.stepInt_;
+    stepRem_ = other.stepRem_;
+    ipos0_ = other.ipos0_;
+    rem0_ = other.rem0_;
+    K_ = other.K_;
+    P_ = other.P_;
+    exact_ = other.exact_;
+    latency_ = other.latency_;
+    ringSize_ = other.ringSize_;
+    mask_ = other.mask_;
+    passHz_ = other.passHz_;
+    stopHz_ = other.stopHz_;
+    fc_ = other.fc_;
+    beta_ = other.beta_;
+    i0Beta_ = other.i0Beta_;
+    table_ = other.table_;
+    ring_.assign(size_t(ringSize_) * 2, 0.0f);
+    reset();  // ipos_, rem_ and pushed_ from the start
+}
+
 void SincResampler::reset() noexcept {
     std::fill(ring_.begin(), ring_.end(), 0.0f);
     pushed_ = 0;
+    heard_ = 0;
     ipos_ = ipos0_;
     rem_ = rem0_;
 }
 
-void SincResampler::copyStateFrom(const SincResampler& other) noexcept {
-    std::copy(other.ring_.begin(), other.ring_.end(), ring_.begin());
-    pushed_ = other.pushed_;
-    ipos_ = other.ipos_;
-    rem_ = other.rem_;
+void SincResampler::clearHistory() noexcept {
+    std::fill(ring_.begin(), ring_.end(), 0.0f);
+    heard_ = 0;
 }
-
-void SincResampler::clearHistory() noexcept { std::fill(ring_.begin(), ring_.end(), 0.0f); }
 
 // Sinc of cut-off fc_ times the Kaiser window, zero from K input samples away.
 double SincResampler::impulse(double tau) const noexcept {
@@ -121,14 +227,27 @@ double SincResampler::impulse(double tau) const noexcept {
     return 2.0 * fc_ * s * w;
 }
 
-float SincResampler::pull() noexcept {
+float SincResampler::pullWindow() noexcept {
     // Window of inputs ipos_ - K + 1 to ipos_ + K around the centre, contiguous thanks to the mirrored ring.
     const int T = 2 * K_;
-    const uint32_t start = uint32_t(uint64_t(ipos_ - int64_t(K_) + 1)) & mask_;
+    const int64_t first = ipos_ - int64_t(K_) + 1;
+    const uint32_t start = uint32_t(uint64_t(first)) & mask_;
     const float* x = ring_.data() + start;
     if (exact_) {
         // Exact phase rem / Q: a single row of the table.
-        const float* h = table_.data() + size_t(rem_) * size_t(T);
+        const float* h = table_->data() + size_t(rem_) * size_t(T);
+#if STYM_SINC_AVX
+        if (kAvx) {
+            float a[8];
+            int k = 0;
+            dotAvx(x, h, T, a, k);
+            float s = 0;
+            for (; k < T; ++k) s += x[k] * h[k];
+            for (const float v : a) s += v;
+            advance();
+            return s;
+        }
+#endif
         // Eight partial sums in separate variables: the compiler keeps them in two vector registers.
         float a0 = 0, a1 = 0, a2 = 0, a3 = 0, a4 = 0, a5 = 0, a6 = 0, a7 = 0;
         int k = 0;
@@ -159,8 +278,26 @@ float SincResampler::pull() noexcept {
     const uint64_t pf = rem_ * uint64_t(P_);
     const uint64_t p = pf / Q_;
     const float frac = float(double(pf % Q_) / double(Q_));
-    const float* h0 = table_.data() + size_t(p) * size_t(T);
+    const float* h0 = table_->data() + size_t(p) * size_t(T);
     const float* h1 = h0 + T;
+#if STYM_SINC_AVX
+    if (kAvx) {
+        float l0[8], l1[8];
+        int k = 0;
+        dot2Avx(x, h0, h1, T, l0, l1, k);
+        float s0 = 0, s1 = 0;
+        for (; k < T; ++k) {
+            s0 += x[k] * h0[k];
+            s1 += x[k] * h1[k];
+        }
+        for (int j = 0; j < 8; ++j) {
+            s0 += l0[j];
+            s1 += l1[j];
+        }
+        advance();
+        return s0 + frac * (s1 - s0);
+    }
+#endif
 
     // Eight partial sums: instruction-level parallelism without global reassociation.
     float a0[8] = {}, a1[8] = {};

@@ -1,15 +1,21 @@
 // STYM2149 — plugincore: files of the register exports (STYM2149_SPEC.md §8)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of RegisterFiles.h: captured frames or a recorder take written as VBL source, YM3, YM6 (LHA), SNDH or
+// SC68 by the ymio writers, with the notes for the end-of-export alert.
 #include "plugincore/RegisterFiles.h"
 
 #include <cmath>
 #include <cstdio>
+#include <memory>
 #include <span>
 
 #include "plugincore/Mapping.h"
 #include "plugincore/RegisterExport.h"
 #include "plugincore/SteMemory.h"
+#include "ymio/CpuLoad.h"
+#include "ymio/Sc68.h"
 #include "ymio/SndhWriter.h"
 #include "ymio/YmWriter.h"
 
@@ -31,6 +37,8 @@ std::string count(uint32_t n, const char* one, const char* many) {
 std::string mhz(const ymcore::MasterClock& c) {
     char buf[32];
     std::snprintf(buf, sizeof buf, "%.4g MHz", c.hz() / 1e6);
+    for (char* p = buf; *p; ++p)  // a point whatever the locale of the host
+        if (*p == ',') *p = '.';
     return buf;
 }
 
@@ -91,8 +99,9 @@ std::vector<std::span<const uint8_t>> digidrums(const NonParamState& x, const St
 struct Source {
     std::span<const RegisterFrame> frames;
     std::span<const DmaFrame> dma;
-    std::span<const RegisterFrame> pattern;  // SNDH of the Song: subsong 2
-    std::span<const DmaFrame> patternDma;
+    // SNDH of several Songs: the other Songs, after `frames` (the first Song); names of the subsongs.
+    std::vector<std::pair<std::span<const RegisterFrame>, std::span<const DmaFrame>>> more;
+    std::vector<std::string> names;
     uint32_t frameHz = 50;
     ymcore::MasterClock clock = kAtariClock;
     bool ste = false;
@@ -109,14 +118,28 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
         out.error = "Nothing to export: no frames.";
         return out;
     }
-    const bool atari = sameClock(s.clock, kAtariClock);
+    // An Atari clock: 2 MHz, as the files assume, or that of an Atari ST or STE, which play them so.
+    const bool atari = sameClock(s.clock, kAtariClock) || sameClock(s.clock, ymcore::clocks::kAtariStfPal) ||
+                       sameClock(s.clock, ymcore::clocks::kAtariSte);
     const uint32_t frozen = timerFrames(s.frames), fm = fmFrames(s.frames), dma = dmaFrames(s.dma);
     const SteMemory mem = steMemory(x, voiceMode(values), steMachine(values));
-    if (format != RegisterFormat::Sndh && dma)
+    // The SC68 holds the SNDH: what one plays, the other plays.
+    const bool sndh = format == RegisterFormat::Sndh || format == RegisterFormat::Sc68;
+    if (!sndh && dma)
         out.notes.push_back("DMA sound of the STE is not in this format: " + count(dma, "frame", "frames") + ".");
-    if (format != RegisterFormat::Sndh && fm)
+    if (!sndh) {  // only the SNDH sends them to the LMC1992
+        const auto tone = std::count_if(s.frames.begin(), s.frames.end(),
+                                        [](const RegisterFrame& f) { return f.bass != 0 || f.treble != 0; });
+        if (tone) out.notes.push_back("STE bass and treble are not in this format: " + count(uint32_t(tone), "frame", "frames") + ".");
+        const auto lmc = std::count_if(s.frames.begin(), s.frames.end(),
+                                       [](const RegisterFrame& f) { return !f.lmcDefault(); });
+        if (lmc)
+            out.notes.push_back("STE volumes and mix (LMC1992) are not in this format: " +
+                                count(uint32_t(lmc), "frame", "frames") + ".");
+    }
+    if (!sndh && fm)
         out.notes.push_back("FM Voice frames played as the note alone: " + std::to_string(fm) + ".");
-    if (s.take && s.ste && format == RegisterFormat::Sndh)
+    if (s.take && s.ste && sndh)
         out.notes.push_back("The Recorder keeps no DMA sound: the SNDH has none.");
     switch (format) {
     case RegisterFormat::Vbl: {
@@ -132,7 +155,7 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
         const std::string text = ymio::vblSource(s.frames, info);
         out.bytes.assign(text.begin(), text.end());
         if (frozen) out.notes.push_back("Timer effects frozen: " + count(frozen, "voice frame", "voice frames") + ".");
-        if (!atari) out.notes.push_back("Periods are for the " + mhz(s.clock) + " chip clock (the ST runs at 2 MHz).");
+        if (!atari) out.notes.push_back("Periods are for the " + mhz(s.clock) + " chip clock, not an Atari ST or STE.");
         break;
     }
     case RegisterFormat::Ym3: {
@@ -149,6 +172,10 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
         info.clock = s.clock;
         info.title = s.take ? "STYM2149 take" : "STYM2149 song";  // "PRISM song" of sndhBlob
         info.comment = "Made with STYM2149";
+        if (!s.take) {  // the project's headers
+            if (!x.tags.title.empty()) info.title = x.tags.title;
+            info.author = x.tags.composer;
+        }
         info.digidrums = digidrums(x, mem);
         ymio::Ym6Report rep;
         const std::vector<uint8_t> ym6 = ymio::ym6File(s.frames, info, &rep);
@@ -161,12 +188,23 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
                                 count(rep.frozenDrums, "voice frame", "voice frames") + ".");
         break;
     }
-    case RegisterFormat::Sndh: {
+    case RegisterFormat::Sndh:
+    case RegisterFormat::Sc68: {
         ymio::SndhWriteInfo info;
         info.frameHz = s.frameHz;
         info.clock = s.clock;
         info.ste = s.ste && !s.take;  // a take has no DMA sound to play
+        info.microwire = s.ste;       // the bass and treble of a take too
         info.title = s.take ? "STYM2149 take" : "STYM2149 song";  // "PRISM song" of sndhBlob
+        if (!s.take) {  // the project's headers
+            const TuneTags& g = x.tags;
+            if (!g.title.empty()) info.title = g.title;
+            info.composer = g.composer;
+            info.ripper = g.ripper;
+            info.year = g.year;
+            info.converter = g.converter;
+            info.defaultSubsong = g.defaultSubsong;
+        }
         info.digidrums = digidrums(x, mem);
         info.dma.resize(usedSlots(x.dmaSamples));
         for (size_t k = 0; k < info.dma.size(); ++k) {
@@ -183,7 +221,8 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
             info.dma[k] = {all.first(part.end * ch), d.rate, d.stereo, d.loop};
         }
         std::vector<ymio::SndhSubsong> subs = {{s.frames, s.dma}};
-        if (!s.pattern.empty()) subs.push_back({s.pattern, s.patternDma});
+        for (const auto& [f, d] : s.more) subs.push_back({f, d});
+        info.names = s.names;
         ymio::SndhWriteResult w = ymio::sndhFile(subs, info);
         if (!w.error.empty()) {  // no file: the notes would have nothing to describe
             out.error = w.error;
@@ -191,6 +230,27 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
             return out;
         }
         out.bytes = std::move(w.data);
+        if (o.cpuLoad) {  // Song 1 of the SNDH (the SC68 holds the same one), its frames as VBLs of 50 Hz
+            const uint32_t vbls = uint32_t((uint64_t(s.frames.size()) * 50 + s.frameHz - 1) / std::max(1u, s.frameHz));
+            out.load = ymio::sndhCpuLoad(out.bytes, 1, std::max(1u, vbls)).lines();
+        }
+        if (format == RegisterFormat::Sc68) {
+            ymio::Sc68WriteInfo sc;
+            sc.title = info.title;
+            sc.composer = info.composer;
+            sc.frameHz = info.frameHz;
+            sc.ste = info.ste;
+            sc.names = info.names;
+            sc.year = info.year;  // the headers of the SNDH box (review of 13/11/2026)
+            sc.ripper = info.ripper;
+            sc.converter = info.converter;
+            sc.defaultSubsong = info.defaultSubsong;
+            for (const ymio::SndhSubsong& sub : subs) sc.frames.push_back(uint32_t(sub.frames.size()));
+            if (subs.size() > size_t(ymio::kSc68MaxTracks))
+                out.notes.push_back("SC68 holds 63 tracks at most: " + std::to_string(subs.size() - size_t(ymio::kSc68MaxTracks)) +
+                                    " Songs left out.");
+            out.bytes = ymio::sc68File(out.bytes, sc);
+        }
         const ymio::SndhReport& r = w.report;
         if (r.clampedPeriods)
             out.notes.push_back("Periods rescaled to 2 MHz and clamped: " + std::to_string(r.clampedPeriods) + ".");
@@ -208,6 +268,8 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
                                 ".");
         if (r.dmaDropped)
             out.notes.push_back("DMA notes not played (empty slot): " + count(r.dmaDropped, "frame", "frames") + ".");
+        if (r.toneDropped)
+            out.notes.push_back("STE bass, treble, volumes and mix left out: " + count(r.toneDropped, "frame", "frames") + ".");
         if (r.dmaTruncated)
             out.notes.push_back("DMA samples cut at 512 KB: " + std::to_string(r.dmaTruncated) + ".");
         break;
@@ -226,6 +288,7 @@ std::string registerFileName(RegisterFormat format, bool take) {
     case RegisterFormat::Ym3:
     case RegisterFormat::Ym6: return name + ".ym";
     case RegisterFormat::Sndh: return name + ".sndh";
+    case RegisterFormat::Sc68: return name + ".sc68";
     }
     return name;
 }
@@ -233,30 +296,48 @@ std::string registerFileName(RegisterFormat format, bool take) {
 std::optional<RegisterFile> exportSongRegisters(RegisterFormat format, const ParamValues& values,
                                                 const NonParamState& extras, const RegisterFileOptions& options,
                                                 const std::atomic<bool>* cancel) {
-    const std::optional<RegisterCapture> song = captureRegisters(OfflineRender::Source::Song, values, extras, cancel);
-    if (!song) return std::nullopt;
-    if (song->take.empty()) {  // the capture is empty outside Authentic 3ch
-        RegisterFile out;
-        out.error = "Register dumps carry three YM voices: switch to Authentic 3ch.";
-        return out;
+    // The SNDH (exportSongSndh): a subsong per Song of the project with entries, in their order, then the
+    // current pattern; the other formats: the current Song.
+    std::vector<RegisterCapture> songs;
+    std::vector<std::string> names;
+    const ymseq::Project& p = extras.seq;
+    std::vector<int> order;
+    if ((format == RegisterFormat::Sndh || format == RegisterFormat::Sc68) && p.songCount() > 1) {
+        for (int k = 0; k < p.songCount(); ++k)
+            if (!(k == p.songIndex ? p.song : p.songBank[size_t(k)]).empty()) order.push_back(k);
     }
-    std::optional<RegisterCapture> pattern;
-    if (format == RegisterFormat::Sndh) {  // exportSongSndh: 1 = tune, 2 = current pattern
-        pattern = captureRegisters(OfflineRender::Source::Pattern, values, extras, cancel);
-        if (!pattern) return std::nullopt;
+    if (order.empty()) order.push_back(p.songIndex);
+    for (const int k : order) {
+        std::optional<RegisterCapture> c;
+        if (k == p.songIndex) {
+            c = captureRegisters(OfflineRender::Source::Song, values, extras, cancel);
+        } else {
+            const auto x = std::make_unique<NonParamState>(extras);  // on the heap, not the stack
+            x->seq.selectSong(k);
+            c = captureRegisters(OfflineRender::Source::Song, values, *x, cancel);
+        }
+        if (!c) return std::nullopt;
+        if (c->take.empty()) {  // the capture is empty outside Authentic 3ch
+            RegisterFile out;
+            out.error = "Register dumps carry three YM voices: switch to Authentic 3ch.";
+            return out;
+        }
+        songs.push_back(std::move(*c));
+        names.push_back((k == p.songIndex ? p.song : p.songBank[size_t(k)]).name);
     }
+    // Only the Songs: a project with one Song gives an SNDH with one subsong (Indus, 10/11/2026; the current
+    // pattern was subsong 2).
+    const RegisterCapture* song = &songs.front();
     Source s;
     s.frames = song->take.frames;
     s.dma = song->dma;
-    if (pattern) {
-        s.pattern = pattern->take.frames;
-        s.patternDma = pattern->dma;
-    }
+    for (size_t k = 1; k < songs.size(); ++k) s.more.emplace_back(songs[k].take.frames, songs[k].dma);
+    s.names = std::move(names);
     s.frameHz = song->take.frameHz;
     s.clock = {song->take.clockNum, song->take.clockDen};
     s.ste = steMachine(values);
     RegisterFile out = write(format, s, values, extras, options);
-    out.truncated = song->truncated;
+    out.truncated = std::any_of(songs.begin(), songs.end(), [](const RegisterCapture& c) { return c.truncated; });
     return out;
 }
 

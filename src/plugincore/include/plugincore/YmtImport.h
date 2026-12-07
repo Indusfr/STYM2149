@@ -1,24 +1,25 @@
 // STYM2149 — plugincore: import of YM-Tracker songs (.ymt) as editable patterns
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The song (ymio::parseYmt) becomes patterns, a Song, instruments and Digidrum slots in Authentic 3ch, as a YM, an
 // SNDH or a maxYMiser song does (RegisterImport.h), but from its rows rather than from frames:
 // - Song: the order table walked as an XM is (XmImport.h): Bxx jumps, Dxx pattern breaks, the end of the table or the
-//   return to a position already played becomes the restart point; the patterns met become patterns 1 to n (32 at
-//   most), cut at their Dxx.
+//   return to a position already played becomes the restart point; the patterns met become patterns 1 to n
+//   (ymseq::kPatterns at most), cut at their Dxx.
 // - Channels: the first three tone channels of the first chip on tracks 1 to 3; the digidrum channel and the Zxx
-//   hits on track 4 (Digidrum). The other chip and its channels are left out.
+//   hits on track 4 (Digidrum). A song of two chips whose second one plays: Multi-PSG 2, the tone channels
+//   of the second chip on tracks 5 to 7, their Zxx hits on track 8; channels beyond are left out.
 // - Notes: NOTE and OCT (37, the C-5 of YM-Tracker, is C4, MIDI note 60); a note holds until the next one, the note
 //   off (97) or its Kxx (GAT at that tick); VOL = the VOL that plays the volume of the channel (volume column, Cxx,
 //   EAx, EBx) on each held line, less the slides that the engine plays since the attack (VOL 1 plays the 4-bit volume
 //   8, the quietest that VOL reaches on a sound of volume 15); Axy (5xy, 6xy) → Axy for its line;
 //   Fxx → Sxx (Ticks timing) or the BPM row (BPM timing); 3xx → SLD on the note before; ECx → Cxx, EDx → Dxx,
 //   Rxx → Rxx.
-// - Instruments: one per instrument of the song and set of effects that its notes play (arpeggio 0xy, vibrato 4xy,
-//   SID Qxx, Sinus-SID Sxx, Sync-Buzzer Uxx, envelope Xxx, Pxx, Yxx and Mxx), 32 at most: Chip ADSR in ticks of the
-//   song, tone, noise and noise period; the arpeggio macro, the pitch macro (semitones and PER at the note the
-//   instrument plays most) and, without ADSR, the volume list in its Modulation table, looped when the three repeat
+// - Instruments: one per instrument of the song and set of effects that its notes play (arpeggio 0xy, vibrato 4xy, SID
+//   Qxx, Sinus-SID Sxx, Sync-Buzzer Uxx, envelope Xxx, Pxx, Yxx and Mxx), kInstruments at most (32 once): Chip ADSR in
+//   ticks of the song, tone, noise and noise period; the arpeggio macro, the pitch macro (semitones and PER at the note
+//   the instrument plays most) and, without ADSR, the volume list in its Modulation table, looped when the three repeat
 //   within 64 ticks; the vibrato of the instrument or of the 4xy; the hardware envelope as a Sync Buzzer tuned to the
 //   note when its period follows the note and its shape loops ($8, $A, $C, $E), at its fixed period otherwise. An
 //   effect that starts after the attack switches on there (Vxx, Mxx, GEN, SRC, Exx).

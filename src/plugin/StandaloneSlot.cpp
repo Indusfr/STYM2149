@@ -1,6 +1,9 @@
 // STYM2149 — plugin: the copies of the standalone application, each with its own settings
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of StandaloneSlot.h: the copy number held by an inter-process lock, and the helpers that seed and
+// clean a copy's settings file. Message thread.
 #include "StandaloneSlot.h"
 
 #include <algorithm>
@@ -9,7 +12,8 @@
 namespace stym::plugin {
 namespace {
 
-std::atomic<int> copyNumber{1};
+std::atomic<int> copyNumber{1};  // this process's copy number (standaloneCopyNumber)
+// This copy's settings file, owned by StandaloneApp (not by this pointer)
 std::atomic<juce::PropertySet*> copySettings{nullptr};
 
 }  // namespace
@@ -63,14 +67,21 @@ bool usesAsio(const juce::PropertySet& settings) {
     return setup != nullptr && setup->getStringAttribute("deviceType") == "ASIO";
 }
 
+// The menu entry of the audio output: the Player has no MIDI.
+#if STYM_PLAYER_APP
+#define STYM_AUDIO_ENTRY "Options > Audio settings."
+#else
+#define STYM_AUDIO_ENTRY "Options > Audio/MIDI settings."
+#endif
+
 std::vector<std::string> asioNotice(bool asioOpen, bool anyOpen) {
     if (asioOpen)
         return {"This copy plays through the ASIO driver of the first copy.",
                 "Most ASIO drivers serve one application at a time: if a copy stays silent, choose another output "
-                "for it in Options > Audio/MIDI settings."};
+                "for it in " STYM_AUDIO_ENTRY};
     return {"The ASIO driver of the first copy serves one application at a time.",
-            anyOpen ? "This copy plays through another output: choose it in Options > Audio/MIDI settings."
-                    : "This copy has no audio output: choose one in Options > Audio/MIDI settings."};
+            anyOpen ? "This copy plays through another output: choose it in " STYM_AUDIO_ENTRY
+                    : "This copy has no audio output: choose one in " STYM_AUDIO_ENTRY};
 }
 
 int standaloneCopyNumber() noexcept { return copyNumber.load(std::memory_order_relaxed); }

@@ -1,5 +1,5 @@
 // STYM2149 — plugincore: register exports of the File menu (STYM2149_SPEC.md §8)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // collectYmFrames and collectYmFramesSong of the prototype, replaced by a capture: a second instance of the
@@ -27,6 +27,9 @@ struct RegisterCapture {
     bool truncated = false;               // Song cut at one hour (kOfflineMaxSeconds)
 };
 
+// Runs a whole offline render (seconds of CPU for a long Song), so it is called from the export worker thread
+// (pluginui::BackgroundJob), never from the audio thread. Allocates. `values` and `extras` are copies owned by the
+// caller; `cancel` (may be null) is polled between render blocks.
 // Frames of the current pattern or of the Song. nullopt if `cancel` becomes true.
 std::optional<RegisterCapture> captureRegisters(OfflineRender::Source source, const ParamValues& values,
                                                 const NonParamState& extras, const std::atomic<bool>* cancel = nullptr);

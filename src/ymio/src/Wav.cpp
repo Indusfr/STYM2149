@@ -1,5 +1,5 @@
 // STYM2149 — ymio: stereo WAV files of the exports
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/Wav.h"
 
@@ -11,6 +11,7 @@ namespace stym::ymio {
 
 namespace {
 
+// Little-endian writes (RIFF is little-endian) and a 4-letter chunk ID.
 void le16(std::vector<uint8_t>& o, uint32_t v) {
     o.push_back(uint8_t(v));
     o.push_back(uint8_t(v >> 8));
@@ -77,12 +78,37 @@ std::vector<uint8_t> wavHeader(WavFormat f, uint32_t rate, uint64_t frames) {
 
 void appendWavFrames(std::vector<uint8_t>& out, WavFormat f, std::span<const float> left,
                      std::span<const float> right) {
+    WavDither none;
+    appendWavFrames(out, f, left, right, none);
+}
+
+int32_t ditherPcm16(float x, WavDither& dither) noexcept {
+    // TPDF: two uniform numbers in [0, 1) told apart, one step of 16 bits peak to peak.
+    auto next = [&dither]() {
+        dither.seed = dither.seed * 1664525u + 1013904223u;
+        return double(dither.seed >> 8) / double(1u << 24);
+    };
+    // Rounded to the nearest step after the noise (the plain conversion truncates towards zero).
+    const double v = std::isnan(x) ? 0.0 : std::clamp(double(x), -1.0, 1.0) * 32767.0 + (next() - next());
+    return int32_t(std::clamp(std::lround(v), -32767l, 32767l));
+}
+
+void appendWavFrames(std::vector<uint8_t>& out, WavFormat f, std::span<const float> left, std::span<const float> right,
+                     WavDither& dither) {
     const size_t n = std::min(left.size(), right.size());
+    const bool dith = dither.on && f == WavFormat::Pcm16;
     out.reserve(out.size() + n * size_t(wavBytesPerFrame(f)));
     for (size_t i = 0; i < n; ++i) {
         for (const float x : {left[i], right[i]}) {
             switch (f) {
-            case WavFormat::Pcm16: le16(out, uint32_t(pcm(x, 32767.0)) & 0xFFFF); break;
+            case WavFormat::Pcm16: {
+                if (!dith) {
+                    le16(out, uint32_t(pcm(x, 32767.0)) & 0xFFFF);
+                    break;
+                }
+                le16(out, uint32_t(ditherPcm16(x, dither)) & 0xFFFF);
+                break;
+            }
             case WavFormat::Pcm24: {
                 const auto v = uint32_t(pcm(x, 8388607.0));
                 out.push_back(uint8_t(v));
@@ -114,7 +140,7 @@ bool WavWriter::write(std::span<const float> left, std::span<const float> right)
     const bool cut = n > room;
     n = size_t(std::min<uint64_t>(n, room));
     buf_.clear();
-    appendWavFrames(buf_, format_, left.first(n), right.first(n));
+    appendWavFrames(buf_, format_, left.first(n), right.first(n), dither_);
     frames_ += n;
     return sink_.write(buf_) && !cut;
 }

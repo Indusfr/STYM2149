@@ -1,0 +1,242 @@
+{
+  "format": 1,
+  "id": "yamaha-rs7000",
+  "name": "RS7000 (keyboard on patterns)",
+  "vendor": "Yamaha",
+  "ports": {
+    "in": [
+      "RS7000"
+    ],
+    "out": [
+      "RS7000"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC7",
+      "channel": 1,
+      "id": "mixFad0",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 2,
+      "id": "mixFad1",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 3,
+      "id": "mixFad2",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 4,
+      "id": "mixFad3",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 5,
+      "id": "mixFad4",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 6,
+      "id": "mixFad5",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 7,
+      "id": "mixFad6",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 8,
+      "id": "mixFad7",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 9,
+      "id": "mixFad8",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 10,
+      "id": "mixFad9",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 11,
+      "id": "mixFad10",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 12,
+      "id": "mixFad11",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 13,
+      "id": "mixFad12",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 14,
+      "id": "mixFad13",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 15,
+      "id": "mixFad14",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 16,
+      "id": "mixFad15",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 1,
+      "id": "mixPan0",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 2,
+      "id": "mixPan1",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 3,
+      "id": "mixPan2",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 4,
+      "id": "mixPan3",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 5,
+      "id": "mixPan4",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 6,
+      "id": "mixPan5",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 7,
+      "id": "mixPan6",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 8,
+      "id": "mixPan7",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 9,
+      "id": "mixPan8",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 10,
+      "id": "mixPan9",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 11,
+      "id": "mixPan10",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 12,
+      "id": "mixPan11",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 13,
+      "id": "mixPan12",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 14,
+      "id": "mixPan13",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 15,
+      "id": "mixPan14",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 16,
+      "id": "mixPan15",
+      "range": true
+    }
+  ],
+  "grid": {
+    "rows": 1,
+    "cols": 16,
+    "channel": 1,
+    "notes": [
+      [
+        52,
+        53,
+        55,
+        57,
+        59,
+        60,
+        62,
+        64,
+        65,
+        67,
+        69,
+        71,
+        72,
+        74,
+        76,
+        77
+      ]
+    ],
+    "patterns": true,
+    "colors": {
+      "off": 0,
+      "clip": 0,
+      "playing": 0,
+      "queued": 0,
+      "stopping": 0
+    }
+  },
+  "script": "controller.lua"
+}

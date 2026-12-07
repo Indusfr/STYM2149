@@ -1,5 +1,5 @@
 # STYM2149
-# Programming: Pascal "Indus" Nowak (with Claude's help).
+# Programming: Pascal 'Indus' Nowak (with Claude's help).
 # Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 cmake_minimum_required(VERSION 3.22)
 project(STYM2149 VERSION 0.9.0 LANGUAGES C CXX)
@@ -11,15 +11,22 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
   set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 endif()
 
-option(STYM_BUILD_TOOLS "Build the tools (ym2wav)" ON)
-option(STYM_BUILD_TESTS "Build the tests" ON)
-option(STYM_ORACLE_CRATE "Build the secondary oracle ym2149-rs (S3, needs cargo)" OFF)
+# The development tools and the tests are not part of this repository: these options stay OFF.
+option(STYM_BUILD_TOOLS "Build the development tools (not in this repository)" OFF)
+option(STYM_BUILD_TESTS "Build the tests (not in this repository)" OFF)
+if((STYM_BUILD_TOOLS AND NOT EXISTS "${CMAKE_SOURCE_DIR}/tools/common") OR (STYM_BUILD_TESTS AND NOT EXISTS "${CMAKE_SOURCE_DIR}/tests"))
+  message(FATAL_ERROR "The development tools and the tests are not part of this repository: leave STYM_BUILD_TOOLS and STYM_BUILD_TESTS OFF.")
+endif()
 option(STYM_BUILD_PLUGIN "Build the plugin (JUCE 8: VST3, AU, AAX, LV2, CLAP, Standalone)" OFF)
-set(STYM_REFDATA "${CMAKE_SOURCE_DIR}/refdata" CACHE PATH "Reference tunes (tools/fetch_refdata.sh)")
 
 include(cmake/Warnings.cmake)
 include(cmake/AtariAudio.cmake)
+include(cmake/Lame.cmake)
+include(cmake/Tempo.cmake)
+include(cmake/Lua.cmake)
+include(cmake/AssetsFolder.cmake)
 
+add_subdirectory(src/assets)
 add_subdirectory(src/ymcore)
 add_subdirectory(src/ymengine)
 add_subdirectory(src/ymio)
@@ -41,6 +48,8 @@ if(STYM_BUILD_TOOLS)
   add_subdirectory(tools/ymimport)
   add_subdirectory(tools/mymimport)
   add_subdirectory(tools/ttrakimport)
+  add_subdirectory(tools/arkosimport)
+  add_subdirectory(tools/demosong)
 endif()
 if(STYM_BUILD_TESTS)
   enable_testing()

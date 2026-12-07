@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading S3M modules
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Scream Tracker 3 S3M format, from its public description (the Scream Tracker 3.0x TECH.DOC, "S3M format" texts):
@@ -24,7 +24,7 @@
 
 namespace stym::ymio {
 
-inline constexpr int kS3mMaxChannels = 32;
+inline constexpr int kS3mMaxChannels = 32;  // the channel settings of the S3M header
 inline constexpr double kS3mC4Hz = 8363;  // rate of a C-4 at a C2Spd of 8363
 
 // "SCRM" at offset 44: the signature of an S3M module (File > Import > Tracker song and File > Play tell it by it).

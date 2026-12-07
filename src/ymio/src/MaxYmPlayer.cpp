@@ -1,5 +1,5 @@
 // STYM2149 — ymio: maxYMiser songs played tick by tick
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The routine works on bytes and 16-bit words of the 68000: the arithmetic below keeps their widths, their wrap-around
@@ -20,6 +20,8 @@ constexpr int kPulseTune = 4;      // the pulse width timer runs this much faste
 // MFP prescalers of the timer control values 1 to 7.
 constexpr std::array<int, 8> kPrescale = {0, 4, 10, 16, 50, 64, 100, 200};
 
+// The routine's tables, rebuilt from their formulas: square period = 2 MHz / 16 / f, buzzer period = 2 MHz / 256 / f
+// (rounded), semitone factor = 32 × 2^(i/12).
 double noteHz(int n) noexcept { return 440.0 * std::pow(2.0, (n - 69) / 12.0); }
 
 std::array<uint16_t, 128> table(double num) {
@@ -46,6 +48,7 @@ const std::array<uint16_t, 128>& semitones() {
 // The tables are read at an index the routine does not check; beyond them it would read other data.
 int clampIndex(int i) noexcept { return std::clamp(i, 0, 127); }
 
+// A value as the 68000 holds it in a word or a byte (two's complement wrap).
 int16_t s16(int v) noexcept { return int16_t(uint16_t(v)); }
 int8_t s8(int v) noexcept { return int8_t(uint8_t(v)); }
 
@@ -89,10 +92,23 @@ int16_t portaShift(int16_t acc, int adj) noexcept {
 
 }  // namespace
 
+// Plays the song in a player of its own until it first goes back.
+uint32_t maxYmSongTicks(const MysSong& song, const MyvVoiceset& voices, uint32_t maxTicks) {
+    MaxYmPlayer p(song, voices);
+    uint32_t n = 0;
+    while (p.loops() == 0) {
+        if (n == maxTicks) return 0;
+        p.tick();
+        ++n;
+    }
+    return n;
+}
+
 uint16_t maxYmSquarePeriod(int n) noexcept { return squares()[size_t(clampIndex(n))]; }
 uint16_t maxYmBuzzerPeriod(int n) noexcept { return buzzers()[size_t(clampIndex(n))]; }
 uint16_t maxYmSemitoneScale(int i) noexcept { return semitones()[size_t(clampIndex(i))]; }
 
+// The MFP runs at 2.4576 MHz: rate = 2457600 / (prescaler × data).
 double maxYmTimerHz(uint16_t period, int steps) noexcept {
     if (steps < 1 || !playable(period, steps)) return 0;
     const int k = prescalerFor(steps, period);
@@ -100,6 +116,8 @@ double maxYmTimerHz(uint16_t period, int steps) noexcept {
     return data > 0 ? 2'457'600.0 / (kPrescale[size_t(k)] * data) : 0;
 }
 
+// The voice's state as an instrument number on a row leaves it (rec, the instrument, the note and the pulse width
+// slide are kept).
 void MaxYmPlayer::Voice::restart() noexcept {
     noiseTranspose = 0;
     seqTick = 0;
@@ -146,6 +164,9 @@ uint16_t MaxYmPlayer::sequenceWord(uint8_t n, int at) const noexcept {
     return i < size_t(kMyvSequenceLength) ? s.data[i] : uint16_t(s.length << 8 | s.repeat);
 }
 
+// The row of channel c at the first tick of a row: the song entry ($FE cuts the channel at row 0; $FD and the other
+// codes from $F0 play nothing), then instrument, note, volume column and the two effects. A muted channel (editor
+// header byte 37) plays no note and keeps only the effects B, S, U, Y, Z and 7.
 void MaxYmPlayer::readRow(int c, uint8_t pattern, int row, MaxYmChannelTick& o) {
     Voice& v = v_[size_t(c)];
     const bool muted = (mutes_ >> c & 1) != 0;
@@ -193,6 +214,14 @@ void MaxYmPlayer::readRow(int c, uint8_t pattern, int row, MaxYmChannelTick& o) 
     effect(c, r.effect2, r.param2, muted);
 }
 
+// One effect (an ASCII letter or digit, parameter p). Most of them overwrite a byte of the channel's copy of the
+// instrument record (record offset = rec index + 16, see MyvInstrument): '1'-'6' the flags of portamento, arpeggio,
+// vibrato, transpose, fixed frequency and fixed detune; '9' the pulse width; 'C' the buzzer sync; 'D' and 'E' the
+// coarse and fine detune; 'G' the digidrum; 'Q' the sequence speed; 'R' the digidrum rate; 'W' the buzzer wave; and
+// the sequence numbers, which restart that sequence: 'L' volume, 'A' arpeggio, 'V' vibrato, 'M' mixer, 'N' noise, 'F'
+// fixed frequency, 'I' timer waveform, '8' pulse width. The others: '7' pulse width slide ($80 stops it), 'B' pattern
+// break, 'H' pitch slide, 'O' noise transpose, 'P' portamento, 'S' song speed (ignored under MIDI clock), 'T'
+// transpose, 'X' arpeggio of two extra notes, 'Y' timer mask, 'Z' sync byte for a demo, 'U' STe microwire (LMC1992).
 void MaxYmPlayer::effect(int c, uint8_t fx, uint8_t p, bool muted) {
     if (!fx || fx > 'Z') return;
     if (muted && fx != 'B' && fx != 'S' && fx != 'U' && fx != 'Y' && fx != 'Z' && fx != '7') return;
@@ -261,10 +290,18 @@ void MaxYmPlayer::effect(int c, uint8_t fx, uint8_t p, bool muted) {
         break;
     case 'Y': timerMask_ = p & 7; break;
     case 'Z': sync_ = p; break;
-    default: break;  // 'U' (STe microwire) and the unused letters
+    case 'U':  // STe microwire: the LMC1992 commands of the routine's .Uwire
+        if (p <= 0x0C) steBass_ = int8_t(p);
+        else if (p >= 0x10 && p <= 0x1C) steTreble_ = int8_t(p - 0x10);
+        else if (p >= 0x80 && p <= 0xA0) lmcMaster_ = int8_t(p - 0x80 + 8);  // -64 dB to 0 dB
+        else if (p >= 0xC0 && p < 0xD0) lmcLeft_ = 20, lmcRight_ = int8_t(p - 0xD0 + 20);  // to the left
+        else if (p >= 0xD0 && p <= 0xE0) lmcRight_ = 20, lmcLeft_ = int8_t(20 - (p - 0xD0));  // centre, to the right
+        break;
+    default: break;  // the unused letters
     }
 }
 
+// One step of the channel's eight sequences, every `speed` ticks (record byte 32).
 void MaxYmPlayer::sequences(Voice& v) {
     if (!v.note) return;
     // The sequences step at the first of every `speed` ticks (byte 16 of the instrument; 0 or 1: each tick).
@@ -346,6 +383,9 @@ uint8_t MaxYmPlayer::volume(Voice& v) const noexcept {
     return 0;
 }
 
+// Tone period of the square (or of a timer effect): note + arpeggio + transpose + detune through the table, or a
+// fixed frequency, then portamento, slide and vibrato, each one applied when the instrument's flag byte has `bit`
+// set.
 uint16_t MaxYmPlayer::squarePeriod(Voice& v, int bit, bool square) {
     // bit: 4 for the square, 1 for the timer effects (flags of bytes 0-5 of the instrument).
     const auto& r = v.rec;
@@ -401,6 +441,7 @@ uint16_t MaxYmPlayer::squarePeriod(Voice& v, int bit, bool square) {
     return uint16_t(d3);
 }
 
+// Envelope period (R11-R12) of a buzzer channel, by the same rules as the square with flag bit 2.
 uint16_t MaxYmPlayer::buzzerPeriod(Voice& v) const noexcept {
     const auto& r = v.rec;
     auto on = [&](int flag) { return (r[size_t(flag)] & 2) != 0; };
@@ -444,6 +485,8 @@ uint16_t MaxYmPlayer::buzzerPeriod(Voice& v) const noexcept {
     return uint16_t(d3);
 }
 
+// The timer effect of channel c (low nibble of its mixer value): whether it plays, its MFP setting and its waveform,
+// written into the tick for the player that runs the interrupts.
 void MaxYmPlayer::timers(int c, MaxYmTick& t) {
     Voice& v = v_[size_t(c)];
     MaxYmChannelTick& o = t.ch[size_t(c)];
@@ -587,6 +630,8 @@ void MaxYmPlayer::timers(int c, MaxYmTick& t) {
     }
 }
 
+// Per tick: the pulse width slide ('7'), then, when the instrument's portamento flags (record byte 16) are set, the
+// pitch slide ('H') and the portamento ('P').
 void MaxYmPlayer::slides(Voice& v) noexcept {
     if (v.pwmSlideRate) {
         v.pwmSlideAcc = int16_t(std::clamp(v.pwmSlideAcc + v.pwmSlideRate, -255, 255));
@@ -600,6 +645,8 @@ void MaxYmPlayer::slides(Voice& v) noexcept {
     if (v.portaRate < 0 ? left >= 0 : left <= 0) v.portaRate = v.portaAcc = 0;
 }
 
+// The song moves to its next step: back to the repeat step after the end, and the steps of looping patterns ($FD)
+// skipped, or in jam mode followed as the routine does.
 void MaxYmPlayer::nextStep() {
     auto entry = [&](int b) {  // byte b of the song list (4 per step)
         const MysStep& e = song_.steps[size_t(b / 4)];
@@ -612,7 +659,7 @@ void MaxYmPlayer::nextStep() {
     }
     for (int guard = 0; guard < 1024; ++guard) {
         step_ = s;
-        next_ = uint8_t(s + 1);
+        next_ = s + 1;  // song_.length is a byte: at most 255 steps
         const MysStep& e = song_.steps[size_t(s)];
         // A step with a looping pattern ($FD) is skipped, unless it is the first or the last (the routine tests the
         // low byte of 4 × step, so steps 64, 128 and 192 count as first too).
@@ -657,8 +704,14 @@ MaxYmTick MaxYmPlayer::tick() {
     t.row = row_;
     t.rowStart = counter_ == 0;
     // A pattern break ('B') moves to the last row, but the other channels still read this one.
+    steBass_ = steTreble_ = lmcMaster_ = lmcLeft_ = lmcRight_ = -1;
     if (t.rowStart)
         for (int c = 0; c < 3; ++c) readRow(c, patterns_[size_t(c)], t.row, t.ch[size_t(c)]);
+    t.steBass = steBass_;
+    t.steTreble = steTreble_;
+    t.lmcMaster = lmcMaster_;
+    t.lmcLeft = lmcLeft_;
+    t.lmcRight = lmcRight_;
     t.speed = uint8_t(speed_);
 
     d2_ = 0;

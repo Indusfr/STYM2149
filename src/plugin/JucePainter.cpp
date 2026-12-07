@@ -1,10 +1,15 @@
 // STYM2149 — plugin: GEM drawing with juce::Graphics at the screen's resolution
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of JucePainter.h: gemui::Painter's primitives drawn with juce::Graphics and direct pixel access into
+// the editor's software image. Message thread only (StymEditor::draw). Glyph and icon masks and pattern cells are
+// cached in JucePainter::Cache.
 #include "JucePainter.h"
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 
 #include "gemui/Font.h"
 #include "gemui/Look.h"
@@ -37,7 +42,61 @@ struct Squares {
     }
 };
 
+// An opaque colour written straight into the image's pixels, as JUCE's fillRect writes it (the alpha byte of the RGB
+// image unused) without its clip region and fill state (optimisation review 22/11/2026, O15).
+void fillPixels(juce::Image& image, const juce::Rectangle<int>& s, Color c) noexcept {
+    const juce::Image::BitmapData bd(image, s.getX(), s.getY(), s.getWidth(), s.getHeight(),
+                                     juce::Image::BitmapData::writeOnly);
+    const uint32_t v = c | 0xFF000000u;
+    for (int y = 0; y < s.getHeight(); ++y) std::fill_n(reinterpret_cast<uint32_t*>(bd.getLinePointer(y)), s.getWidth(), v);
+}
+
 }  // namespace
+
+namespace {
+
+// Opaque RGB pixels in 32 bits, as JUCE's Windows window bitmaps (alwaysUse32Bits): its renderers follow pixelStride.
+class Rgb32PixelData final : public juce::ImagePixelData {
+public:
+    Rgb32PixelData(int w, int h)
+        : ImagePixelData(juce::Image::RGB, w, h), lineStride_(4 * std::max(1, w)) {
+        data_.allocate(size_t(lineStride_) * size_t(std::max(1, h)), true);
+    }
+    std::unique_ptr<juce::LowLevelGraphicsContext> createLowLevelContext() override {
+        sendDataChangeMessage();
+        return std::make_unique<juce::LowLevelGraphicsSoftwareRenderer>(juce::Image(*this));
+    }
+    void initialiseBitmapData(juce::Image::BitmapData& b, int x, int y,
+                              juce::Image::BitmapData::ReadWriteMode mode) override {
+        const size_t offset = size_t(x) * 4 + size_t(y) * size_t(lineStride_);
+        b.data = data_ + offset;
+        b.size = size_t(height) * size_t(lineStride_) - offset;
+        b.pixelFormat = pixelFormat;
+        b.lineStride = lineStride_;
+        b.pixelStride = 4;
+        if (mode != juce::Image::BitmapData::readOnly) sendDataChangeMessage();
+    }
+    Ptr clone() override {
+        auto* c = new Rgb32PixelData(width, height);
+        std::memcpy(c->data_, data_, size_t(lineStride_) * size_t(height));
+        return *c;
+    }
+    std::unique_ptr<juce::ImageType> createType() const override { return std::make_unique<juce::SoftwareImageType>(); }
+
+private:
+    juce::HeapBlock<uint8_t> data_;
+    const int lineStride_;
+};
+
+}  // namespace
+
+juce::Image JucePainter::makeImage(int w, int h) {
+#if JUCE_MAC
+    return juce::Image(juce::Image::ARGB, w, h, false, juce::SoftwareImageType());
+#else
+    return juce::Image(new Rgb32PixelData(w, h));
+#endif
+}
 
 void JucePainter::Cache::setScale(double d) {
     if (d == d_) return;
@@ -54,11 +113,10 @@ void JucePainter::Cache::setSharp(bool sharp) {
     bitmaps_.clear();
 }
 
+// Low resampling quality: the cached masks and cells are placed on whole pixels and must not be smoothed again.
 JucePainter::JucePainter(juce::Image& image, const Rect& area, Cache& cache, const juce::Rectangle<int>& limit)
-    : Painter(area), image_(image), g_(image), cache_(cache), limit_(limit.getIntersection(image.getBounds())),
-      d_(cache.scale()), whole_(std::floor(d_) == d_ && d_ >= 1 ? int(d_) : 0), sharp_(cache.sharp() && !whole_) {
-    g_.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
-}
+    : Painter(area), image_(image), cache_(cache), limit_(limit.getIntersection(image.getBounds())),
+      d_(cache.scale()), whole_(std::floor(d_) == d_ && d_ >= 1 ? int(d_) : 0), sharp_(cache.sharp() && !whole_) {}
 
 juce::Rectangle<int> JucePainter::onScreen(const Rect& r, double d) noexcept {
     if (r.empty()) return {};
@@ -71,35 +129,41 @@ int JucePainter::at(double v) const noexcept { return int(std::floor(v * d_ + 0.
 
 juce::Rectangle<int> JucePainter::screenClip() const noexcept {
     const Rect& c = clip();
-    if (c.empty()) return {};
-    return juce::Rectangle<int>::leftTopRightBottom(at(c.x), at(c.y), at(c.right()), at(c.bottom()))
-        .getIntersection(limit_);
+    if (c == shownClip_) return screenClip_;
+    shownClip_ = c;
+    screenClip_ = c.empty() ? juce::Rectangle<int>()
+                            : juce::Rectangle<int>::leftTopRightBottom(at(c.x), at(c.y), at(c.right()), at(c.bottom()))
+                                  .getIntersection(limit_);
+    return screenClip_;
 }
 
 void JucePainter::fill(const Rect& r, Color c) noexcept {
-    const juce::Rectangle<int> s = onScreen(r.intersect(clip()), d_).getIntersection(screenClip());
+    const Rect in = r.intersect(clip());
+    if (in.empty()) return;
+    c = gemui::themed(c);  // the look's colour
+    const juce::Rectangle<int> s = onScreen(in, d_).getIntersection(screenClip());
     if (s.isEmpty()) return;
-    g_.setColour(colour(c));
-    g_.fillRect(s);
+    fillPixels(image_, s, c);
 }
 
 void JucePainter::frame(const Rect& r, int t, Color c) noexcept {
+    c = gemui::themed(c);  // the look's colour
     if (r.empty() || t <= 0) return;
     const juce::Rectangle<int> o = onScreen(r, d_), clip = screenClip();
     // Border of k screen pixels, t × d rounded down; 1e-9 keeps a product meant to be whole (floating-point error)
     // from dropping one pixel. Top and bottom span the width, left and right fill the height between them.
     const int k = std::max(1, int(std::floor(t * d_ + 1e-9)));
     const int kx = std::min(k, o.getWidth()), ky = std::min(k, o.getHeight());
-    g_.setColour(colour(c));
     const juce::Rectangle<int> sides[] = {{o.getX(), o.getY(), o.getWidth(), ky},
                                           {o.getX(), o.getBottom() - ky, o.getWidth(), ky},
                                           {o.getX(), o.getY() + ky, kx, o.getHeight() - 2 * ky},
                                           {o.getRight() - kx, o.getY() + ky, kx, o.getHeight() - 2 * ky}};
     for (const auto& s : sides)
-        if (const auto v = s.getIntersection(clip); !v.isEmpty()) g_.fillRect(v);
+        if (const auto v = s.getIntersection(clip); !v.isEmpty()) fillPixels(image_, v, c);
 }
 
 void JucePainter::line(gemui::Point a, gemui::Point b, Color c, int thickness) noexcept {
+    c = gemui::themed(c);  // the look's colour
     if (a.x == b.x || a.y == b.y) {  // pixels of the framebuffer
         Painter::line(a, b, c, thickness);
         return;
@@ -111,12 +175,18 @@ void JucePainter::line(gemui::Point a, gemui::Point b, Color c, int thickness) n
     juce::Path path;
     path.startNewSubPath((float(a.x) + 0.5f) * k, (float(a.y) + 0.5f) * k);
     path.lineTo((float(b.x) + 0.5f) * k, (float(b.y) + 0.5f) * k);
-    juce::Graphics::ScopedSaveState state(g_);
-    g_.reduceClipRegion(clip);
-    g_.setColour(colour(c));
-    g_.strokePath(path, juce::PathStrokeType(w, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
+    if (!g_) {
+        g_.emplace(image_);
+        g_->setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
+    }
+    juce::Graphics::ScopedSaveState state(*g_);
+    g_->reduceClipRegion(clip);
+    g_->setColour(colour(c));
+    g_->strokePath(path, juce::PathStrokeType(w, juce::PathStrokeType::curved, juce::PathStrokeType::rounded));
 }
 
+// One cell of a fill pattern at the screen's resolution, cached by the hash of its size and pixels (two patterns with
+// the same pixels share one cell).
 const juce::Image& JucePainter::tileCell(const gemui::Tile& t) {
     uint64_t key = 1469598103934665603ull;  // FNV-1a of the cell (64-bit offset basis)
     const auto mixIn = [&key](uint64_t v) { key = (key ^ v) * 1099511628211ull; };  // one 64-bit word, FNV prime
@@ -147,7 +217,10 @@ const juce::Image& JucePainter::tileCell(const gemui::Tile& t) {
     return it->second;
 }
 
-void JucePainter::tile(const Rect& r, const gemui::Tile& t, gemui::Point anchor) noexcept {
+void JucePainter::tile(const Rect& r, const gemui::Tile& pattern, gemui::Point anchor) noexcept {
+    gemui::Tile t = pattern;  // in the look's colours
+    for (Color& c : t.px)
+        if (gemui::opaque(c)) c = gemui::themed(c);
     const juce::Rectangle<int> s = onScreen(r.intersect(clip()), d_).getIntersection(screenClip());
     if (s.isEmpty()) return;
     // The cell repeated from the anchor's screen pixel; its transparent pixels let what is below show through.
@@ -212,6 +285,7 @@ JucePainter::Cache::Mask maskOf(const juce::Path& path) {
 
 }  // namespace
 
+// Mask of one glyph at size px, face and quarter-pixel offset, built once per scale and cached.
 const JucePainter::Cache::Mask& JucePainter::glyphMask(int index, int px, int quarter, gemui::Face face) {
     using gemui::Font;
     // A whole scale keeps the framebuffer's raster of each quarter; otherwise one mask per glyph, its origin on a
@@ -222,10 +296,13 @@ const JucePainter::Cache::Mask& JucePainter::glyphMask(int index, int px, int qu
     auto [it, fresh] = cache_.glyphs_.try_emplace(key);
     if (!fresh) return it->second;
     // Rows of the glyph and size of one of its pixels in desktop pixels: the raster itself at a whole scale or in the
-    // 8×8 and 6×6 fonts (cells on the pixel grid); the 16 px squares of the 8×16 font scaled to the size otherwise.
+    // 8×8 and 6×6 fonts (cells on the pixel grid); the 16 px squares of the 8×16 font otherwise, at the size the
+    // framebuffer draws: 16 for 13 to 15 px too (Font::size; Indus, 03/12/2026 09:37, build 594 at a zoom
+    // between two whole ones: « Celle du bouton n'a pas la bonne taille », a 14 px button drawn at 14/16 of the menu's
+    // font), the size itself for the prototype's.
     const bool squares16 = !whole_ && Font::cell(px, face) == 0;
     const Font::Raster g = squares16 ? Font::raster(16, index, 0) : Font::raster(px, index, q, face);
-    const double unit = (squares16 ? px / 16.0 : 1.0) * d_;
+    const double unit = (squares16 ? Font::size(px).px / 16.0 : 1.0) * d_;
     // Each raster row is 16 bits, bit 15 = leftmost column; each run of lit bits becomes one rectangle.
     Squares s;
     s.snap = sharp_;
@@ -246,6 +323,7 @@ const JucePainter::Cache::Mask& JucePainter::glyphMask(int index, int px, int qu
 }
 
 void JucePainter::glyph(int index, int x, int baseline, int px, Color c, int quarter, gemui::Face face) noexcept {
+    c = gemui::themed(c);  // the look's colour
     // The 8×8 and 6×6 fonts ignore the quarter (cells on the pixel grid), as in the framebuffer.
     const double origin = whole_ || gemui::Font::cell(px, face) ? x : x + quarter / 4.0;
     drawMask(glyphMask(index, px, quarter, face), at(origin), at(baseline), c);
@@ -286,7 +364,9 @@ JucePainter::Cache::Mask outlineMask(const gemui::Bitmap& b, double d, bool shar
 
 }  // namespace
 
+// A one-bit bitmap (icon, logo) in colour c at desktop position (x, y), through a mask cached per bitmap.
 void JucePainter::bitmap(const gemui::Bitmap& b, int x, int y, Color c) noexcept {
+    c = gemui::themed(c);  // the look's colour
     // Cached by the address of its bits: the icons are static data. One rectangle per run of lit pixels of a row; a
     // bitmap with an outline (the Atari logo) is its outline filled at any d but 1, whole or not, where the
     // squares would show steps; without anti-aliasing in sharp pixels at any d.
@@ -311,6 +391,7 @@ void JucePainter::bitmap(const gemui::Bitmap& b, int x, int y, Color c) noexcept
     drawMask(it->second, at(x), at(y), c);
 }
 
+// An RGB image of w × h pixels (row-major) stretched over the desktop rectangle r, with nearest-pixel sampling.
 void JucePainter::image(const Rect& r, const Color* px, int w, int h) noexcept {
     if (r.empty() || w <= 0 || h <= 0) return;
     const juce::Rectangle<int> s = onScreen(r.intersect(clip()), d_).getIntersection(screenClip());
@@ -334,6 +415,7 @@ void JucePainter::image(const Rect& r, const Color* px, int w, int h) noexcept {
 
 // Colour c laid over the area at opacity alpha (gemui::mix, as in the framebuffer).
 void JucePainter::shade(const Rect& r, Color c, double alpha) noexcept {
+    c = gemui::themed(c);  // the look's colour
     const juce::Rectangle<int> s = onScreen(r.intersect(clip()), d_).getIntersection(screenClip());
     if (s.isEmpty()) return;
     const juce::Image::BitmapData bd(image_, s.getX(), s.getY(), s.getWidth(), s.getHeight(),
@@ -361,7 +443,8 @@ void JucePainter::beginOpacity(const Rect& r, double alpha) {
     groups_.push_back(std::move(g));
 }
 
-// In the GEM look, the GEM grey of the framebuffer: the screen pixels of one desktop pixel in two keep what
+// In the GEM look, the GEM grey of the framebuffer: the screen pixels of one desktop pixel in two keep what In
+// the prototype's look (gemui::prototypeLook) the changed pixels are blended with alpha instead.
 // was painted, the others get back what lay below.
 void JucePainter::endOpacity() {
     if (groups_.empty()) return;
@@ -391,7 +474,7 @@ void JucePainter::endOpacity() {
         for (int x = 0; x < g.r.getWidth(); ++x) {
             if (p[x] == u[x]) continue;
             if (!dither) p[x] = gemui::mix(p[x], u[x], g.alpha);
-            else if (!gemui::ditherKeeps(cols[size_t(x)], row)) p[x] = u[x];
+            else if (!ditherKeepsAt(cols[size_t(x)], row)) p[x] = u[x];
         }
     }
 }

@@ -1,5 +1,5 @@
 // STYM2149 — plugin: GEM drawing with juce::Graphics at the screen's resolution
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The editor draws the GEM desktop into an image at the screen's resolution, d screen pixels per desktop pixel (zoom
@@ -22,6 +22,7 @@
 #include <juce_graphics/juce_graphics.h>
 
 #include <cstdint>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
@@ -58,13 +59,23 @@ public:
         std::unordered_map<uint64_t, juce::Image> tiles_;    // key: FNV-1a hash of the cell's size and pixels
     };
 
-    // Draws the desktop of `area` (desktop pixels) into `image` (ARGB, software, opaque) at the scale of `cache`,
+    // Draws the desktop of `area` (desktop pixels) into `image` (software, opaque: makeImage) at the scale of `cache`,
     // without writing outside `limit` (pixels of the image).
     JucePainter(juce::Image& image, const gemui::Rect& area, Cache& cache, const juce::Rectangle<int>& limit);
+
+    // The image the editor draws the desktop into: opaque RGB pixels stored in 32 bits, 0xFFRRGGBB like ARGB
+    // (the alpha byte unused), so that the painter's direct writes stay the same, but copied to the window without the
+    // per-pixel alpha blending of an ARGB image: 0.42 instead of 3.2 ms per megapixel with JUCE's software renderer
+    // (Windows, Linux; measured 21/11/2026). On macOS, where CoreGraphics takes a 32-bit RGB image for another
+    // layout, ARGB as before.
+    static juce::Image makeImage(int w, int h);
 
     // Screen pixels of a rectangle of the desktop: edges rounded to the nearest pixel, at least one pixel.
     static juce::Rectangle<int> onScreen(const gemui::Rect& r, double d) noexcept;
 
+    // gemui::Painter's primitives (see gemui/Painter.h for their contract), drawn at d screen pixels per desktop pixel
+    // as described at the top of this file. Coordinates are desktop pixels; colours 0xAARRGGBB, mapped through the
+    // current look (gemui::themed).
     void fill(const gemui::Rect& r, gemui::Color c) noexcept override;
     void frame(const gemui::Rect& r, int t, gemui::Color c) noexcept override;
     void tile(const gemui::Rect& r, const gemui::Tile& t, gemui::Point anchor) noexcept override;
@@ -74,6 +85,8 @@ public:
     void bitmap(const gemui::Bitmap& b, int x, int y, gemui::Color c) noexcept override;
     void image(const gemui::Rect& r, const gemui::Color* px, int w, int h) noexcept override;
     void shade(const gemui::Rect& r, gemui::Color c, double alpha) noexcept override;
+    // Opacity groups nest: what is drawn between begin and end is blended over what was there before (see endOpacity in
+    // the .cpp).
     void beginOpacity(const gemui::Rect& r, double alpha) override;
     void endOpacity() override;
 
@@ -92,13 +105,19 @@ private:
         std::vector<gemui::Color> under;
     };
     juce::Image& image_;
-    juce::Graphics g_;
+    // JUCE context on image_, for the anti-aliased paths; made by the first diagonal line only (optimisation review
+    // 27/11/2026, OU12): one painter is made per area drawn and almost none draws one.
+    std::optional<juce::Graphics> g_;
     Cache& cache_;
     juce::Rectangle<int> limit_;  // screen pixels this pass may change (the area being redrawn)
     double d_;                    // screen pixels per desktop pixel
     int whole_;   // d if it is a whole number, otherwise 0
     bool sharp_;  // pixel squares on whole screen pixels (Cache::setSharp), d not whole
-    std::vector<Group> groups_;
+    std::vector<Group> groups_;  // opacity groups open, innermost last
+    // screenClip() of the last clip it was asked for: the clip changes far less often than it is read (optimisation
+    // review 22/11/2026, O16).
+    mutable gemui::Rect shownClip_{0, 0, -1, -1};
+    mutable juce::Rectangle<int> screenClip_;
 };
 
 }  // namespace stym::plugin

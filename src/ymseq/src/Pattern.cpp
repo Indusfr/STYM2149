@@ -1,9 +1,10 @@
 // STYM2149 — ymseq: sequencer patterns
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymseq/Pattern.h"
 
 #include <algorithm>
+#include <atomic>
 
 namespace stym::ymseq {
 
@@ -53,7 +54,7 @@ void Lane::set(Row r, int s, int v) noexcept {
     case Row::Cnd: cnd[i] = uint8_t(v); break;
     case Row::Slc: slc[i] = uint8_t(v); break;
     case Row::Ton: ton[i] = int8_t(v); break;
-    case Row::Ins: ins[i] = uint8_t(v); break;
+    case Row::Ins: ins[i] = uint16_t(v); break;
     default:
         if (!isCmdRow(r)) break;
         if (ymengine::seqCmdKind(uint16_t(v)) == ymengine::SeqCmd::None) clearCmd(cmdKind(r), s);
@@ -83,6 +84,16 @@ void Lane::repeat(int n, int to) noexcept {
             voct[size_t(v)][size_t(s)] = voct[size_t(v)][size_t(from)];
             vdur[size_t(v)][size_t(s)] = vdur[size_t(v)][size_t(from)];
         }
+    }
+}
+
+void Lane::copyStep(int s, const Lane& src, int ss) noexcept {
+    for (int r = 0; r < kRowCount; ++r) set(Row(r), s, src.get(Row(r), ss));
+    for (size_t k = 0; k < cmd.size(); ++k) cmd[k][size_t(s)] = src.cmd[k][size_t(ss)];
+    for (int v = 0; v < kExtraVoices; ++v) {
+        vpat[size_t(v)][size_t(s)] = src.vpat[size_t(v)][size_t(ss)];
+        voct[size_t(v)][size_t(s)] = src.voct[size_t(v)][size_t(ss)];
+        vdur[size_t(v)][size_t(s)] = src.vdur[size_t(v)][size_t(ss)];
     }
 }
 
@@ -125,7 +136,12 @@ Lane& Pattern::edit(int track) {
     // Copy on write: a shared track (undo snapshot, copy published to the audio thread) is never modified; a track
     // that this pattern alone holds is modified in place. A count of 1 is reliable even with other threads around: a
     // new reference can only be copied from an existing one, and this pattern holds the only one.
-    if (p && p.use_count() == 1) return const_cast<Lane&>(*p);
+    // use_count() is a relaxed load: the acquire fence orders the writes that follow after the reads another thread
+    // made before it dropped its reference (as shared_ptr's own destructor does), on weak memory too.
+    if (p && p.use_count() == 1) {
+        std::atomic_thread_fence(std::memory_order_acquire);
+        return const_cast<Lane&>(*p);
+    }
     auto copy = std::make_shared<Lane>(p ? *p : Lane{});
     p = copy;
     return *copy;
@@ -228,6 +244,17 @@ int absoluteNote(const Lane& l, int v, int s, int trackOctave) noexcept {
     return (octaveOf(l.vo(v, s), trackOctave) + 1) * 12 + p;
 }
 
-char bankLetter(int pattern) noexcept { return char('A' + std::clamp(pattern, 0, kPatterns - 1) / 8); }
+// A to Z, then a to f.
+char bankLetter(int pattern) noexcept { return bankName(std::clamp(pattern, 0, kPatterns - 1) / 8); }
+char bankName(int bank) noexcept { return bank < 26 ? char('A' + bank) : char('a' + bank - 26); }
+
+int patternFromLabel(std::string_view label) noexcept {
+    while (!label.empty() && label.front() == ' ') label.remove_prefix(1);
+    while (!label.empty() && label.back() == ' ') label.remove_suffix(1);
+    if (label.size() != 2 || label[1] < '1' || label[1] > '8') return -1;
+    const char c = label[0];
+    const int bank = c >= 'A' && c <= 'Z' ? c - 'A' : c >= 'a' && c < 'a' + (kPatterns / 8 - 26) ? 26 + c - 'a' : -1;
+    return bank < 0 ? -1 : bank * 8 + (label[1] - '1');
+}
 
 }  // namespace stym::ymseq

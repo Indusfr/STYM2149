@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: languages of the tooltips and of the interface
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "pluginui/TipLanguage.h"
 
@@ -13,9 +13,9 @@ namespace {
 
 // An English line with placeholders, cut into its literal parts: lits[0] {slots[0]} lits[1] ... lits[n].
 struct Pattern {
-    size_t entry;
-    std::vector<std::string_view> lits;
-    std::vector<int> slots;
+    size_t entry;                        // index of its line in Table::lines
+    std::vector<std::string_view> lits;  // literal parts, one more than the placeholders (empty ones included)
+    std::vector<int> slots;              // the placeholder numbers 1-9, in the order they appear
     // Per placeholder: between quotes ("{1}") or brackets ([{1}]), a name (of a bank, a sample, a control) kept as it
     // is in the interface.
     std::vector<bool> names;
@@ -79,10 +79,10 @@ std::string fill(std::string_view target, const Pattern& p, const std::vector<st
 // Lines of one file (English, translation), indexed by English line, the lines with placeholders apart. The views
 // point into the catalogue or into `owned`, which is filled before and never changed after.
 struct TipBook::Table {
-    std::vector<std::pair<std::string, std::string>> owned;
-    std::vector<std::pair<std::string_view, std::string_view>> lines;
-    std::unordered_map<std::string_view, size_t> exact;
-    std::vector<Pattern> patterns;
+    std::vector<std::pair<std::string, std::string>> owned;  // the file's (English, translation) pairs
+    std::vector<std::pair<std::string_view, std::string_view>> lines;  // views of owned (or of the catalogue)
+    std::unordered_map<std::string_view, size_t> exact;  // English line without placeholder -> index in lines
+    std::vector<Pattern> patterns;                       // the lines with placeholders, in file order
 
     // Lines without a placeholder go into `exact`; the others are cut into their literals and placeholders.
     void index() {
@@ -158,6 +158,8 @@ const TipBook::Table& catalogue(bool interface) {
     return interface ? ui : tips;
 }
 
+// tipPlaceholderParts / uiPlaceholderParts: the catalogue line that `english` would use, and what it captures; the
+// quoted or bracketed names are left out of the result.
 std::optional<std::vector<std::string>> placeholderParts(bool interface, std::string_view english) {
     const TipBook::Table& c = catalogue(interface);
     if (c.exact.count(english)) return std::vector<std::string>{};
@@ -170,6 +172,7 @@ std::optional<std::vector<std::string>> placeholderParts(bool interface, std::st
     return out;
 }
 
+// An ASCII letter: only such a text is worth looking up (a number or a symbol is never translated).
 bool hasLetter(std::string_view s) noexcept {
     for (const char c : s)
         if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return true;
@@ -220,6 +223,8 @@ std::string TipBook::part(std::string_view english) const {
     return std::string(english);
 }
 
+// The first table (file) with an entry wins. In the interface book, each captured part is itself translated (part),
+// except the names between quotes or brackets.
 std::optional<std::string> TipBook::line(std::string_view english) const {
     std::vector<std::string_view> parts;
     for (const auto& t : tables_) {
@@ -237,6 +242,7 @@ std::optional<std::string> TipBook::line(std::string_view english) const {
     return std::nullopt;
 }
 
+// Split at '\n', each line translated by line() or kept in English, joined again with the same line feeds.
 std::string TipBook::translate(std::string_view english) const {
     if (tables_.empty()) return std::string(english);
     std::string out;
@@ -407,6 +413,8 @@ std::optional<TipFile> parseTipFile(std::string_view text, std::string_view file
     return file;
 }
 
+// The .pot file: a comment for the translator, the header (empty Language and X-Language-Name), then one entry per
+// catalogue line with an empty msgstr.
 std::string tipTemplate(std::string_view version) {
     std::string out =
         "# STYM2149 tooltips and interface: template of a new language.\n"

@@ -105,7 +105,7 @@ unsigned int  AtariMachine::memRead8(unsigned int address)
 	else if ((address >= 0xff8a00) && (address <= 0xff8a3d))
 		r = m_blitter.Read8(address - 0xff8a00);
 	else if ((address >= 0xfffc00) && (address <= 0xfffc06))
-		r = 0;
+		r = AciaRead8(address);	// STYM2149: ACIA status, transmit register empty; MIDI (D-1380)
 	else
 	{
 		assert(false);
@@ -139,7 +139,7 @@ unsigned int  AtariMachine::memRead16(unsigned int address)
 	else if ((address >= 0xff8a00) && (address <= 0xff8a3c))
 		r = m_blitter.Read16(address - 0xff8a00);
 	else if ((address >= 0xfffc00) && (address <= 0xfffc06))
-		r = 0;
+		r = uint16_t(AciaRead8(address) << 8);	// STYM2149: ACIA status in the high byte; MIDI (D-1380)
 	else
 	{
 		assert(false);
@@ -174,6 +174,27 @@ void AtariMachine::YmWritePort(uint8_t port, uint8_t value)
 	m_ym2149.WritePort(port, value);
 }
 
+// STYM2149 (addition, see PROVENANCE.md, D-1380): the keyboard ACIA reads as ready to send, nothing received; the
+// MIDI ACIA keeps what is sent and gives what MidiReceive queued.
+unsigned int AtariMachine::AciaRead8(unsigned int address)
+{
+	if (0xfffc00 == address)
+		return 2;
+	if (0xfffc04 == address)
+		return 2u | (m_midiInAt < m_midiIn.size() ? 1u : 0u);
+	if (0xfffc06 == address && m_midiInAt < m_midiIn.size())
+		return m_midiIn[m_midiInAt++];
+	return 0;
+}
+
+void AtariMachine::AciaWrite8(unsigned int address, unsigned int value)
+{
+	if (0xfffc04 == address)
+		m_midiControl = int(value & 0xff);
+	else if (0xfffc06 == address)
+		m_midiOut.push_back(uint8_t(value));
+}
+
 void AtariMachine::memWrite8(unsigned int address, unsigned int value)
 {
 	assert(0 == (address & 0xff000000));
@@ -199,8 +220,7 @@ void AtariMachine::memWrite8(unsigned int address, unsigned int value)
 	else if ((address >= 0xff8a00) && (address <= 0xff8a3d))
 		m_blitter.Write8(address - 0xff8a00, uint8_t(value), *this);
 	else if ((address >= 0xfffc00) && (address <= 0xfffc06))
-	{
-	}
+		AciaWrite8(address, value);	// STYM2149: MIDI (D-1380)
 	else
 	{
 		assert(false);
@@ -230,7 +250,12 @@ void AtariMachine::memWrite16(unsigned int address, unsigned int value)
 	else if ((address >= 0xfffa00) && (address < 0xfffa26))
 		m_mfp.Write16(address - 0xfffa00, uint16_t(value));
 	else if ((address >= 0xff8900) && (address < 0xff8926))
+	{
+		// STYM2149 (addition): a Microwire command, passed to the observer first.
+		if ((0xff8922 == address) && m_mwObserver)
+			m_mwObserver(m_mwObserverUser, uint16_t(value), m_steDac.MicrowireMask());
 		m_steDac.Write16(address - 0xff8900, uint16_t(value));
+	}
 	else if ((address >= 0xff8a00) && (address <= 0xff8a3c))
 		m_blitter.Write16(address - 0xff8a00, uint16_t(value), *this);
 	else if ((address >= 0xfffc00) && (address <= 0xfffc06))
@@ -419,7 +444,7 @@ void	AtariMachine::Startup(uint32_t hostReplayRate)
 
 bool	AtariMachine::Upload(const void* src, uint32_t addr, uint32_t size)
 {
-	if (addr + size > RAM_SIZE)
+	if (addr > RAM_SIZE || size > RAM_SIZE - addr)	// STYM2149 (addition, see PROVENANCE.md): no wrap-around
 		return false;
 
 	if ((nullptr == src) || (0 == size))
@@ -432,6 +457,18 @@ bool	AtariMachine::Upload(const void* src, uint32_t addr, uint32_t size)
 
 void	AtariMachine::ConfigureReturnByRts()
 {
+	// STYM2149 (addition, see PROVENANCE.md, D-1151): three words $2700 at the top of the stack. RTS reads the
+	// address $27002700, $002700 on the 24-bit bus of the 68000; RTE reads SR = $2700 and the same PC; a RESET
+	// instruction there ends the call either way.
+	if (m_rteSafeReturn)
+	{
+		m_cpu.MemWrite16(RTE_SAFE_RESET_ADDR, 0x4e70);				// reset
+		m_cpu.MemWrite16(RAM_SIZE - 8, 0x2700);
+		m_cpu.MemWrite16(RAM_SIZE - 6, 0x2700);
+		m_cpu.MemWrite16(RAM_SIZE - 4, 0x2700);
+		m_cpu.MemWrite32(0, RAM_SIZE - 8);
+		return;
+	}
 	m_cpu.MemWrite32(RAM_SIZE - 4, RESET_INSTRUCTION_ADDR);		// next RTS will go to RESET_INSTRUCTION_ADDR (reset)
 	m_cpu.MemWrite32(0, RAM_SIZE-4);				// stack ptr at next reset on TOP of RAM
 }
@@ -452,13 +489,38 @@ bool	AtariMachine::JmpBinary(uint32_t pc, int timeOut50Hz)
 
 	m_exitCode = 0;
 	int cycles = 0;
+	if (m_count)	// STYM2149 (addition, see PROVENANCE.md, D-1385)
+		cycles = JmpCounted(timeOut50Hz);
+	else
 	for (int t = 0; t < timeOut50Hz; t++)
 	{
 		cycles += m_cpu.Execute(512 * 313);				// 50hz frame
 		if (m_exitCode)
 			break;
 	}
+	m_lastCycles = cycles;		// STYM2149 (addition, see PROVENANCE.md)
 	return (kReset == m_exitCode);
+}
+
+// STYM2149 (addition, see PROVENANCE.md, D-1385): JmpBinary one instruction at a time, the cycles of each counted
+// (SetCycleCount). The first Execute after the reset may only eat the reset's cycles (Musashi's RESET_CYCLES): it runs
+// no instruction and leaves the PC where it was, and is not counted; nor is the RESET the routine returns to.
+int	AtariMachine::JmpCounted(int timeOut50Hz)
+{
+	const int64_t limit = int64_t(timeOut50Hz) * 512 * 313;
+	int64_t cycles = 0;
+	bool first = true;
+	while (!m_exitCode && cycles < limit)
+	{
+		const uint32_t pc = m_cpu.m68k_get_reg(M68K_REG_PC);
+		const int c = m_cpu.Execute(1);
+		cycles += c;
+		const bool ran = !(first && m_cpu.m68k_get_reg(M68K_REG_PC) == pc);
+		first = false;
+		if (ran && pc != RESET_INSTRUCTION_ADDR && pc != RTE_SAFE_RESET_ADDR && c > 0)
+			m_counted += m_countRound ? uint64_t((c + 3) & ~3) : uint64_t(c);
+	}
+	return int(cycles);
 }
 
 bool	AtariMachine::Jsr(uint32_t addr, uint32_t d0)
@@ -550,7 +612,7 @@ bool AtariMachine::PlayerTick(uint32_t musicDriverCallAddr)
 
 int16_t	AtariMachine::ComputeNextSample()
 {
-	int32_t level = m_ym2149.ComputeNextSample();
+	int32_t level = m_synth ? m_ym2149.ComputeNextSample() : 0;	// STYM2149 (addition, see PROVENANCE.md, D-1440)
 	assert(m_RAM);
 	int32_t steLevel = m_steDac.ComputeNextSample((const int8_t*)m_RAM, RAM_SIZE, m_mfp);
 	if ( 0 == (m_muteMask&(1<<3)))
@@ -570,6 +632,11 @@ int16_t	AtariMachine::ComputeNextSample()
 		{
 			uint32_t pc = m_cpu.MemRead32(ivector[t]);
 			ConfigureReturnByRte();
+			if (m_count)	// STYM2149 (addition, see PROVENANCE.md, D-1385)
+			{
+				m_counted += kIrqEntryCycles;
+				m_countedIrqs++;
+			}
 			m_ym2149.InsideTimerIrq(true);
 			if (!JmpBinary(pc, 1))	// execute the timer code until RTE (probably SID or any other special fx code)
 				out = 0;		// output 0 in case something bad happen during emulation of the timer code

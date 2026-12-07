@@ -1,9 +1,13 @@
 // STYM2149 — gemui: GEM desktop
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of Desktop (Desktop.h): the three layers, mouse and keyboard dispatch, timers, tooltips, and the
+// dirty rectangles that paint() or takePending() consume.
 #include "gemui/Desktop.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include "gemui/Controls.h"
 #include "gemui/Font.h"
@@ -18,6 +22,7 @@ constexpr int kTipPx = 12;
 constexpr int kTipLine = 14;
 constexpr int kTipPadX = 6, kTipPadY = 4;
 
+// Lines of s cut at '\n' (an empty string gives one empty line).
 std::vector<std::string_view> splitLines(std::string_view s) {
     std::vector<std::string_view> out;
     size_t a = 0;
@@ -68,6 +73,22 @@ Desktop::Desktop(int width, int height) : surface_(width, height, colors::kBlack
     dirty_.push_back(surface_.bounds());  // the first paint covers the whole desktop
 }
 
+void Desktop::resize(int width, int height) {
+    if (width == this->width() && height == this->height()) return;
+    closePopups();
+    hideTip();
+    surface_.resize(width, height, colors::kBlack);
+    dirty_.clear();
+    painted_.clear();
+    held_.clear();
+    copies_.clear();
+    copied_.clear();
+    shownAnimated_ = nullptr;
+    // The boxes still open are placed for the new size (an alert stayed where the old size centred it).
+    for (const std::unique_ptr<Widget>& m : modals_) m->desktopResized();
+    invalidateAll();
+}
+
 Desktop::~Desktop() {
     // The owned widgets (menus, boxes) go away before the rest of the desktop, the last opened first: a submenu still
     // reads its parent menu when it is destroyed.
@@ -85,13 +106,19 @@ Desktop::~Desktop() {
 
 void Desktop::adopt(Widget& w) {
     w.owner_ = this;
-    invalidate(w.bounds());
+    invalidate(w.drawnBounds());  // a menu's shadow too
 }
 
 void Desktop::setRoot(Widget* root) {
+    // What the old root was doing ends as when it is hidden: the press (repeat timers), the input, the hover.
+    if (root_) release(root_);
+    if (Widget* h = hover_) {
+        hover_ = nullptr;
+        h->mouseExit();
+    }
     if (root_) root_->owner_ = nullptr;
     root_ = root;
-    hover_ = capture_ = focus_ = nullptr;
+    hover_ = capture_ = focus_ = lastPressed_ = pressing_ = nullptr;
     if (root_) adopt(*root_);
     invalidateAll();
 }
@@ -126,6 +153,11 @@ void Desktop::closePopup(Widget& popup) {
 void Desktop::closePopups() {
     if (popups_.empty()) return;
     closePopup(*popups_.front());
+}
+
+void Desktop::closeActivePopups() {
+    const size_t first = firstActivePopup();
+    if (first < popups_.size()) closePopup(*popups_[first]);
 }
 
 void Desktop::markOverlay(Widget& popup) { overlays_.push_back(&popup); }
@@ -177,6 +209,15 @@ void Desktop::cancel(TimerId& id) noexcept {
     id = 0;
 }
 
+// Each step re-arms a new one-shot timer through `id`, so cancel(id) stops the chain at any point.
+void Desktop::repeat(TimerId& id, double firstMs, double everyMs, std::function<bool()> step) {
+    cancel(id);
+    id = after(firstMs, [this, &id, everyMs, step = std::move(step)]() mutable {
+        id = 0;
+        if (step()) repeat(id, everyMs, everyMs, std::move(step));
+    });
+}
+
 void Desktop::tick(double nowMs) {
     now_ = nowMs;
     // A timer can create or cancel others: each due timer is removed before it is called.
@@ -213,6 +254,7 @@ bool Desktop::insidePopups(Point p) const {
     return false;
 }
 
+// Topmost active menus first (the last opened), then the top modal box, then the root.
 Widget* Desktop::target(Point p) const {
     for (size_t i = popups_.size(); i-- > firstActivePopup();)
         if (Widget* f = find(*popups_[i], p)) return f;
@@ -239,19 +281,30 @@ void Desktop::mouseMove(Point p, Modifiers m) {
     if (moved) armTip();
 }
 
+// Order of a press: end a lost press, close the menus it falls outside of, MIDI learn interception, focus change,
+// window brought to the front, onPress, then the widget's mouseDown.
 void Desktop::mouseDown(Point p, MouseButton b, Modifiers m) {
     mouse_ = p;
     hideTip();
     cancel(tipTimer_);
+    // A press still held (its release lost: another button, the host's window left) ends first: an arrow's repeat
+    // would otherwise never stop.
+    if (Widget* c = capture_) {
+        capture_ = nullptr;
+        c->mouseCancel();
+    }
     // A press outside the menus closes them; the press then goes to what is below (as in the prototype). A value field
     // of a popup being typed into confirms first, as a press elsewhere does (closing would only forget it).
     // Over a modal box, the menus opened over it close the same way, the press going to the box.
     const size_t active = firstActivePopup();
     if (active < popups_.size() && !insidePopups(p)) {
+        // The confirmation may itself close popups (an alert's field, Enter): the first active one is looked for again.
+        const Widget* first = popups_[active].get();
         if (std::any_of(popups_.begin() + std::ptrdiff_t(active), popups_.end(),
                         [this](const auto& w) { return within(focus_, w.get()); }))
             setKeyFocus(nullptr);
-        closePopup(*popups_[active]);
+        const auto still = std::find_if(popups_.begin(), popups_.end(), [first](const auto& w) { return w.get() == first; });
+        if (still != popups_.end()) closePopup(**still);
     }
     // A press on a popup below an overlay closes the overlay (and what was opened after it).
     for (size_t i = popups_.size(); i-- > firstActivePopup();) {
@@ -270,7 +323,10 @@ void Desktop::mouseDown(Point p, MouseButton b, Modifiers m) {
         return;
     }
     // A press outside the focused widget takes the focus away (a value field being typed into confirms: focusLost).
+    // The confirmation may rebuild or hide what was under the pointer: forget() then clears pressing_.
+    pressing_ = t;
     if (focus_ && t != focus_ && !within(t, focus_)) setKeyFocus(nullptr);
+    t = pressing_;
     // Window hit: in front of the others, before it receives the press (the prototype's capture listener).
     if (modals_.empty() && root_)
         for (Widget* w = t; w; w = w->parent_)
@@ -281,6 +337,8 @@ void Desktop::mouseDown(Point p, MouseButton b, Modifiers m) {
     capture_ = t;
     updateHover(p);
     if (onPress) onPress(t);
+    t = pressing_;
+    pressing_ = nullptr;
     if (t) t->mouseDown({p, b, m});
 }
 
@@ -367,6 +425,11 @@ void Desktop::setKeyFocus(Widget* w) {
 }
 
 void Desktop::release(const Widget* w) {
+    if (within(hover_, w)) {  // its hover lit goes out
+        Widget* h = hover_;
+        hover_ = nullptr;
+        h->mouseExit();
+    }
     if (within(capture_, w)) {
         Widget* c = capture_;
         capture_ = nullptr;
@@ -384,6 +447,7 @@ void Desktop::forget(const Widget* w) noexcept {
     if (within(hover_, w)) hover_ = nullptr;
     if (within(capture_, w)) capture_ = nullptr;
     if (within(lastPressed_, w)) lastPressed_ = nullptr;
+    if (within(pressing_, w)) pressing_ = nullptr;
     if (within(focus_, w)) focus_ = nullptr;
 }
 
@@ -417,7 +481,7 @@ Widget* Desktop::tipTarget(Widget& w, Point p) const {
 // the delay starts again, so a tooltip appears after kTipDelayMs without movement. The translation is made
 // when it appears, the comparison on the widget's own text.
 void Desktop::armTip() {
-    std::string text;
+    std::string text, extra;
     if (tipsOn_ && !capture_) {
         Widget* t = nullptr;
         for (size_t i = popups_.size(); !t && i-- > firstActivePopup();) t = tipTarget(*popups_[i], mouse_);
@@ -426,33 +490,43 @@ void Desktop::armTip() {
             else if (root_) t = tipTarget(*root_, mouse_);
         }
         if (t) text = t->tipAt(mouse_);
+        if (t && !text.empty() && tipSuffix) extra = tipSuffix(*t);
     }
-    if (tipShown_ && text == tipKey_) return;  // same tooltip: it stays
+    if (tipShown_ && text == tipKey_ && extra == tipExtra_) return;  // same tooltip: it stays
     hideTip();
+    if (text.empty()) {
+        cancel(tipTimer_);
+        return;
+    }
+    // The delay starts again; the text is kept in the desktop, not copied into the timer.
     cancel(tipTimer_);
-    if (text.empty()) return;
-    tipTimer_ = after(kTipDelayMs, [this, text] {
+    tipPending_ = std::move(text);
+    tipExtraPending_ = std::move(extra);
+    tipTimer_ = after(kTipDelayMs, [this] {
         tipTimer_ = 0;
-        tipKey_ = text;
-        tipText_ = translateTip ? translateTip(text) : text;
+        tipKey_ = tipPending_;
+        tipExtra_ = tipExtraPending_;
+        tipText_ = (translateTip ? translateTip(tipKey_) : tipKey_) + tipExtra_;
         tipAt_ = mouse_;
+        // Wrapped and measured once, not at each repaint.
+        {
+            const RawText raw;
+            tipLines_ = wrapTip(tipText_, width() / 2 - 2 * (kTipPadX + 2));
+        }
         tipShown_ = true;
-        invalidate(tipRect());
+        tipBox_ = tipRect();
+        invalidate(tipBox_);
     });
 }
 
 void Desktop::hideTip() {
     if (!tipShown_) return;
-    invalidate(tipRect());
+    invalidate(tipBox_);
     tipShown_ = false;
     tipKey_.clear();
+    tipExtra_.clear();
     tipText_.clear();
-}
-
-// The tooltip has its own language (translateTip): its text is measured and drawn as it is.
-std::vector<std::string> Desktop::tipLines() const {
-    const RawText raw;
-    return wrapTip(tipText_, width() / 2 - 2 * (kTipPadX + 2));
+    tipLines_.clear();
 }
 
 // Box of the tooltip: its lines (wrapped so that the box fits in half the desktop's width), padding and 2 px frame;
@@ -471,10 +545,12 @@ Rect Desktop::tipRect() const {
     return r;
 }
 
+// The tooltip has its own language (translateTip): its text is measured and drawn as it is.
 void Desktop::paintTooltip(Painter& p) {
     const RawText raw;
-    const Rect r = tipRect();
-    p.fill(r, colors::kWhite);
+    const Rect r = tipBox_;
+    // White in every look (Indus, 06/12/2026 05:18): kPaper, which the Color look keeps white.
+    p.fill(r, colors::kPaper);
     p.frame(r, 2, colors::kBlack);
     // Each 12 px line of text centred in its 14 px row.
     int y = r.y + 2 + kTipPadY + (kTipLine - kTipPx) / 2;
@@ -487,25 +563,192 @@ void Desktop::paintTooltip(Painter& p) {
 // ----------------------------------------------------------------------------------------------- Painting
 
 void Desktop::invalidate(const Rect& r) noexcept {
-    Rect c = r.translated(shift_.x, shift_.y).intersect(bounds());
+    extentsValid_ = false;  // something changed: the windows' extents measured again (OU14)
+    // While a window is laid out at its home place (setInvalidateShift), what is invalidated may also be a widget
+    // that is not moved (another window): both places are repainted.
+    if (shift_.x != 0 || shift_.y != 0) {
+        const Point s = shift_;
+        shift_ = {};
+        invalidate(r);
+        shift_ = s;
+    }
+    const Rect c = r.translated(shift_.x, shift_.y).intersect(bounds());
     if (c.empty()) return;
+    merge(dirty_, c);
+}
+
+void Desktop::invalidateFrom(const Widget& w, const Rect& r) noexcept {
+    // While a window is laid out at its home place, the places are shifted (setInvalidateShift): all of it.
+    if (shift_.x != 0 || shift_.y != 0 || !root_) return invalidate(r);
+    // The window holding w: its ancestor that is a child of the root. Popups, modal boxes and the root itself are
+    // painted whole.
+    const Widget* top = &w;
+    while (top->parent_ && top->parent_ != root_) top = top->parent_;
+    if (top->parent_ != root_) return invalidate(r);
+    extentsValid_ = false;
+    std::vector<Rect>& parts = parts_;
+    std::vector<Rect>& next = nextParts_;
+    parts.clear();
+    parts.push_back(r.intersect(bounds()));
+    const auto& kids = root_->children_;
+    auto it = std::find(kids.begin(), kids.end(), top);
+    if (it == kids.end()) return invalidate(r);
+    // Each opaque window above it cuts its box out of the parts (up to four pieces each: above, below, left, right).
+    for (++it; it != kids.end() && !parts.empty(); ++it) {
+        const Widget& above = **it;
+        if (!above.visible_) continue;
+        const Rect b = above.bounds();
+        next.clear();
+        for (const Rect& q : parts) {
+            const Rect in = q.intersect(b);
+            if (in.empty()) {
+                next.push_back(q);
+                continue;
+            }
+            if (!above.covers(in)) {
+                next.push_back(q);
+                continue;
+            }
+            occluded_ += (long long)in.w * in.h;
+            if (in.y > q.y) next.push_back({q.x, q.y, q.w, in.y - q.y});
+            if (in.bottom() < q.bottom()) next.push_back({q.x, in.bottom(), q.w, q.bottom() - in.bottom()});
+            if (in.x > q.x) next.push_back({q.x, in.y, in.x - q.x, in.h});
+            if (in.right() < q.right()) next.push_back({in.right(), in.y, q.right() - in.right(), in.h});
+        }
+        parts.swap(next);
+    }
+    for (const Rect& q : parts)
+        if (!q.empty()) invalidate(q);
+}
+
+bool Desktop::moveWindow(const Widget& w, Point d) noexcept {
+    // Copied only with nothing over it: no menu, modal box, tooltip or held area, no window above on either place;
+    // opaque, painting nothing outside its box; not laid out at another place (setInvalidateShift).
+    if (!root_ || w.parent_ != root_ || !w.visible_ || shift_.x != 0 || shift_.y != 0) return false;
+    if (!popups_.empty() || !modals_.empty() || tipShown_ || !held_.empty()) return false;
+    extentsValid_ = false;  // the window is moved without a repaint (translate)
+    const Rect from = w.bounds();
+    if (!(w.extent() == from) || !(w.drawnBounds() == from) || !w.covers(from)) return false;
+    const Rect to = from.translated(d.x, d.y), both = from.unite(to);
+    const auto& kids = root_->children_;
+    auto it = std::find(kids.begin(), kids.end(), &w);
+    if (it == kids.end()) return false;
+    for (++it; it != kids.end(); ++it)
+        if ((*it)->visible_ && !(*it)->extent().intersect(both).empty()) return false;
+    // What can be copied: the part of the old place on the desktop that lands on it.
+    const Rect desk = bounds();
+    const Rect src = from.intersect(desk).intersect(to.intersect(desk).translated(-d.x, -d.y));
+    const Rect dst = src.translated(d.x, d.y);
+    // Pending areas inside the source are not drawn yet: drawn again where they land.
+    std::vector<Rect> stale;
+    for (const Rect& r : dirty_)
+        if (const Rect s = r.intersect(src); !s.empty()) stale.push_back(s.translated(d.x, d.y));
+    if (!src.empty()) copies_.push_back({src, d, true});
+    if (approxMoves_) approxMoved_ = &w;
+    for (const Rect& s : stale) invalidate(s);
+    // a less b, in up to four pieces (above, below, left, right).
+    const auto less = [this](const Rect& a, const Rect& b) {
+        const Rect in = a.intersect(b);
+        if (in.empty()) return invalidate(a);
+        if (in.y > a.y) invalidate({a.x, a.y, a.w, in.y - a.y});
+        if (in.bottom() < a.bottom()) invalidate({a.x, in.bottom(), a.w, a.bottom() - in.bottom()});
+        if (in.x > a.x) invalidate({a.x, in.y, in.x - a.x, in.h});
+        if (in.right() < a.right()) invalidate({in.right(), in.y, a.right() - in.right(), in.h});
+    };
+    less(from, to);  // what it uncovers
+    less(to, dst);   // what of it was not on the desktop
+    return true;
+}
+
+bool Desktop::scrollArea(const Widget& w, const Rect& area, Point d) noexcept {
+    if (!root_ || shift_.x != 0 || shift_.y != 0 || (d.x == 0 && d.y == 0)) return false;
+    if (!popups_.empty() || !modals_.empty() || tipShown_ || !held_.empty()) return false;
+    // w's window: its ancestor that is a child of the root, opaque over the area and fully drawn (no opacity group).
+    const Widget* top = &w;
+    Rect shown = area;
+    for (const Widget* a = &w; a; a = a->parent_) {
+        if (!a->visible_ || a->opacity() < 1) return false;
+        if (a->clipsChildren() && a != &w) shown = shown.intersect(a->childArea());
+        if (a->parent_ == root_) top = a;
+    }
+    if (top->parent_ != root_) return false;
+    shown = shown.intersect(top->bounds()).intersect(bounds());
+    if (shown.empty() || !top->covers(shown)) return false;
+    const auto& kids = root_->children_;
+    auto it = std::find(kids.begin(), kids.end(), top);
+    if (it == kids.end()) return false;
+    for (++it; it != kids.end(); ++it)
+        if ((*it)->visible_ && !(*it)->extent().intersect(shown).empty()) return false;
+    // What is copied: the part of the area shown that stays shown once moved.
+    const Rect src = shown.intersect(shown.translated(-d.x, -d.y));
+    const Rect dst = src.translated(d.x, d.y);
+    std::vector<Rect> stale;  // pending areas inside the source, not drawn yet: drawn again where they land
+    for (const Rect& r : dirty_)
+        if (const Rect s = r.intersect(src); !s.empty()) stale.push_back(s.translated(d.x, d.y));
+    if (!src.empty()) copies_.push_back({src, d});
+    for (const Rect& s : stale) invalidate(s);
+    // The area shown less what was copied into it, in up to four pieces.
+    const Rect in = shown.intersect(dst);
+    if (in.empty()) {
+        invalidate(shown);
+        return true;
+    }
+    if (in.y > shown.y) invalidate({shown.x, shown.y, shown.w, in.y - shown.y});
+    if (in.bottom() < shown.bottom()) invalidate({shown.x, in.bottom(), shown.w, shown.bottom() - in.bottom()});
+    if (in.x > shown.x) invalidate({shown.x, in.y, in.x - shown.x, in.h});
+    if (in.right() < shown.right()) invalidate({in.right(), in.y, shown.right() - in.right(), in.h});
+    return true;
+}
+
+void Desktop::dropped(const Widget& w) noexcept {
+    // Only the window moved: a window closed during its drag leaves nothing for another one (B-4, review 25/11/2026).
+    if (approxMoved_ != &w) return;
+    approxMoved_ = nullptr;
+    if (!w.visible_) return;
+    const Rect b = w.extent();
+    invalidateFrom(w, {b.x - 2, b.y - 2, b.w + 4, b.h + 4});
+}
+
+Point Desktop::stepFrom(Point from, Point want) const noexcept {
+    const auto step = [q = moveStep_](int v) { return int(std::lround(double(v) / q)) * q; };
+    return {from.x + step(want.x - from.x), from.y + step(want.y - from.y)};
+}
+
+void Desktop::merge(std::vector<Rect>& v, Rect c) {
     // Merge with each area touched (shared edge included); the union can touch others: start again from the beginning.
-    for (size_t i = 0; i < dirty_.size();) {
-        const Rect& d = dirty_[i];
-        if (c.x <= d.right() && d.x <= c.right() && c.y <= d.bottom() && d.y <= c.bottom()) {
+    const auto area = [](const Rect& r) { return (long long)std::max(0, r.w) * std::max(0, r.h); };
+    for (size_t i = 0; i < v.size();) {
+        const Rect& d = v[i];
+        // Touching or overlapping, and their union not much larger than what they cover: the two strips a moved
+        // window uncovers (an L) stay apart, or their union would be its whole old place.
+        const Rect u = c.unite(d);
+        const long long covered = area(c) + area(d) - area(c.intersect(d));
+        if (c.x <= d.right() && d.x <= c.right() && c.y <= d.bottom() && d.y <= c.bottom() &&
+            area(u) <= covered + covered / 4) {
             c = c.unite(d);
-            dirty_[i] = dirty_.back();
-            dirty_.pop_back();
+            v[i] = v.back();
+            v.pop_back();
             i = 0;
         } else {
             ++i;
         }
     }
-    if (dirty_.size() == kMaxDirty) {
-        for (const Rect& d : dirty_) c = c.unite(d);
-        dirty_.clear();
+    if (v.size() == kMaxDirty) {
+        // Full: c joins the area whose union with it grows the least, then the union is merged again. The
+        // meters of a Mixer far apart no longer turn into the whole window every frame they all move.
+        size_t best = 0;
+        long long grow = -1;
+        for (size_t i = 0; i < v.size(); ++i) {
+            const long long g = area(c.unite(v[i])) - area(v[i]) - area(c);
+            if (grow < 0 || g < grow) grow = g, best = i;
+        }
+        c = c.unite(v[best]);
+        v[best] = v.back();
+        v.pop_back();
+        merge(v, c);
+        return;
     }
-    dirty_.push_back(c);
+    v.push_back(c);
 }
 
 // paint(), the children (clipped to childArea() when the widget clips them), then paintOver(). A widget outside the
@@ -517,20 +760,53 @@ void Desktop::paintTree(Painter& p, Widget& w) {
     const Rect area = a < 1 ? w.extent().intersect(p.clip()) : Rect{};
     const bool group = !area.empty();
     if (group) p.beginOpacity(area, a);
-    if (!w.drawnBounds().intersect(p.clip()).empty()) w.paint(p);
+    // The topmost child that hides the whole area (an opaque window, WindowFrame::covers) leaves out what lies below it:
+    // w's own painting and the children under it.
+    size_t first = w.children_.size();
+    while (first > 0 && !(w.children_[first - 1]->visible_ && w.children_[first - 1]->covers(p.clip()))) --first;
+    const bool hidden = first > 0;
+    if (hidden) --first;
+    if (!hidden && !w.drawnBounds().intersect(p.clip()).empty()) w.paint(p);
     const Rect clip = p.clip();
     if (w.clipsChildren()) p.setClip(clip.intersect(w.childArea()));
     if (!p.clip().empty())
-        for (Widget* c : w.children_) paintTree(p, *c);
+        for (size_t k = first; k < w.children_.size(); ++k) {
+            Widget& c = *w.children_[k];
+            // The desktop's windows (Indus, 20/11/2026 02:57): one whose part in the area is outside it, or
+            // hidden by an opaque window above, is not painted at all.
+            if (&w == root_ && c.visible_) {
+                const bool known = extentsValid_ && extentsGeneration_ == Widget::treeGeneration() &&
+                                   rootExtents_.size() == w.children_.size();
+                const Rect e = (known ? rootExtents_[k] : c.extent()).intersect(p.clip());
+                if (e.empty()) continue;
+                bool under = false;
+                for (size_t j = k + 1; j < w.children_.size() && !under; ++j)
+                    under = w.children_[j]->visible_ && w.children_[j]->covers(e);
+                if (under) continue;
+                // Its greys from its own corner.
+                p.setDitherOrigin({c.bounds().x, c.bounds().y});
+                paintTree(p, c);
+                p.setDitherOrigin({});
+                continue;
+            }
+            paintTree(p, c);
+        }
     p.setClip(clip);
     if (!w.drawnBounds().intersect(p.clip()).empty()) w.paintOver(p);
     if (group) p.endOpacity();
 }
 
+// Software backend: repaints the pending areas into the desktop's own framebuffer (gemshot, tests).
 Rect Desktop::paint() {
     Rect all;
+    takePending();
+    // The moved windows' pixels first, then the areas on and around them.
+    for (const Copy& c : copied_) {
+        surface_.copy(c.from, c.by);
+        all = all.unite(c.from.translated(c.by.x, c.by.y).intersect(bounds()));
+    }
     // One Painter per area: each starts with its own clip and no open opacity group.
-    for (const Rect& r : takePending()) {
+    for (const Rect& r : painted_) {
         Painter p(surface_);
         draw(p, r);
         all = all.unite(r);
@@ -538,9 +814,44 @@ Rect Desktop::paint() {
     return all;
 }
 
+// The extents of the root's windows for the areas of this frame (OU14).
+void Desktop::measureRootExtents() noexcept {
+    extentsValid_ = false;
+    if (!root_) return;
+    rootExtents_.clear();
+    for (const Widget* c : root_->children_) rootExtents_.push_back(c->visible_ ? c->extent() : Rect{});
+    extentsGeneration_ = Widget::treeGeneration();
+    extentsValid_ = true;
+}
+
 const std::vector<Rect>& Desktop::takePending() noexcept {
+    extentsValid_ = false;
     painted_.clear();
+    copied_.swap(copies_);
+    copies_.clear();
+    // An animated modal box on top, with no menu or tooltip over it: once it and its veil are painted, only
+    // what falls on it is, the rest waits; closed, the areas held are painted.
+    const Widget* m = topModal();
+    const bool popupOver = !popups_.empty() && popupLevel_.back() == modals_.size();
+    const bool hold = m && m->visible_ && m->animated() && !popupOver && !tipShown_ && m == shownAnimated_;
+    // Remembered only on a frame with nothing over it: a tooltip or a menu closed over the box is then painted away in
+    // full on the next frame, its pixels outside the box included (review 22/11/2026, R18).
+    shownAnimated_ = m && m->visible_ && m->animated() && !popupOver && !tipShown_ ? m : nullptr;
+    if (hold) {
+        const Rect box = m->drawnBounds();
+        for (const Rect& r : dirty_) {
+            const Rect in = r.intersect(box);
+            if (!in.empty()) merge(painted_, in);
+            if (!(in == r)) merge(held_, r);
+        }
+        dirty_.clear();
+        if (!painted_.empty()) measureRootExtents();
+        return painted_;
+    }
+    for (const Rect& r : held_) merge(dirty_, r);
+    held_.clear();
     painted_.swap(dirty_);  // invalidations made during painting go to the next frame
+    if (!painted_.empty()) measureRootExtents();
     return painted_;
 }
 

@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading and writing YM-Tracker songs (.ymt)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/YmTracker.h"
 
@@ -59,6 +59,7 @@ private:
     std::span<const uint8_t> b_;
 };
 
+// Little-endian writes; text16/text8 write a string after its 16- or 8-bit length, cut to what the length holds.
 class Writer {
 public:
     std::vector<uint8_t> out;
@@ -83,6 +84,7 @@ public:
     }
 };
 
+// A failed parse with its message.
 YmtParseResult refuse(std::string why) {
     YmtParseResult r;
     r.error = std::move(why);
@@ -94,6 +96,8 @@ bool unpack(std::span<const uint8_t> data, int rows, int channels, YmtPattern& p
     Reader r(data);
     p.rows = rows;
     p.cells.assign(size_t(rows * channels), YmtCell{});
+    // Each cell is either packed (bit 7 of its first byte set: bits 0-4 say which of note, instrument, volume, effect
+    // code and parameter follow, in that order) or full (the first byte is the note, then the four other bytes).
     for (YmtCell& c : p.cells) {
         const uint8_t f = r.u8();
         uint8_t code = 0;
@@ -116,20 +120,31 @@ bool unpack(std::span<const uint8_t> data, int rows, int channels, YmtPattern& p
     return !r.cut && r.at == data.size();
 }
 
-void pack(const YmtPattern& p, Writer& w) {
-    for (const YmtCell& c : p.cells) {
-        const uint8_t code = ymtEffectCode(c.effect);
-        const int f = 0x80 | (c.note ? 1 : 0) | (c.instrument ? 2 : 0) | (c.volume ? 4 : 0) | (code ? 8 : 0) |
-                      (c.param ? 16 : 0);
-        w.u8(f);
-        if (c.note) w.u8(c.note);
-        if (c.instrument) w.u8(c.instrument);
-        if (c.volume) w.u8(c.volume);
-        if (code) w.u8(code);
-        if (c.param) w.u8(c.param);
+// The cells of the first `channels` of `all` channels, row by row; rows bounded to the reader's 256, a missing cell
+// written empty.
+void pack(const YmtPattern& p, int all, int channels, Writer& w) {
+    const int rows = std::clamp(p.rows, 1, kYmtMaxRows);
+    for (int row = 0; row < rows; ++row) {
+        for (int ch = 0; ch < channels; ++ch) {
+            const size_t i = size_t(row) * size_t(all) + size_t(ch);
+            const YmtCell c = i < p.cells.size() ? p.cells[i] : YmtCell{};
+            const uint8_t code = ymtEffectCode(c.effect);
+            const int f = 0x80 | (c.note ? 1 : 0) | (c.instrument ? 2 : 0) | (c.volume ? 4 : 0) | (code ? 8 : 0) |
+                          (c.param ? 16 : 0);
+            w.u8(f);
+            if (c.note) w.u8(c.note);
+            if (c.instrument) w.u8(c.instrument);
+            if (c.volume) w.u8(c.volume);
+            if (code) w.u8(code);
+            if (c.param) w.u8(c.param);
+        }
     }
 }
 
+// One instrument, in file order: name (16-bit length), ADSR and envelope settings, noise, tone, arpeggio and vibrato
+// bytes, 5 bytes of unknown use, then the volume list (with its loop point), the arpeggio list (signed bytes), the
+// pitch list (signed 16-bit) and the digidrums (name, rate, count, then 4-bit levels two per byte, low nibble first).
+// False when a list is too long or the data is cut.
 bool readInstrument(Reader& r, YmtInstrument& in) {
     in.name = r.text(r.u16());
     in.useAdsr = r.u8() != 0;
@@ -183,6 +198,7 @@ bool readInstrument(Reader& r, YmtInstrument& in) {
     return !r.cut;
 }
 
+// The exact reverse of readInstrument, the lists cut to what the reader takes.
 void writeInstrument(Writer& w, const YmtInstrument& in) {
     w.text16(in.name);
     for (const int v : {int(in.useAdsr), int(in.attack), int(in.decay), int(in.sustain), int(in.release),
@@ -220,6 +236,7 @@ void writeInstrument(Writer& w, const YmtInstrument& in) {
 
 }  // namespace
 
+// Codes 1 to 30 map to kEffects; 0 and the other codes give no letter.
 char ymtEffectLetter(uint8_t code) noexcept {
     return code >= 1 && code <= kEffects.size() ? kEffects[code - 1] : 0;
 }
@@ -230,6 +247,10 @@ uint8_t ymtEffectCode(char letter) noexcept {
     return k == std::string_view::npos ? 0 : uint8_t(k + 1);
 }
 
+// File layout: "YMT1", two bytes not read here (written as 1, 1), then the little-endian 16-bit offset of a gzip
+// stream that holds the song. Unpacked: title, BPM, speed, chips, restart position, channel and tone-channel counts,
+// order length, pattern and instrument counts, drum-channel flag, the channel names, the order list, the patterns
+// (rows, byte size, packed cells) and the instruments.
 YmtParseResult parseYmt(std::span<const uint8_t> file) {
     if (file.size() < 8 || std::memcmp(file.data(), "YMT1", 4) != 0) return refuse("Not a YM-Tracker song.");
     const size_t offset = size_t(file[6] | file[7] << 8);
@@ -267,13 +288,23 @@ YmtParseResult parseYmt(std::span<const uint8_t> file) {
     for (int i = 0; i < instruments && !r.cut; ++i)
         if (!readInstrument(r, s.instruments.emplace_back())) return refuse("An instrument of the song is damaged.");
     if (r.cut) return refuse("The song is cut.");
+    // A missing pattern plays an empty one of 64 rows, added once (not pattern 0, nor past an empty list).
+    const size_t known = s.patterns.size();
     for (uint8_t& o : s.order)
-        if (o >= s.patterns.size()) o = 0;
+        if (o >= known) {
+            if (s.patterns.size() == known) {
+                YmtPattern& empty = s.patterns.emplace_back();
+                empty.cells.assign(size_t(empty.rows) * size_t(channels), YmtCell{});
+            }
+            o = uint8_t(known);
+        }
     YmtParseResult out;
     out.song = std::move(s);
     return out;
 }
 
+// Writes the layout parseYmt reads; the song is gzipped with stored (not compressed) blocks, right after the 8-byte
+// header whose offset field is 8.
 std::vector<uint8_t> writeYmt(const YmtSong& s) {
     Writer w;
     w.text16(s.title);
@@ -281,22 +312,30 @@ std::vector<uint8_t> writeYmt(const YmtSong& s) {
     w.u8(s.speed);
     w.u8(s.chips);
     w.u16(s.restart);
-    w.u8(s.channels());
-    w.u8(s.toneChannels);
-    w.u16(int(s.order.size()));
-    w.u16(int(s.patterns.size()));
-    w.u16(int(s.instruments.size()));
+    // Every count within what its field and the reader take, and only that many items written after it: a count cut
+    // to its 8 or 16 bits with all the data behind it made a file that reads wrong.
+    const int all = s.channels();
+    const int channels = std::clamp(all, 1, kYmtMaxChannels);
+    const size_t orders = std::min<size_t>(s.order.size(), 0xFFFF);
+    const size_t patterns = std::min<size_t>(s.patterns.size(), kYmtMaxPatterns);
+    const size_t instruments = std::min<size_t>(s.instruments.size(), kYmtMaxInstruments);
+    w.u8(channels);
+    w.u8(std::clamp(int(s.toneChannels), 0, 255));  // per chip: not bounded by the channels (2 channels, 3 tone)
+    w.u16(int(orders));
+    w.u16(int(patterns));
+    w.u16(int(instruments));
     w.u8(s.drumChannel ? 1 : 0);
-    for (const std::string& n : s.channelNames) w.text8(n);
-    for (const uint8_t o : s.order) w.u8(o);
-    for (const YmtPattern& p : s.patterns) {
+    for (int c = 0; c < channels; ++c) w.text8(c < all ? s.channelNames[size_t(c)] : std::string());
+    for (size_t k = 0; k < orders; ++k) w.u8(s.order[k]);
+    for (size_t k = 0; k < patterns; ++k) {
+        const YmtPattern& p = s.patterns[k];
         Writer cells;
-        pack(p, cells);
-        w.u16(p.rows);
+        pack(p, std::max(all, 1), channels, cells);
+        w.u16(std::clamp(p.rows, 1, kYmtMaxRows));
         w.u32(uint32_t(cells.out.size()));
         w.out.insert(w.out.end(), cells.out.begin(), cells.out.end());
     }
-    for (const YmtInstrument& in : s.instruments) writeInstrument(w, in);
+    for (size_t k = 0; k < instruments; ++k) writeInstrument(w, s.instruments[k]);
     std::vector<uint8_t> file = {'Y', 'M', 'T', '1', 1, 1, 8, 0};
     const std::vector<uint8_t> gz = gzipStore(w.out);
     file.insert(file.end(), gz.begin(), gz.end());

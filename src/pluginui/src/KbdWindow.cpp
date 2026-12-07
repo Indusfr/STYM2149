@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: Computer Keyboard window (TKL drawing, playing on the computer keyboard)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Behaviours taken from the prototype: TKL_ROWS, TKL_LABELS, TKL_OTHER, CODEMAP, LAYOUTS, NUMPAD, buildTkl,
@@ -14,7 +14,11 @@
 #include <initializer_list>
 #include <string>
 
+#include "gemui/AssetPicture.h"
 #include "gemui/Font.h"
+#include "gemui/Language.h"
+#include "gemui/Look.h"
+#include "gemui/Painter.h"
 #include "pluginui/MainWindow.h"
 #include "ymseq/Tables.h"
 
@@ -29,7 +33,7 @@ namespace colors = gemui::colors;
 namespace {
 
 constexpr double kKu = 39, kKeyGap = 4;  // --ku, gap of #tkl, .krow and #tklnum
-constexpr double kGap = 6, kPad = 8;
+constexpr double kGap = 6, kPad = 8;     // gap between the items of the octave row; padding of the content (px)
 constexpr int kPlayLo = 23, kPlayHi = 120;  // PLAY_LO, MAP_HI: B0 to C9
 
 // TKL_ROWS: engraving, physical code (empty: space between blocks), width in key units.
@@ -38,6 +42,7 @@ struct KeyDef {
     const char* code;
     double wu;
 };
+// The six rows of a tenkeyless PC keyboard, function keys to Ctrl, built once.
 const std::vector<std::vector<KeyDef>>& tklRows() {
     static const std::vector<std::vector<KeyDef>> rows = {
         {{"Esc", "Escape", 1}, {"", "", 0.5}, {"F1", "F1", 1}, {"F2", "F2", 1}, {"F3", "F3", 1}, {"F4", "F4", 1},
@@ -76,6 +81,7 @@ constexpr std::array<const char*, 18> kNN = {"C", "C#", "D", "D#", "E", "F", "F#
 // window from left to right.
 constexpr std::array<std::string_view, 8> kPadKeys = {"KeyA", "KeyS", "KeyD", "KeyF", "KeyG", "KeyH", "KeyJ", "KeyK"};
 
+// Pad (0-7) of a physical key on a percussion track, -1 if the key plays no pad.
 int padOf(std::string_view code) {
     const auto it = std::find(kPadKeys.begin(), kPadKeys.end(), code);
     return it == kPadKeys.end() ? -1 : int(it - kPadKeys.begin());
@@ -155,6 +161,7 @@ constexpr std::array<PadDef, 17> kNumpad = {{{"Num", "NumLock", 0, 0, 1, 1},
                                              {"0", "Numpad0", 0, 4, 2, 1},
                                              {".", "NumpadDecimal", 2, 4, 1, 1}}};
 
+// The three drawn layouts; anything else ("auto" unresolved, an unknown name) is drawn as QWERTY.
 std::string_view canonicalLayout(std::string_view layout) {
     return layout == "azerty" || layout == "qwertz" ? layout : std::string_view("qwerty");
 }
@@ -188,11 +195,13 @@ char32_t upper(char32_t c) {
     return c;
 }
 
+// First character of a UTF-8 engraving ("ù", "²"), 0 for an empty one.
 char32_t firstCodepoint(std::string_view s) {
     size_t pos = 0;
     return s.empty() ? 0 : gemui::nextCodepoint(s, pos);
 }
 
+// "C4" or "Do4" for a MIDI note (60 = C4: octave = midi / 12 - 1, floor for negative values).
 std::string noteName(int midi, bool latin) {
     static constexpr std::array<const char*, 12> en = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     static constexpr std::array<const char*, 12> lat = {"Do", "Do#", "Re", "Re#", "Mi", "Fa",
@@ -202,12 +211,10 @@ std::string noteName(int midi, bool latin) {
            std::to_string(int(std::floor(midi / 12.0)) - 1);
 }
 
-// Key colours: keys without a role (background, engraving, border), octave keys, shortcut keys, and the hatching of a
-// white or black key out of the chip's range.
-constexpr Color kDeadBg = gemui::rgb(0xDC, 0xDC, 0xDC), kDeadInk = gemui::rgb(0x8A, 0x8A, 0x8A);
-constexpr Color kDeadLine = gemui::rgb(0x9A, 0x9A, 0x9A), kOctBg = gemui::rgb(0xA8, 0xA8, 0xA8);
-constexpr Color kTrBg = gemui::rgb(0xC8, 0xC8, 0xC8), kNopeLight = gemui::rgb(0xC0, 0xC0, 0xC0);
-constexpr Color kNopeDark = gemui::rgb(0x58, 0x58, 0x58), kNopeDarkInk = gemui::rgb(0xB0, 0xB0, 0xB0);
+// Key colours: the engravings of keys without a role and out of the chip's range, and the octave and shortcut keys'
+// colours of the swatches (the keys themselves are pictures).
+constexpr Color kDeadInk = gemui::rgb(0x8A, 0x8A, 0x8A), kNopeDarkInk = gemui::rgb(0xB0, 0xB0, 0xB0);
+constexpr Color kOctBg = gemui::rgb(0xA8, 0xA8, 0xA8), kTrBg = gemui::rgb(0xC8, 0xC8, 0xC8);
 
 // line-height:1.1 of 13 and 11 px, rounded down to 1/64 of a pixel like the browser.
 constexpr double kLabelLine = 915.0 / 64, kSubLine = 774.0 / 64;
@@ -243,6 +250,62 @@ KbdAction kbdAction(const gemui::KeyEvent& e, std::string_view layout) {
     return a;
 }
 
+namespace {
+
+// Tracker piano: physical positions (QWERTY codes) and their semitones.
+struct TrackerKey {
+    std::string_view code;
+    int semis;
+};
+constexpr std::array<TrackerKey, 36> kTrackerKeys = {{
+    {"KeyZ", 0},   {"KeyS", 1},       {"KeyX", 2},       {"KeyD", 3},    {"KeyC", 4},       {"KeyV", 5},
+    {"KeyG", 6},   {"KeyB", 7},       {"KeyH", 8},       {"KeyN", 9},    {"KeyJ", 10},      {"KeyM", 11},
+    {"Comma", 12}, {"KeyL", 13},      {"Period", 14},    {"Semicolon", 15}, {"Slash", 16},  {"KeyQ", 12},
+    {"Digit2", 13}, {"KeyW", 14},     {"Digit3", 15},    {"KeyE", 16},   {"KeyR", 17},      {"Digit5", 18},
+    {"KeyT", 19},  {"Digit6", 20},    {"KeyY", 21},      {"Digit7", 22}, {"KeyU", 23},      {"KeyI", 24},
+    {"Digit9", 25}, {"KeyO", 26},     {"Digit0", 27},    {"KeyP", 28},   {"Digit1", kTrackerNoteOff},
+    {"Backquote", kTrackerNoteOff}}};
+// The digit row of AZERTY without Shift: & é " ' ( - è _ ç à for 1 to 9 and 0.
+constexpr std::array<char32_t, 10> kAzertyDigits = {U'à', U'&', U'é', U'"', U'\'', U'(', U'-', U'è', U'_', U'ç'};
+
+// 0-9 for "Digit0" to "Digit9", -1 for any other code.
+int digitOfCode(std::string_view code) {
+    if (code.size() == 6 && code.substr(0, 5) == "Digit") return code[5] - '0';
+    return -1;
+}
+
+}  // namespace
+
+// As kbdAction, the physical position is found back from the character and the layout; a digit key also matches its
+// digit, and in AZERTY its unshifted character.
+int trackerNoteKey(const gemui::KeyEvent& e, std::string_view layout) {
+    if (e.key != gemui::Key::Character) return -1;
+    if (e.code >= gemui::KeyEvent::kNumpad0) return -1;
+    const char32_t c = upper(e.code ? char32_t(e.code) : e.ch);
+    if (!c) return -1;
+    const bool azerty = canonicalLayout(layout) == "azerty";
+    for (const TrackerKey& k : kTrackerKeys) {
+        const std::string_view g = engraving(k.code, layout, qwertyLabel(k.code));
+        if (upper(firstCodepoint(g)) == c) return k.semis;
+        const int d = digitOfCode(k.code);
+        if (d >= 0 && (c == char32_t('0' + d) || (azerty && c == upper(kAzertyDigits[size_t(d)])))) return k.semis;
+    }
+    return -1;
+}
+
+int trackerHexKey(const gemui::KeyEvent& e, std::string_view layout) {
+    if (e.key != gemui::Key::Character) return -1;
+    if (e.code >= gemui::KeyEvent::kNumpad0 && e.code <= gemui::KeyEvent::kNumpad0 + 9)
+        return e.code - gemui::KeyEvent::kNumpad0;
+    const char32_t c = upper(e.ch ? e.ch : char32_t(e.code));
+    if (c >= U'0' && c <= U'9') return int(c - U'0');
+    if (c >= U'A' && c <= U'F') return int(c - U'A') + 10;
+    if (canonicalLayout(layout) == "azerty")
+        for (size_t d = 0; d < kAzertyDigits.size(); ++d)
+            if (c == upper(kAzertyDigits[d])) return int(d);
+    return -1;
+}
+
 // ------------------------------------------------------------------------------------------- TklDrawing
 
 void TklDrawing::setKeys(std::vector<Key> keys) {
@@ -260,6 +323,8 @@ Box TklDrawing::keyBox(const Key& k) const noexcept {
     return {box().x + k.box.x, box().y + k.box.y, k.box.w, k.box.h};
 }
 
+// Two sets of lit keys, so that the sequencer's notes (setSeqDown, replaced at each tick) never clear a key held by
+// hand; a key is drawn held if either has it.
 void TklDrawing::setDown(std::string_view code, bool down) {
     const auto it = down_.find(code);
     const bool was = it != down_.end() && it->second;
@@ -293,51 +358,95 @@ void TklDrawing::paint(gemui::Painter& p) {
     for (const Key& k : keys_) paintKey(p, k);
 }
 
+// One key: its background in the classic (flat GEM) or Color look, then its engraving and role centred.
+namespace {
+// The pictures of the keys (Indus, 04/12/2026 05:13-05:17: « Dans les assets, on pourrait ajouter : Les touches du
+// Computer Keyboard (mono et color) »), in assets/icons/keyboard/, each at the largest size of its kind, drawn
+// anchored at its top left corner (gemui::drawAnchored); the engravings over them. By kind: up, held, out of the
+// chip's range for the notes (a held OctNum: the current octave); ST look, then Color (the hole around the key).
+using gemui::AssetImage;
+struct KeyArt {
+    AssetImage up, held, off;
+};
+const KeyArt kKeyArt[2][6] = {
+    {{AssetImage("icons/keyboard/key-dead.png"), AssetImage("icons/keyboard/key-dead.png"),
+      AssetImage("icons/keyboard/key-dead.png")},
+     {AssetImage("icons/keyboard/key-note.png"), AssetImage("icons/keyboard/key-note-held.png"),
+      AssetImage("icons/keyboard/key-note-off.png")},
+     {AssetImage("icons/keyboard/key-sharp.png"), AssetImage("icons/keyboard/key-sharp-held.png"),
+      AssetImage("icons/keyboard/key-sharp-off.png")},
+     {AssetImage("icons/keyboard/key-octave.png"), AssetImage("icons/keyboard/key-octave.png"),
+      AssetImage("icons/keyboard/key-octave.png")},
+     {AssetImage("icons/keyboard/key-shortcut.png"), AssetImage("icons/keyboard/key-shortcut.png"),
+      AssetImage("icons/keyboard/key-shortcut.png")},
+     {AssetImage("icons/keyboard/key-octave-digit.png"), AssetImage("icons/keyboard/key-octave-digit-current.png"),
+      AssetImage("icons/keyboard/key-octave-digit.png")}},
+    {{AssetImage("icons/keyboard/color-key-dead.png"), AssetImage("icons/keyboard/color-key-dead.png"),
+      AssetImage("icons/keyboard/color-key-dead.png")},
+     {AssetImage("icons/keyboard/color-key-note.png"), AssetImage("icons/keyboard/color-key-note-held.png"),
+      AssetImage("icons/keyboard/color-key-note-off.png")},
+     {AssetImage("icons/keyboard/color-key-sharp.png"), AssetImage("icons/keyboard/color-key-sharp-held.png"),
+      AssetImage("icons/keyboard/color-key-sharp-off.png")},
+     {AssetImage("icons/keyboard/color-key-octave.png"), AssetImage("icons/keyboard/color-key-octave.png"),
+      AssetImage("icons/keyboard/color-key-octave.png")},
+     {AssetImage("icons/keyboard/color-key-shortcut.png"), AssetImage("icons/keyboard/color-key-shortcut.png"),
+      AssetImage("icons/keyboard/color-key-shortcut.png")},
+     {AssetImage("icons/keyboard/color-key-octave-digit.png"),
+      AssetImage("icons/keyboard/color-key-octave-digit-current.png"),
+      AssetImage("icons/keyboard/color-key-octave-digit.png")}}};
+}  // namespace
+
 void TklDrawing::paintKey(gemui::Painter& p, const Key& k) const {
     const Box b = keyBox(k);
     const Rect r = b.snapped();
     const Rect in{r.x + 2, r.y + 2, r.w - 4, r.h - 4};  // padding box (2 px border)
     const bool lit = (k.kind == Kind::Note || k.kind == Kind::Sharp) && !k.nope && down(k.code);
-    // Background: colour of the class, 3 px hatching at 135° (.nope), halftone of a held key (.down, .sdown).
-    // Hatching: d is the distance of the pixel's centre from the padding box's corner along the diagonal; 600, a
-    // multiple of the 6 px period, keeps the operand of fmod positive on the border.
-    auto stripes = [&](Color first, Color second) {
-        for (int y = r.y; y < r.bottom(); ++y)
-            for (int x = r.x; x < r.right(); ++x) {
-                const double d = (x - in.x + 0.5 + y - in.y + 0.5) / std::sqrt(2.0);
-                p.pixel(x, y, std::fmod(d + 600, 6.0) < 3 ? first : second);
-            }
-    };
-    Color ink = colors::kBlack, line = colors::kBlack;
-    switch (k.kind) {
-    case Kind::Dead:
-        p.fill(r, kDeadBg);
-        ink = kDeadInk;
-        line = kDeadLine;
-        break;
-    case Kind::Note:
-        if (k.nope) {
-            stripes(colors::kWhite, kNopeLight);
-            ink = kDeadInk;
-        } else if (lit) p.tile(r, gemui::tiles::halftone(colors::kBlack, colors::kWhite), {in.x, in.y});
-        else p.fill(r, colors::kWhite);
-        break;
-    case Kind::Sharp:
-        if (k.nope) {
-            stripes(colors::kBlack, kNopeDark);
-            ink = kNopeDarkInk;
-        } else if (lit) p.tile(r, gemui::tiles::halftone(colors::kWhite, colors::kBlack), {in.x, in.y});
-        else p.fill(r, colors::kBlack);
-        if (!k.nope) ink = colors::kWhite;
-        break;
-    case Kind::Oct: p.fill(r, kOctBg); break;
-    case Kind::Tr: p.fill(r, kTrBg); break;
-    case Kind::OctNum:
-        p.fill(r, k.cur ? colors::kBlack : kOctBg);
-        if (k.cur) ink = colors::kWhite;
-        break;
+    const bool color = gemui::falconLook();
+    // The key's picture: the colour of its class, the hatching of a key out of the chip's range (.nope), the
+    // halftone of a held key (.down, .sdown); in the Color look a keycap seen from above and a little in front in the
+    // hole of the case, sunk when held.
+    const bool down = lit || (k.kind == Kind::OctNum && k.cur);
+    const KeyArt& art = kKeyArt[color ? 1 : 0][int(k.kind)];
+    const AssetImage& img = k.nope ? art.off : down ? art.held : art.up;
+    if (color) {
+        // The hole 2 px around the key; at the right and below, the hole, the cap's outline, its right bevel and its
+        // front (5 px up, 1 px held).
+        const Rect hole{r.x - 2, r.y - 2, r.w + 4, r.h + 4};
+        gemui::drawAnchored(p, hole, img, {0, 0, img.w(), img.h()}, down ? 8 : 7, down ? 5 : 9);
+    } else {
+        gemui::drawAnchored(p, r, img, {0, 0, img.w(), img.h()}, 2, 2);  // the 2 px border
     }
-    p.frame(r, 2, line);
+    Color ink = colors::kBlack;
+    double dy = 0;  // the Color look: the engraving on the keycap's top, lower while held
+    if (color) {
+        switch (k.kind) {
+        case Kind::Dead: ink = kDeadInk; break;
+        case Kind::Sharp: ink = colors::kPaper; break;
+        case Kind::OctNum:
+            if (k.cur) ink = colors::kPaper;
+            break;
+        default: break;
+        }
+        if (k.nope) ink = kDeadInk;
+        // The cap's top face: held, the cap 4 px lower and 1 px narrower on each side, its front 1 px instead of 5.
+        const Rect cap = down ? Rect{r.x + 1, r.y + 4, r.w - 2, r.h - 4} : r;
+        const Rect in1 = cap.inset(1);
+        const int front = down ? 1 : 5, side = 3;
+        const Rect top{in1.x + 2, in1.y + 1, in1.w - 2 - side - 1, in1.h - front - 2};
+        dy = (top.y + top.bottom()) / 2.0 - (b.y + b.h / 2);
+    } else {
+        switch (k.kind) {
+        case Kind::Dead: ink = kDeadInk; break;
+        case Kind::Note:
+            if (k.nope) ink = kDeadInk;
+            break;
+        case Kind::Sharp: ink = k.nope ? kNopeDarkInk : colors::kWhite; break;
+        case Kind::OctNum:
+            if (k.cur) ink = colors::kWhite;
+            break;
+        default: break;
+        }
+    }
 
     // Engraving (13 px, bold on a white key) and role (11 px, 6×6 font) centred in the key, clipped to its padding box
     // (overflow:hidden). Baseline: half the line spacing rounded up, like the browser; the synthetic bold does not
@@ -345,15 +454,17 @@ void TklDrawing::paintKey(gemui::Painter& p, const Key& k) const {
     const Rect clip = p.clip();
     p.setClip(in.intersect(clip));
     const bool bold = k.kind == Kind::Note;
-    const double innerX = b.x + 2, innerW = b.w - 4;
+    const double innerX = b.x + 2 - (gemui::falconLook() ? 1 : 0), innerW = b.w - 4;
     const double contentH = kLabelLine + (k.sub.empty() ? 0 : kSubLine);
-    const double top = b.y + 2 + (b.h - 4 - contentH) / 2;
+    const double top = b.y + 2 + dy + (b.h - 4 - contentH) / 2;
     {
-        const Font::LineBox lb = Font::lineBox(k.label, 13);
-        const double x = innerX + (innerW - Font::width(k.label, 13)) / 2;
+        // 8×16 (13 px is drawn at 16); a name wider than its key (PrtSc, ScrLk, Pause...) in the 6×6 font.
+        const gemui::Face face = Font::width(k.label, 13) <= innerW + 0.5 ? gemui::Face::kSystem : gemui::Face::kSmall;
+        const Font::LineBox lb = Font::lineBox(k.label, 13, face);
+        const double x = innerX + (innerW - Font::width(k.label, 13, 0, face)) / 2;
         const int base = gemui::snap(top + std::floor((kLabelLine - lb.height()) / 2) + lb.ascent);
-        p.textAt(k.label, x, base, 13, ink);
-        if (bold) p.textAt(k.label, x + 1, base, 13, ink);  // synthetic bold: one pixel to the right
+        p.textAt(k.label, x, base, 13, ink, 0, face);
+        if (bold) p.textAt(k.label, x + 1, base, 13, ink, 0, face);  // synthetic bold: one pixel to the right
     }
     if (!k.sub.empty()) {
         // In 6×6 (6 px per letter instead of 5.5), a role wider than the key is tightened by one pixel per letter
@@ -369,6 +480,7 @@ void TklDrawing::paintKey(gemui::Painter& p, const Key& k) const {
     p.setClip(clip);
 }
 
+// Hit test on the snapped boxes, as they are drawn; the gaps between keys hit nothing.
 const TklDrawing::Key* TklDrawing::keyAt(gemui::Point pt) const noexcept {
     for (const Key& k : keys_)
         if (keyBox(k).snapped().contains(pt)) return &k;
@@ -397,6 +509,7 @@ void TklDrawing::mouseDrag(const gemui::MouseEvent& e) {
     if (k && onRelease) onRelease(copy);
 }
 
+// The key is looked up again by code: the keys may have been rebuilt while it was held.
 void TklDrawing::mouseUp(const gemui::MouseEvent&) {
     if (pressed_.empty()) return;
     const Key* k = key(pressed_);
@@ -429,6 +542,7 @@ void LegendSwatch::paint(gemui::Painter& p) {
 
 // ------------------------------------------------------------------------------------------- construction
 
+// Hidden until show; the first size is the prototype's, layout fits it to the drawing.
 KbdWindow::KbdWindow(MainWindow& main) : m_(main) {
     build();
     wire();
@@ -498,12 +612,16 @@ void KbdWindow::wire() {
             m_.setBaseOctave(k.octave);  // buildKbd, buildTkl, retuneHeld
             return;
         }
+        // The note pressed kept: released as played, whatever the octave meanwhile (72).
+        mouseNote_ = k.pad >= 0 ? MainWindow::kPadNote + k.pad : (m_.baseOct_ + 1) * 12 + k.offset;
         if (k.pad >= 0) m_.pressPad(k.pad);  // percussion track
-        else m_.press((m_.baseOct_ + 1) * 12 + k.offset, 118, false);  // a click plays at velocity 118, a key at 127
+        else m_.press(mouseNote_, 118, false);  // a click plays at velocity 118, a key at 127
         tkl_.setDown(k.code, true);
     };
     tkl_.onRelease = [this](const TklDrawing::Key& k) {
-        m_.release(k.pad >= 0 ? MainWindow::kPadNote + k.pad : (m_.baseOct_ + 1) * 12 + k.offset);
+        m_.release(mouseNote_ >= 0 ? mouseNote_
+                                   : k.pad >= 0 ? MainWindow::kPadNote + k.pad : (m_.baseOct_ + 1) * 12 + k.offset);
+        mouseNote_ = -1;
         tkl_.setDown(k.code, false);
     };
 }
@@ -525,6 +643,7 @@ void KbdWindow::followLayout() {
     if (isOpen() && m_.keyLayout() != builtLayout_) refresh();
 }
 
+// A percussion track is either Chipdrum or Digidrum (MainWindow::drumTrack); the generator tells which.
 int KbdWindow::drumKind() const noexcept {
     if (!m_.drumTrack()) return 0;
     return m_.generator() == int(ymengine::Generator::Chipdrum) ? 1 : 2;
@@ -649,11 +768,12 @@ void KbdWindow::refresh() {
     if (!isOpen()) return;
     const int oct = m_.baseOct_;
     const bool follow = m_.host_.session().kbdFollow;
-    octV_.setText("Oct " + std::to_string(oct));
+    octV_.setText(gemui::uiString("Octave") + " " + std::to_string(oct));  // [-] Octave 2 [+]
+    octV_.setRaw(true);
     heldSel_.setText(follow ? "Follow" : "Keep");
     heldSel_.setTip(follow ? "Follow: a held note jumps to the new octave when you change it"
                            : "Keep: a held note stays at the pitch it was played, until you release it");
-    const bool latin = m_.host_.preference("noteNames", "0") == "1";
+    const bool latin = m_.host_.prefOn("noteNames", false);
     const int lo = (oct + 1) * 12, hi = lo + 17;  // C to F of the next octave
     const int drum = drumKind();
     // textContent with two spaces: the browser shows only one (white-space:normal).
@@ -718,6 +838,7 @@ void KbdWindow::lightSeq(const std::vector<int>& notes) {
     tkl_.setSeqDown(codes);
 }
 
+// Percussion track: the keys of the pads (0-7) the sequencer plays, as kPadKeys places them.
 void KbdWindow::lightSeqPads(const std::vector<int>& pads) {
     std::vector<std::string> codes;
     for (int p : pads)
@@ -782,10 +903,11 @@ void KbdWindow::layout() {
         w.setBox({bx, y + (24 - h) / 2, width, h});
         bx += width + kGap;
     };
-    put(labOct_, labOct_.naturalWidth(), 16);
-    put(octDn_, octDn_.naturalWidth(), 24);
-    put(octUp_, octUp_.naturalWidth(), 24);
+    // [-] Octave 2 [+] (Indus, 15/11/2026 23:12): the label "Octave" in the octave's text.
+    labOct_.setVisible(false);
+    put(octDn_, std::max(24.0, octDn_.naturalWidth()), 24);
     put(octV_, octV_.naturalWidth(), 16);
+    put(octUp_, std::max(24.0, octUp_.naturalWidth()), 24);
     put(labHeld_, labHeld_.naturalWidth(), 16, 16);
     put(heldSel_, heldSel_.naturalWidth(), 24);
     bx += 10;

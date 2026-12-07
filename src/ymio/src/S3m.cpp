@@ -1,7 +1,9 @@
 // STYM2149 — ymio: reading S3M modules
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/S3m.h"
+
+#include "LeReader.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,33 +22,16 @@ constexpr uint8_t kFxPan = 0x8, kFxOffset = 0x9, kFxVolSlide = 0xA, kFxJump = 0x
 constexpr uint8_t kNoteCut = 254, kNoteNone = 255;
 constexpr uint8_t kDefaultPanTable = 0xFC;
 
-// Little-endian reads that return 0 beyond the end of the file; the parser checks each block with has() first.
-class Reader {
-public:
-    explicit Reader(std::span<const uint8_t> b) : b_(b) {}
-    size_t size() const noexcept { return b_.size(); }
-    bool has(size_t at, size_t n) const noexcept { return at <= b_.size() && n <= b_.size() - at; }
-    uint8_t u8(size_t at) const noexcept { return has(at, 1) ? b_[at] : 0; }
-    uint16_t u16(size_t at) const noexcept { return uint16_t(u8(at) | u8(at + 1) << 8); }
-    uint32_t u32(size_t at) const noexcept { return uint32_t(u16(at)) | uint32_t(u16(at + 2)) << 16; }
-    // Fixed-length text, cut at the first zero, trailing spaces removed.
-    std::string text(size_t at, size_t n) const {
-        std::string s;
-        for (size_t i = 0; i < n && has(at + i, 1) && b_[at + i]; ++i) s += char(b_[at + i]);
-        while (!s.empty() && s.back() == ' ') s.pop_back();
-        return s;
-    }
+using Reader = detail::LeReader;
 
-private:
-    std::span<const uint8_t> b_;
-};
-
+// A failed parse with its message.
 XmParseResult fail(std::string e) {
     XmParseResult r;
     r.error = std::move(e);
     return r;
 }
 
+// The name of a command kept as foreign, such as "Kxx".
 std::string named(char letter, const char* rest) { return std::string{letter} + rest; }
 
 // One S3M command in the XM shape: the commands the import renders become their XM effects, the others keep their
@@ -112,10 +97,15 @@ void tuneOf(XmSample& s, uint32_t c2spd) {
 
 }  // namespace
 
+// An S3M module has "SCRM" at offset 44 of its 0x60-byte header.
 bool looksLikeS3m(std::span<const uint8_t> file) noexcept {
     return file.size() >= kHeader && file[44] == 'S' && file[45] == 'C' && file[46] == 'R' && file[47] == 'M';
 }
 
+// Header (little-endian): title at 0 (28 bytes), order, instrument and pattern counts at 0x20, 0x22 and 0x24, sample
+// format at 0x2A, initial speed at 0x31 and tempo at 0x32, master volume at 0x33 (bit 7: stereo), pan-table marker at
+// 0x35, the 32 channel settings at 0x40. Then the orders at 0x60, the instrument and pattern pointers (16-bit, in
+// 16-byte paragraphs) and the optional pan table. The module becomes an XmModule (Amiga periods, C-4 at 8363 Hz).
 XmParseResult parseS3m(std::span<const uint8_t> file) {
     const Reader r(file);
     if (!looksLikeS3m(file)) return fail("Not an S3M module.");
@@ -158,10 +148,13 @@ XmParseResult parseS3m(std::span<const uint8_t> file) {
     }
     if (m.channels == 0) return fail("Nothing to import: no notes with a sample.");  // AdLib channels only
 
-    // Orders: 254 is a marker (skipped), 255 the end.
+    // Orders: 254 is a marker (skipped), 255 the end. orderAt: the entry of the order table each place of the file's
+    // becomes (a marker: the entry after it), for the Bxx that count the markers (bug review 26/11/2026).
+    std::vector<int> orderAt;
     for (int i = 0; i < orders; ++i) {
         const uint8_t o = r.u8(kHeader + size_t(i));
         if (o == 255) break;
+        orderAt.push_back(int(m.order.size()));
         if (o != 254) m.order.push_back(o);
     }
 
@@ -176,6 +169,9 @@ XmParseResult parseS3m(std::span<const uint8_t> file) {
             continue;
         }
         const uint8_t type = r.u8(at);
+        // Instrument record (0x50 bytes): type at 0, DOS file name at 1, data paragraph at 0x0D (3 bytes), length at
+        // 0x10, loop begin and end at 0x14 and 0x18, volume at 0x1C, pack at 0x1E, flags at 0x1F (1 loop, 2 stereo, 4
+        // 16-bit), C2Spd at 0x20, name at 0x30.
         ins.name = r.text(at + 0x30, 28);
         if (ins.name.empty()) ins.name = r.text(at + 1, 12);
         if (type >= 2) {
@@ -238,6 +234,9 @@ XmParseResult parseS3m(std::span<const uint8_t> file) {
             XmCell spare;
             for (size_t row = 0; row < kRows;) {
                 if (!r.has(at, 1)) return fail("Corrupt S3M module.");
+                // Each packed entry starts with a byte: 0 ends the row; else bits 0-4 are the channel, 0x20 says a
+                // note and an instrument follow (note: octave in the high nibble, semitone in the low one; 254 cut,
+                // 255 none), 0x40 a volume, 0x80 a command and its info.
                 const uint8_t what = r.u8(at++);
                 if (what == 0) {
                     ++row;
@@ -270,6 +269,9 @@ XmParseResult parseS3m(std::span<const uint8_t> file) {
     if (m.patterns.empty()) return fail("Corrupt S3M module.");
     for (uint8_t& o : m.order)
         if (o >= m.patterns.size()) o = 0;
+    for (XmPattern& pat : m.patterns)
+        for (XmCell& x : pat.cells)
+            if (x.effect == kFxJump && x.param < orderAt.size()) x.param = uint8_t(std::min(orderAt[x.param], 255));
 
     if (adlibChannels)
         m.notes.push_back("AdLib channels (no OPL chip): " + std::to_string(adlibChannels) + " left out.");

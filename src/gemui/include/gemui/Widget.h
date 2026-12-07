@@ -1,5 +1,5 @@
 // STYM2149 — gemui: widget tree
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // A widget has a rectangle in desktop coordinates (logical pixels), children it does not own (the code that creates
@@ -8,6 +8,15 @@
 // gemui is single-threaded: widgets and their desktop are created, changed and painted on one thread (the plugin's
 // message thread); nothing here locks. Changing a widget only marks areas to repaint, painting comes later
 // (Desktop::paint or takePending).
+//
+// Coordinates: bounds() is absolute, in desktop coordinates, not relative to the parent; moving a parent with moveBy
+// moves its children with it. Everything is in logical pixels at 100 % zoom; the scale to screen pixels is applied
+// by the Painter backend (JucePainter in the plugin), never by the widgets.
+// Tree: a child is painted after (on top of) its parent and its earlier siblings, and hit-tested in the reverse
+// order (the last child first). A widget only receives the mouse when acceptsMouse() is true; the deepest such
+// widget under the pointer gets the press and keeps the mouse until the release (mouseDrag, then mouseUp). Keys go
+// to the widget that has the focus (Desktop::setKeyFocus), then bubble up through its parents until one takes them.
+// Timers live in the Desktop (Desktop::after, Desktop::repeat), driven by Desktop::tick with the caller's time.
 #pragma once
 #include <cstdint>
 #include <string>
@@ -20,13 +29,14 @@ namespace stym::gemui {
 
 class Desktop;
 
+// Keys held during a mouse or keyboard event.
 struct Modifiers {
     bool shift = false;
     bool ctrl = false;  // Ctrl on Windows and Linux, Cmd on macOS (the prototype's ^X shortcuts)
     bool alt = false;
 };
 
-enum class MouseButton : uint8_t { Left, Right, Middle };
+enum class MouseButton : uint8_t { Left, Right, Middle };  // which button was pressed (see MouseEvent)
 
 // Position in desktop coordinates (logical pixels). Only mouseDown carries the real button: the desktop reports
 // moves, drags, releases and double clicks as Left.
@@ -45,12 +55,23 @@ struct WheelEvent {
 
 // Key of a KeyEvent: Character for a key that produces a character (in KeyEvent::ch), otherwise the named key.
 enum class Key : uint8_t {
-    None, Character, Enter, Escape, Backspace, Delete, Tab, Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert
+    None, Character, Enter, Escape, Backspace, Delete, Tab, Left, Right, Up, Down, Home, End, PageUp, PageDown, Insert,
+    Function,  // F1 to F12: code 1 to 12 (the Tracker's octave)
+    Media      // a media key: code KeyEvent::kMediaPlay, kMediaStop, kMediaNext or kMediaPrevious
 };
 
+// A key press (Widget::keyDown) or release (Widget::keyUp), as the host translated it.
 struct KeyEvent {
     // Digits of the numeric keypad (code): kNumpad0 + digit, distinct from the digits of the top row.
     static constexpr int kNumpad0 = 0x110000;
+    // Operators of the numeric keypad (code): / * - + (the Tracker's octave and edit step).
+    static constexpr int kNumpadDivide = kNumpad0 + 10, kNumpadMultiply = kNumpad0 + 11,
+                         kNumpadSubtract = kNumpad0 + 12, kNumpadAdd = kNumpad0 + 13;
+    // The keypad's decimal point, its Del with Num Lock on (the Tracker's Delete, Indus, 04/12/2026 09:10).
+    static constexpr int kNumpadDecimal = kNumpad0 + 14;
+
+    // Key::Media's codes: Play/Pause, Stop, next and previous track.
+    static constexpr int kMediaPlay = 1, kMediaStop = 2, kMediaNext = 3, kMediaPrevious = 4;
 
     Key key = Key::None;
     char32_t ch = 0;  // Key::Character: character produced (keyboard layout applied)
@@ -65,7 +86,8 @@ struct KeyEvent {
 // move, col-resize, crosshair, cell, not-allowed and context-menu, and its drawn cursors (pencil of the Draw tool,
 // scissors of Alt on a note, GEM bee for long operations).
 enum class Pointer : uint8_t {
-    Arrow, Hand, Move, ResizeH, Crosshair, Cell, NotAllowed, ContextMenu, Pencil, Scissors, Busy
+    Arrow, Hand, Move, ResizeH, Crosshair, Cell, NotAllowed, ContextMenu, Pencil, Scissors, Busy,
+    ResizeDiag  // the size box of a window
 };
 
 // Base of every element of the desktop. Not copyable: the tree holds plain pointers. Its destructor detaches it from
@@ -77,6 +99,7 @@ public:
     Widget(const Widget&) = delete;
     Widget& operator=(const Widget&) = delete;
 
+    // Whole-pixel rectangle in desktop coordinates (logical pixels).
     const Rect& bounds() const noexcept { return bounds_; }
     // Whole-pixel box (setBox with integer edges); repaints the old and the new place. The children do not move.
     void setBounds(const Rect& r);
@@ -89,6 +112,8 @@ public:
     // Same, without marking anything to repaint (the caller repaints what changed).
     void translate(int dx, int dy) noexcept;
 
+    // Own visibility flag; hiding a widget repaints what it covered and takes the hover, the press and the focus
+    // from it and its descendants.
     bool visible() const noexcept { return visible_; }
     void setVisible(bool v);
     // Enabled: the widget and all its parents (a disabled widget receives neither mouse nor keyboard).
@@ -103,20 +128,25 @@ public:
     bool inert() const noexcept { return inert_; }
     void setInert(bool i) noexcept { inert_ = i; }
 
+    // Tooltip text (English; the desktop translates it through Desktop::translateTip); empty: no tooltip.
     const std::string& tip() const noexcept { return tip_; }
     void setTip(std::string t) { tip_ = std::move(t); }
 
     // Identifier of the prototype's element (DOM id): controls that MIDI learn can learn.
     const std::string& id() const noexcept { return id_; }
-    void setId(std::string id) { id_ = std::move(id); }
+    void setId(std::string id);
+    // Changes at every change of any widget tree that can change which widget an id finds first: an id set, a widget
+    // added, removed, destroyed or brought to front (MainWindow::findById keeps an index until it moves).
+    static uint64_t treeGeneration() noexcept { return treeGeneration_; }
 
     // Adds a child in front of the others (behind those kept in front), taking it from its former parent; the child is
     // not owned. remove() detaches it without destroying it.
     void add(Widget& child);
     void remove(Widget& child);
     // Moves in front of its siblings (last child of its parent: painted last, hit first), but behind those kept in
-    // front (the prototype's higher z-index, #learnBadge in front of the windows).
+    // front (the prototype's higher z-index: the MIDI learn banner, #learnBadge, stays in front of the windows).
     void toFront();
+    // Keeps the widget in front of its siblings that are not on top; takes effect at the next add() or toFront().
     void setOnTop(bool top) noexcept { onTop_ = top; }
     Widget* parent() const noexcept { return parent_; }
     const std::vector<Widget*>& children() const noexcept { return children_; }
@@ -141,6 +171,9 @@ public:
     // Its own painting hides all of r (desktop coordinates): the desktop leaves out what a modal box covers so (an
     // animated picture repainted at each frame).
     virtual bool covers(const Rect&) const noexcept { return false; }
+    // A modal box that animates (the demo of the Information box): what lies below its veil waits until it closes
+    // (Desktop::takePending).
+    virtual bool animated() const noexcept { return false; }
 
     // Mouse: only the widgets that accept it receive it (the deepest one under the pointer). After a press, the widget
     // keeps the mouse until the release.
@@ -178,6 +211,8 @@ public:
     // The focus taken away because the widget is hidden or detached, not by a press elsewhere: an input is cancelled,
     // not confirmed (its owner may be changing the window).
     virtual void focusDropped() {}
+    // The desktop changed size: a modal box or a menu places itself again.
+    virtual void desktopResized() {}
 
 protected:
     // Pixels painted past the right and bottom edges (a GEM shadow): repainted and drawn with the widget.
@@ -192,6 +227,7 @@ private:
     std::string tip_, id_;
     Widget* parent_ = nullptr;
     std::vector<Widget*> children_;
+    static inline uint64_t treeGeneration_ = 0;  // treeGeneration (message thread)
     Desktop* owner_ = nullptr;  // roots only
 };
 

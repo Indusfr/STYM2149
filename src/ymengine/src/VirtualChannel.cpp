@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: virtual YM channel of the 32-channel mode
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Same rules as ymcore::Ym2149::tick (port of AtariAudio 1.26), rewritten to skip the steps without a change of
@@ -18,6 +18,7 @@ void VirtualChannel::reset(ymcore::NoiseLfsr noise, bool edgeHigh) noexcept {
     noise_ = noise;
     tonePeriod_ = toneCounter_ = 0;
     edge_ = edgeHigh;
+    subHalf_ = subPhase_ = 0;
     toneMasked_ = noiseMasked_ = true;  // R7 = $3F at reset
     noisePeriod_ = noiseCounter_ = noiseHalf_ = 0;
     noiseOut_ = false;

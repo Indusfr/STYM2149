@@ -1,5 +1,5 @@
 // STYM2149 — plugin: layout of the system keyboard, for Auto in Settings > Keyboard layout
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Kept apart from the JUCE sources: each system's own header (windows.h, Carbon, Xlib) is included here only.
@@ -77,33 +77,35 @@ std::string systemKeyboardLayout() {
 
 std::string systemKeyboardLayout() {
     // Xlib loaded at run time, as JUCE does: keycodes 24 and 29 are the places of Q and Y (evdev), in the current
-    // group of the keyboard.
-    void* x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
-    if (!x11) return "qwerty";
+    // group of the keyboard. The library and the connection to the display are opened once and kept for the next
+    // calls (dlopen and XOpenDisplay each second before); asked from the message thread only.
     using OpenDisplay = Display* (*)(const char*);
-    using CloseDisplay = int (*)(Display*);
     using GetState = Status (*)(Display*, unsigned int, XkbStatePtr);
     using KeycodeToKeysym = KeySym (*)(Display*, KeyCode, int, int);
-    const auto open = reinterpret_cast<OpenDisplay>(dlsym(x11, "XOpenDisplay"));
-    const auto close = reinterpret_cast<CloseDisplay>(dlsym(x11, "XCloseDisplay"));
-    const auto state = reinterpret_cast<GetState>(dlsym(x11, "XkbGetState"));
-    const auto keysym = reinterpret_cast<KeycodeToKeysym>(dlsym(x11, "XkbKeycodeToKeysym"));
-    std::string result = "qwerty";
-    if (open && close && state && keysym) {
-        if (Display* display = open(nullptr)) {
-            XkbStateRec s{};
-            const int group = state(display, XkbUseCoreKbd, &s) == Success ? int(s.group) : 0;
-            // Keysym of the key in that group at shift level 0; the keysyms of the Latin letters are their ASCII codes.
-            auto charAt = [&](KeyCode code) -> char32_t {
-                const KeySym k = keysym(display, code, group, 0);
-                return k >= XK_a && k <= XK_z ? char32_t(k) : k >= XK_A && k <= XK_Z ? char32_t(k) : 0;
-            };
-            result = layoutOfKeys(charAt(24), charAt(29));
-            close(display);
+    struct X11 {
+        Display* display = nullptr;
+        GetState state = nullptr;
+        KeycodeToKeysym keysym = nullptr;
+        X11() {
+            void* lib = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+            if (!lib) return;
+            const auto open = reinterpret_cast<OpenDisplay>(dlsym(lib, "XOpenDisplay"));
+            state = reinterpret_cast<GetState>(dlsym(lib, "XkbGetState"));
+            keysym = reinterpret_cast<KeycodeToKeysym>(dlsym(lib, "XkbKeycodeToKeysym"));
+            if (open && state && keysym) display = open(nullptr);
+            if (!display) dlclose(lib);  // kept open with its display for the life of the process otherwise
         }
-    }
-    dlclose(x11);
-    return result;
+    };
+    static const X11 x;
+    if (!x.display) return "qwerty";
+    XkbStateRec s{};
+    const int group = x.state(x.display, XkbUseCoreKbd, &s) == Success ? int(s.group) : 0;
+    // Keysym of the key in that group at shift level 0; the keysyms of the Latin letters are their ASCII codes.
+    auto charAt = [&](KeyCode code) -> char32_t {
+        const KeySym k = x.keysym(x.display, code, group, 0);
+        return k >= XK_a && k <= XK_z ? char32_t(k) : k >= XK_A && k <= XK_Z ? char32_t(k) : 0;
+    };
+    return layoutOfKeys(charAt(24), charAt(29));
 }
 
 #else

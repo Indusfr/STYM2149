@@ -1,6 +1,8 @@
 // STYM2149 — gemui: colours
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// The out-of-line part of the colour blend of Color.h.
 #include "gemui/Color.h"
 
 #include <algorithm>

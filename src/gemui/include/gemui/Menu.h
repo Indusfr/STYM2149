@@ -1,5 +1,5 @@
 // STYM2149 — gemui: GEM menu bar and drop-down menus
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Follows the prototype's openGemMenu / openGemSub:
@@ -33,7 +33,12 @@ struct MenuItem {
     bool separator = false;
     bool disabled = false;
     std::string why;                // reason for an unavailable entry (tooltip)
+    std::string tip;                // tooltip of an available entry
     const Bitmap* icon = nullptr;   // icon before the label (envelope shapes)
+    // The icon's box filled with this colour and framed with the text's (a track colour).
+    bool swatch = false;
+    Color swatchColor{};
+    // Action of the entry, on the UI thread, called after the menu closed (it may open another menu or a box).
     std::function<void()> pick;
     bool raw = false;  // label shown as it is, not translated (a name the user gave, a language's own name)
     // Check mark of the entry in a menu opened without a checked index (a menu of the bar): when one entry of the
@@ -43,6 +48,9 @@ struct MenuItem {
     // Entry switched on and off by a pick, marked while it is on (Options > Oscilloscope): the mark's column is
     // kept even when no entry of the menu is marked, so that the labels do not move.
     bool checkable = false;
+    // Text after the label in the 8x8 font (the * of a factory sound that the 3-channel modes do not play whole,
+    // Indus, 11/11/2026 18:03); measured with the label.
+    std::string small;
     // Submenu: entries and checked entry (subMarks: check marks shown; -1: none checked).
     std::vector<MenuItem> sub;
     bool subMarks = false;
@@ -53,6 +61,15 @@ struct MenuItem {
         m.separator = true;
         return m;
     }
+    // The checked index MenuList takes (a count of the plain entries: separators and submenus left out) of entry
+    // `item` of `items`; -1 stays -1 (Indus, 25/11/2026 04:36: an entry checked after a rule was marked one too low).
+    static int pickIndex(const std::vector<MenuItem>& items, int item) {
+        if (item < 0 || item >= int(items.size())) return item;
+        int pick = 0;
+        for (int i = 0; i < item; ++i)
+            if (!items[size_t(i)].separator && items[size_t(i)].sub.empty()) ++pick;
+        return pick;
+    }
 };
 
 // Makes every entry of `items`, submenus included, act only while `still()` holds when it is picked: a menu left open
@@ -62,12 +79,19 @@ void pickOnlyWhile(std::vector<MenuItem>& items, const std::function<bool()>& st
 // No check marks (kNoMarks), or index of the checked entry among the plain entries (no separators or submenus).
 inline constexpr int kNoMarks = -2;
 
-// Submenu arrow of the GEM desktop (read pixel by pixel from the prototype, GEM_ARROW).
-const Bitmap& gemArrow() noexcept;
+// Index that the next entry pushed into `items` will have among the plain entries (no separators or submenus): the
+// value of subCur or of a checked index for it (a separator before it would otherwise move the mark down a line).
+inline int nextPickIndex(const std::vector<MenuItem>& items) noexcept {
+    int n = 0;
+    for (const MenuItem& m : items) n += !m.separator && m.sub.empty();
+    return n;
+}
+
 
 // A drop-down menu or a submenu. Built and shown by open() (a submenu by its parent on hover); the desktop owns it.
 class MenuList : public Widget {
 public:
+    // Built by open() / openOver() (and by a parent menu for its submenus); not meant to be made directly.
     MenuList(std::vector<MenuItem> items, int checked);
     ~MenuList() override;
 
@@ -175,6 +199,8 @@ public:
 
     // Titles, from left to right (text, or an icon such as the Fuji logo).
     int addTitle(std::string text, const Bitmap* icon = nullptr);
+    // Title shown right after `after` in the bar, its number kept (Projects between File and Generators).
+    void placeTitleAfter(int title, int after);
     // Indicators, from left to right, aligned to the right edge. Titles and indicators share the same numbering (order
     // of addition).
     int addIndicator(std::string text);
@@ -186,14 +212,19 @@ public:
 
     // Entries of a title's menu (built on opening).
     std::function<std::vector<MenuItem>(int title)> onTitle;
+    // Click on an indicator (its number, shared with the titles).
     std::function<void(int entry)> onIndicator;
+    // A title left out of the bar or put back (the Player view's titles): hidden, it takes no room, keeps its
+    // number and does not open. An indicator too (the target format's).
+    void setTitleShown(int title, bool shown);
+    bool titleShown(int title) const noexcept { return !entries_[size_t(title)].hidden; }
+    int titleCount() const noexcept { return int(entries_.size()); }  // titles and indicators
 
-    // Rectangle of a title or of an indicator (numbering by addition).
+    // Rectangle of a title or of an indicator (numbering by addition); empty for a hidden title.
     Rect entryRect(int index) const noexcept { return entries_[size_t(index)].r; }
 
     // Opens the menu of a title below it (onTitle gives its entries), closing any other menu.
     void openTitle(int title);
-    int openTitleIndex() const noexcept { return open_; }
 
     void paint(Painter& p) override;
     bool acceptsMouse() const noexcept override { return true; }
@@ -209,12 +240,14 @@ private:
         const Bitmap* icon = nullptr;
         bool indicator = false;
         bool inverse = false;
+        bool hidden = false;  // a title left out (setTitleShown)
         std::string tip;
         Rect r;
     };
     int entryAt(Point p) const noexcept;
 
     std::vector<Entry> entries_;
+    std::vector<int> order_;  // the titles from left to right (placeTitleAfter)
     int open_ = -1;  // entry whose menu is open
     MenuList* menu_ = nullptr;  // that menu (owned by the desktop; set back to nullptr when it closes)
 };

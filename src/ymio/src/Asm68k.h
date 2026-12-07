@@ -1,6 +1,9 @@
 // STYM2149 — ymio: small 68000 assembler for the routine of exported SNDH files
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// A tiny 68000 assembler used by SndhWriter.cpp to generate the replay routine of the register SNDH. ("The prototype"
+// is the author's HTML/JavaScript prototype of STYM2149, which is not part of the repository.)
 //
 // Just the instructions the routine needs, encoded from the 68000 reference manual (Motorola M68000 Family
 // Programmer's Reference Manual, encoding tables of each instruction); labels are resolved at the end (PC-relative
@@ -13,7 +16,7 @@
 
 namespace stym::ymio::m68k {
 
-enum class Size : uint8_t { B, W, L };
+enum class Size : uint8_t { B, W, L };  // operation size: byte, word, long
 
 // Conditions of the branches (Bcc) and of DBcc.
 enum Cond : uint8_t { T = 0, F = 1, HI = 2, LS = 3, CC = 4, CS = 5, NE = 6, EQ = 7, PL = 10, MI = 11, GE = 12, LT = 13, GT = 14, LE = 15 };
@@ -28,7 +31,7 @@ struct Ea {
     uint32_t value = 0;   // displacement, short address, immediate value
     int label = -1;       // d16(PC), d8(PC,Xn): target label
     uint8_t index = 0;    // d8(An,Xn), d8(PC,Xn): index register (0-15)
-    bool indexLong = false;
+    bool indexLong = false;  // index register used as .L (otherwise .W)
 };
 // Constructors of the modes, in the order of the mode field (0: Dn, 1: An, 2: (An), 3: (An)+, 4: -(An), 5: d16(An),
 // 6: d8(An,Xn)).
@@ -63,16 +66,17 @@ inline Ea imm(uint32_t v) { return {7, 4, v}; }
 // fixup and patched by finish(), so code may refer to labels placed later.
 class Asm {
 public:
-    std::vector<uint8_t> out;
+    std::vector<uint8_t> out;  // the code assembled so far (big-endian, as the 68000 reads it)
 
-    uint32_t pos() const noexcept { return uint32_t(out.size()); }
+    uint32_t pos() const noexcept { return uint32_t(out.size()); }  // offset of the next byte
     int label() {
         labels_.push_back(-1);
         return int(labels_.size()) - 1;
     }
-    void bind(int l) { labels_[size_t(l)] = int64_t(out.size()); }
-    uint32_t at(int l) const { return uint32_t(labels_[size_t(l)]); }
+    void bind(int l) { labels_[size_t(l)] = int64_t(out.size()); }  // places label l at pos()
+    uint32_t at(int l) const { return uint32_t(labels_[size_t(l)]); }  // offset of a placed label
 
+    // Raw data: byte, big-endian word and long, padding to an even offset (words must be at even addresses).
     void b(uint8_t v) { out.push_back(v); }
     void w(uint16_t v) {
         out.push_back(uint8_t(v >> 8));
@@ -104,7 +108,7 @@ public:
         ext(src, s);
         ext(dst, s);
     }
-    void moveq(int v, int d) { w(uint16_t(0x7000 | d << 9 | (uint8_t(int8_t(v))))); }
+    void moveq(int v, int d) { w(uint16_t(0x7000 | d << 9 | (uint8_t(int8_t(v))))); }  // v: -128 to 127
     void lea(Ea src, int a) {
         op(uint16_t(0x41C0 | (a & 7) << 9 | eaBits(src)));
         ext(src, Size::L);
@@ -165,10 +169,10 @@ public:
         op(uint16_t(0x4A00 | sizeBits(s) << 6 | eaBits(dst)));
         ext(dst, s);
     }
-    void swap(int d) { w(uint16_t(0x4840 | d)); }
+    void swap(int d) { w(uint16_t(0x4840 | d)); }  // exchanges the halves of Dn
     void moveFromSr(int d) { w(uint16_t(0x40C0 | d)); }
     void moveToSr(int d) { w(uint16_t(0x46C0 | d)); }
-    void oriSr(uint16_t v) {
+    void oriSr(uint16_t v) {  // ORI #v,SR (e.g. $0700: interrupts masked)
         w(0x007C);
         w(v);
     }
@@ -297,8 +301,8 @@ private:
         ext(dst, Size::B);
     }
 
-    std::vector<int64_t> labels_;
-    std::vector<Fixup> fixups_;
+    std::vector<int64_t> labels_;  // offset of each label, -1 while not placed
+    std::vector<Fixup> fixups_;  // references to patch in finish()
 };
 
 }  // namespace stym::ymio::m68k

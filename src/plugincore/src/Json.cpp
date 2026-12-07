@@ -1,6 +1,8 @@
 // STYM2149 — plugincore: JSON (reading, writing in the manner of JSON.stringify)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of Json.h: json::Value, a recursive-descent parser and a writer that matches JSON.stringify.
 #include "plugincore/Json.h"
 
 #include <clocale>
@@ -53,6 +55,7 @@ Value Value::numberArray(std::vector<double> v) {
     return a;
 }
 
+// Deep equality: same type and same contents; a compact number array equals the same numbers stored as Values.
 bool Value::operator==(const Value& o) const {
     if (type_ != o.type_) return false;
     switch (type_) {
@@ -74,6 +77,15 @@ void Value::set(std::string key, Value v) {
             return;
         }
     members_.emplace_back(std::move(key), std::move(v));
+}
+
+bool Value::erase(std::string_view key) {
+    for (auto it = members_.begin(); it != members_.end(); ++it)
+        if (it->first == key) {
+            members_.erase(it);
+            return true;
+        }
+    return false;
 }
 
 namespace {

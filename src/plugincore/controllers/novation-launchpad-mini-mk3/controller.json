@@ -1,0 +1,79 @@
+{
+  "format": 1,
+  "id": "novation-launchpad-mini-mk3",
+  "name": "Launchpad Mini MK3",
+  "vendor": "Novation",
+  "ports": {
+    "in": [
+      "LPMiniMK3 MIDI",
+      "Launchpad Mini MK3"
+    ],
+    "out": [
+      "LPMiniMK3 MIDI",
+      "Launchpad Mini MK3"
+    ]
+  },
+  "init": [
+    "F0 00 20 29 02 0D 0E 01 F7"
+  ],
+  "exit": [
+    "F0 00 20 29 02 0D 0E 00 F7"
+  ],
+  "map": [
+    {
+      "key": "CC91",
+      "id": "cmd:prevPattern"
+    },
+    {
+      "key": "CC92",
+      "id": "cmd:nextPattern"
+    },
+    {
+      "key": "CC93",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC94",
+      "id": "cmd:nextTrack"
+    }
+  ],
+  "grid": {
+    "rows": 8,
+    "cols": 8,
+    "channel": 1,
+    "notes": {
+      "first": 11,
+      "rowStep": 10
+    },
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 3,
+    "rgb": {
+      "message": "F0 00 20 29 02 0D 03 03 {note} {r} {g} {b} F7",
+      "max": 127
+    }
+  }
+}

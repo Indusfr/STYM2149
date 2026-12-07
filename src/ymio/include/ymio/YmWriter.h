@@ -1,6 +1,10 @@
 // STYM2149 — ymio: writing register dumps (STYM2149_SPEC.md §8)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Register dumps exported by File > Export. ("The prototype" below is the author's HTML/JavaScript prototype of
+// STYM2149, which this code was ported from; it is not part of the repository.) "§8" is a section of the original
+// specification of the project.
 //
 // Frames of the register recorder (ymengine::RegisterFrame, one per replay tick) written as:
 // - VBL source (`.s`): the prototype's vblSource, 14 bytes per frame as `dc.b`, R13 = $FF when it must not be

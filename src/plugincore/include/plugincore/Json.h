@@ -1,9 +1,11 @@
 // STYM2149 — plugincore: JSON (RFC 8259) of the exchange files of the prototype
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
-// Reading and writing of the JSON files that the prototype writes and reads (Patches library, project
-// files). Objects keep the order of their keys, like JSON.stringify; writing follows JSON.stringify(value, null,
+// Reading and writing of the JSON files that the prototype writes and reads (Patches library and file formats).
+// JSON.stringify is the browser's JSON writer that the prototype used; matching its output keeps the files byte for
+// byte compatible with the prototype's.
+// Objects keep the order of their keys, like JSON.stringify; writing follows JSON.stringify(value, null,
 // indent): shortest numbers that read back as the same value, integers without a fractional part, strings in UTF-8
 // with only the mandatory escapes.
 // An array that holds only numbers is kept compact (one double per element, without a Value each): a preset of the
@@ -25,6 +27,7 @@ public:
     enum class Type : uint8_t { Null, Bool, Number, String, Array, Object };
     using Members = std::vector<std::pair<std::string, Value>>;  // object members, in insertion order
 
+    // Constructors from the C++ value; a default Value is null.
     Value() = default;
     Value(std::nullptr_t) {}
     Value(bool b) : type_(Type::Bool), bool_(b) {}
@@ -32,12 +35,11 @@ public:
     Value(int n) : type_(Type::Number), number_(n) {}
     Value(std::string s) : type_(Type::String), string_(std::move(s)) {}
     Value(const char* s) : type_(Type::String), string_(s) {}
-    static Value array() { return Value(Type::Array); }
-    static Value object() { return Value(Type::Object); }
+    static Value array() { return Value(Type::Array); }  // empty array
+    static Value object() { return Value(Type::Object); }  // empty object
 
     Type type() const noexcept { return type_; }
     bool isNull() const noexcept { return type_ == Type::Null; }
-    bool isBool() const noexcept { return type_ == Type::Bool; }
     bool isNumber() const noexcept { return type_ == Type::Number; }
     bool isString() const noexcept { return type_ == Type::String; }
     bool isArray() const noexcept { return type_ == Type::Array; }
@@ -61,6 +63,8 @@ public:
     // Object: member of a key (nullptr if missing), member written (replaced if it exists, otherwise appended).
     const Value* find(std::string_view key) const noexcept;
     void set(std::string key, Value v);
+    // Member removed; false if there was none.
+    bool erase(std::string_view key);
     const Members& members() const noexcept { return members_; }
 
     bool operator==(const Value& o) const;
@@ -69,13 +73,13 @@ private:
     explicit Value(Type t) : type_(t) {}
 
     Type type_ = Type::Null;
-    bool bool_ = false;
+    bool bool_ = false;  // value of a Bool
     bool compact_ = false;  // array of numbers: numbers_ is authoritative, items_ is its expanded copy (or empty)
-    double number_ = 0;
-    std::string string_;
-    mutable std::vector<Value> items_;
-    std::vector<double> numbers_;
-    Members members_;
+    double number_ = 0;  // value of a Number
+    std::string string_;  // value of a String
+    mutable std::vector<Value> items_;  // elements of an ordinary array (or the expanded copy of a compact one)
+    std::vector<double> numbers_;  // elements of a compact array
+    Members members_;  // members of an Object
 };
 
 // Complete JSON text (surrounding spaces allowed); nullopt and the reason if the text is not JSON.

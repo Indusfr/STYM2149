@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: sequencer patterns
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymengine/Sequence.h"
 

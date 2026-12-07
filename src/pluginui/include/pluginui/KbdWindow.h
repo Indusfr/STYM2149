@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: Computer Keyboard window (#kbdWin of the prototype), playing from the computer keyboard
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Octave of the keys (Oct -, Oct +, from 0 to 9), notes held during an octave change (Keep, Follow), played range,
@@ -38,16 +38,25 @@ struct KbdAction {
 };
 // Layout: "auto", "qwerty", "azerty" or "qwertz" (kbdLayout preference).
 KbdAction kbdAction(const gemui::KeyEvent& e, std::string_view layout);
+// Tracker: the two rows of piano keys of the layout, semitones above the octave typed (bottom row Z S X D C
+// V..., 0 to 16; top row Q 2 W 3 E R..., 12 to 28, QWERTY positions), kTrackerNoteOff for the key left of 2 (1, & in
+// AZERTY) and the one left of 1 (`, ² in AZERTY): "===". -1: none of them.
+inline constexpr int kTrackerNoteOff = 100;
+int trackerNoteKey(const gemui::KeyEvent& e, std::string_view layout);
+// Hexadecimal digit of a key (0-9, A-F, the keypad's digits, the digit row of AZERTY without Shift), -1 otherwise.
+int trackerHexKey(const gemui::KeyEvent& e, std::string_view layout);
 
 // #tkl and #tklnum: one key per cell, drawn and clicked here.
 class TklDrawing : public gemui::Widget {
 public:
+    // Role of a key, which sets its colour: no role, white note (or pad), black note, octave key (Z, X), shortcut
+    // (transport and edit), keypad digit choosing the octave.
     enum class Kind { Dead, Note, Sharp, Oct, Tr, OctNum };
     struct Key {
         std::string code;   // KeyboardEvent.code of the prototype
         gemui::Box box;     // CSS box (fractional), from the top left corner of the drawing
         Kind kind = Kind::Dead;
-        std::string label, sub, tip;
+        std::string label, sub, tip;  // engraving (in the layout), role under it ("C#", "Oct -", "Kick"), tooltip
         bool nope = false;  // note out of the chip's range (B0 to C9)
         bool cur = false;   // keypad digit: current octave
         int offset = -1;    // CODEMAP offset (key that plays)
@@ -55,7 +64,7 @@ public:
         int octave = -1;    // keypad digit: chosen octave
     };
 
-    void setKeys(std::vector<Key> keys);
+    void setKeys(std::vector<Key> keys);  // replaces the drawing (KbdWindow::buildKeys)
     const std::vector<Key>& keys() const noexcept { return keys_; }
     const Key* key(std::string_view code) const noexcept;
     // Box of a key on the desktop (the drawing follows the moved window).
@@ -130,11 +139,11 @@ public:
     const gemui::Label& range() const noexcept { return range_; }
 
 private:
-    void build();
-    void wire();
-    void layout();
-    void buildKeys();
-    std::string layoutName() const;
+    void build();      // creates the controls, the legend and the drawing
+    void wire();       // octave buttons, Keep/Follow menu, clicks on the drawing; closing releases every note
+    void layout();     // the octave row, the drawing at (14, 82) in the window, the legend; fits the window to them
+    void buildKeys();  // makes every key of the drawing for the octave, layout and track kind of now
+    std::string layoutName() const;  // the kbdLayout preference as chosen ("auto" included), for the title
     // Key of the drawing that plays `note` at the current octave (tklCodeOf); on a percussion track, the key of its
     // pad.
     std::string codeOf(int note) const;
@@ -146,10 +155,11 @@ private:
     PadSignature padSignature() const;
 
     MainWindow& m_;
+    int mouseNote_ = -1;  // the note of the drawing's key held with the mouse, as played (72)
     Rule top_;  // 2 px border-top of .mixbody
     gemui::Label labOct_{"Octave"};
-    gemui::Button octDn_{"Oct -"}, octUp_{"Oct +"};
-    gemui::Label octV_{"Oct 2"};
+    gemui::Button octDn_{"-"}, octUp_{"+"};  // around "Octave 2"
+    gemui::Label octV_{"Octave 2"};
     gemui::Label labHeld_{"Held notes"};
     gemui::Button heldSel_{"Keep"};
     gemui::Label range_{"", 12};

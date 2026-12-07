@@ -1,6 +1,9 @@
 // STYM2149 — gemui: GEM menu bar and drop-down menus
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of MenuList and MenuBar (Menu.h): layout of the entries (columns), cascading submenus and their
+// delayed closing, painting in the GEM and prototype looks.
 #include "gemui/Menu.h"
 
 #include <algorithm>
@@ -31,6 +34,7 @@ constexpr double kMenuCloseMs = 260, kSubCloseMs = 220;
 // menu that neither hangs from the bar nor is a submenu) has the 2 px shadow. The frame is 2 px, as the
 // buttons' borders (Indus; Devpac's is 1 px).
 constexpr int kGemPx = 16, kGemRowH = 16, kGemFrame = 2, kGemCheck = 16, kGemTrail = 8, kGemGap = 16, kGemShadow = 2;
+constexpr int kSmallPx = 8, kSmallGap = 2;  // the 8x8 text after a label (MenuItem::small)
 
 bool gemLook() noexcept { return !prototypeLook(); }
 int frameW() noexcept { return gemLook() ? kGemFrame : kFrame; }
@@ -42,8 +46,6 @@ const Bitmap kArrow{8, 8, kArrowBits};
 int textW(std::string_view s, int px = kPx) { return int(Font::width(s, px)); }
 
 }  // namespace
-
-const Bitmap& gemArrow() noexcept { return kArrow; }
 
 void pickOnlyWhile(std::vector<MenuItem>& items, const std::function<bool()>& still) {
     for (MenuItem& m : items) {
@@ -93,19 +95,22 @@ int MenuList::contentWidth(const Row& row) const noexcept {
     if (it.separator) return 0;
     if (gemLook()) {
         // Check column, label, then the arrow's character or the shortcut after the gap, and the last character.
-        const std::string label = it.raw ? it.label : uiString(it.label);
+        // The shortcut measured as it is drawn: translated.
+        const std::string label = it.raw ? it.label : uiString(it.label), key = uiString(it.key);
         const RawText raw;
         int c = kGemCheck + textW(label, kGemPx) + kGemTrail;
+        if (!it.small.empty()) c += kSmallGap + textW(it.small, kSmallPx);
         if (!it.sub.empty()) c += kGemGap + kArrow.w;
-        else if (!it.key.empty()) c += kGemGap + textW(it.key, kGemPx);
+        else if (!it.key.empty()) c += kGemGap + textW(key, kGemPx);
         if (it.icon) c += it.icon->w + 8;
         return c;
     }
-    const std::string label = shownLabel(row);
+    const std::string label = shownLabel(row), key = uiString(it.key);
     const RawText raw;
     int c = textW(label);
+    if (!it.small.empty()) c += kSmallGap + textW(it.small, kSmallPx);
     if (!it.sub.empty()) c += kKeyGap + kArrow.w - kKeyPull;
-    else if (!it.key.empty()) c += kKeyGap + textW(it.key) - kKeyPull;
+    else if (!it.key.empty()) c += kKeyGap + textW(key) - kKeyPull;
     if (it.icon) c += it.icon->w + 8;
     return c;
 }
@@ -173,7 +178,7 @@ void MenuList::layoutRows() {
 
 MenuList& MenuList::open(Desktop& d, std::vector<MenuItem> items, int checked, const Box& anchor, bool fromBar,
                          bool columns, bool overAnchor) {
-    d.closePopups();
+    d.closeActivePopups();  // a menu opened in an alert leaves those under the alert
     return place(d, std::move(items), checked, anchor, fromBar, columns, overAnchor);
 }
 
@@ -208,12 +213,17 @@ MenuList& MenuList::place(Desktop& d, std::vector<MenuItem> items, int checked, 
     // GEM: below the bar, the frame one pixel left of the title's cell (Devpac 3); a pop-up with a current choice
     // opens with that entry over its button, the left edges together.
     const Row* cur = nullptr;
-    if (gem && overAnchor && checked >= 0)
+    // A menu marked entry by entry (flagMarks_) opens with its marked entry, a submenu's included, over the button.
+    if (gem && overAnchor && (checked >= 0 || m->flagMarks_))
         for (const Row& r : m->rows_)
-            if (r.pickIndex == checked) cur = &r;
+            if (checked >= 0 ? r.pickIndex == checked : m->items_[size_t(r.item)].marked) {
+                cur = &r;
+                break;
+            }
     if (gem && fromBar) x = anchor.x - fw;
     if (cur) y = std::floor(anchor.y + (anchor.h - cur->r.h) / 2) - fw - cur->r.y;
     if (x + w + shadow > d.width() - 4) x = d.width() - w - shadow - 4;
+    x = std::max(x, std::min(anchor.x - fw, 0.0));  // never off the left edge, but the bar's frame line
     if (cur) y = std::clamp(y, 4.0, std::max(4.0, d.height() - h - shadow - 4));
     else if (y + h + shadow > d.height() - 4) y = std::max(4.0, anchor.y - h - shadow + fw);
     m->setBox({x, y, w, h});
@@ -256,7 +266,7 @@ void MenuList::armClose() {
 void MenuList::closeAll() {
     // Closes this menu and its submenus; a menu opened over other popups leaves them open.
     if (over_) desk_->closePopup(*this);
-    else desk_->closePopups();
+    else desk_->closeActivePopups();
 }
 
 void MenuList::cancelClose() {
@@ -280,6 +290,8 @@ void MenuList::closeSub() {
     desk_->closePopup(*sub_);  // sets sub_ back to null (destructor)
 }
 
+// Opens the submenu of `row` as a new popup of the desktop (closing another submenu first); hovering the row whose
+// submenu is already open only keeps it.
 void MenuList::openSub(int row) {
     if (sub_ && subRow_ == row) {
         cancelSubClose();
@@ -329,6 +341,7 @@ void MenuList::mouseExit() {
     armClose();
 }
 
+// Hover: reverse video on the row, and the cascade follows it (a submenu row opens its submenu, another row closes it).
 void MenuList::mouseMove(const MouseEvent& e) {
     const int row = rowAt(e.pos);
     if (row == hover_) return;
@@ -357,6 +370,7 @@ void MenuList::mouseUp(const MouseEvent& e) {
     activate(row);
 }
 
+// A click on a row: a submenu opens; a plain entry closes the whole cascade, then runs its pick.
 void MenuList::activate(int row) {
     const MenuItem& it = items_[size_t(rows_[size_t(row)].item)];
     if (it.separator || it.disabled) return;
@@ -374,14 +388,14 @@ std::string MenuList::tipAt(Point p) const {
     const int row = rowAt(p);
     if (row < 0) return {};
     const MenuItem& it = items_[size_t(rows_[size_t(row)].item)];
-    return it.disabled ? it.why : std::string();
+    return it.disabled ? it.why : it.tip;
 }
 
 // GEM look: the frame, the shadow of a pop-up, rows of the 8×16 font with the check mark in the first
 // column; a separator and an unavailable entry in dotted grey.
 void MenuList::paintGem(Painter& p) {
     const Rect b = bounds();
-    p.fill(b, colors::kWhite);
+    p.fill(b, colors::kPaper);
     p.frame(b, kGemFrame, colors::kBlack);
     if (shadow_) {
         p.fill({b.right(), b.y + 1, kGemShadow, b.h + 1}, colors::kBlack);
@@ -401,7 +415,7 @@ void MenuList::paintGem(Painter& p) {
         }
         const bool inverse = !it.disabled && (i == hover_ || (sub_ && i == subRow_));
         if (inverse) p.fill(row.r, colors::kBlack);
-        const Color ink = inverse ? colors::kWhite : colors::kBlack;
+        const Color ink = inverse ? colors::kPaper : colors::kBlack;
         if (it.disabled) p.beginOpacity(row.r.intersect(p.clip()), kOpacityButtonOff);
         const bool mark = flagMarks_ ? it.marked : checked_ >= 0 && row.pickIndex == checked_;
         const int top = row.r.y + (row.r.h - kGemRowH) / 2, base = top + ascent;
@@ -409,13 +423,19 @@ void MenuList::paintGem(Painter& p) {
         if (mark) p.textAt("✓", row.r.x + 2, base, kGemPx, ink);
         int x = row.r.x + kGemCheck;
         if (it.icon) {
-            p.bitmap(*it.icon, x, row.r.y + (row.r.h - it.icon->h) / 2, ink);
+            const int iy = row.r.y + (row.r.h - it.icon->h) / 2;
+            if (it.swatch) {
+                p.fill({x, iy, it.icon->w, it.icon->h}, it.swatchColor);
+                p.frame({x, iy, it.icon->w, it.icon->h}, 1, ink);
+            } else p.bitmap(*it.icon, x, iy, ink);
             x += it.icon->w + 8;
         }
         {
             const std::string label = it.raw ? it.label : uiString(it.label);
             const RawText raw;
             p.textAt(label, x, base, kGemPx, ink);
+            if (!it.small.empty())
+                p.text(it.small, x + textW(label, kGemPx) + kSmallGap, top + (kGemRowH - 8) / 2, kSmallPx, ink);
         }
         // The arrow or the shortcut ends one character before the right edge.
         const int right = row.r.right() - kGemTrail;
@@ -425,13 +445,14 @@ void MenuList::paintGem(Painter& p) {
     }
 }
 
+// The prototype's menu (gemshot's scenes); paintGem draws the GEM one, the default.
 void MenuList::paint(Painter& p) {
     if (gemLook()) {
         paintGem(p);
         return;
     }
     const Rect b = bounds();
-    p.fill(b, colors::kWhite);
+    p.fill(b, colors::kPaper);
     p.frame(b, kFrame, colors::kBlack);
     for (int i = 0; i < int(rows_.size()); ++i) {
         const Row& row = rows_[size_t(i)];
@@ -443,14 +464,17 @@ void MenuList::paint(Painter& p) {
         const bool inverse = !it.disabled && (i == hover_ || (sub_ && i == subRow_));
         if (it.disabled) p.beginOpacity(row.r.intersect(p.clip()), kOpacityButtonOff);
         if (inverse) p.fill(row.r, colors::kBlack);
-        const Color ink = inverse ? colors::kWhite : colors::kBlack;
+        const Color ink = inverse ? colors::kPaper : colors::kBlack;
         // Text at the exact position of the box (fractional below a button at a half pixel), rounded frames; a column
         // starts from the sum of the widths of those before it.
         const double colX = box().x + 2 + row.colX;
         double x = colX + kPadX;
         int top = row.r.y + kPadY;
         if (it.icon) {
-            p.bitmap(*it.icon, snap(x), top, ink);
+            if (it.swatch) {
+                p.fill({snap(x), top, it.icon->w, it.icon->h}, it.swatchColor);
+                p.frame({snap(x), top, it.icon->w, it.icon->h}, 1, ink);
+            } else p.bitmap(*it.icon, snap(x), top, ink);
             x += it.icon->w + 8;
             top += (it.icon->h - kPx) / 2;
         }
@@ -458,6 +482,7 @@ void MenuList::paint(Painter& p) {
             const std::string label = shownLabel(row);
             const RawText raw;
             p.text(label, x, top, kPx, ink);
+            if (!it.small.empty()) p.text(it.small, x + textW(label) + kSmallGap, top + (kPx - 8) / 2, kSmallPx, ink);
         }
         // Arrow or shortcut right-aligned 6 px into the right padding (kKeyPull); the arrow centred on the text line.
         const double right = colX + row.colW - kPadX + kKeyPull;
@@ -479,8 +504,16 @@ int MenuBar::addTitle(std::string text, const Bitmap* icon) {
     e.text = std::move(text);
     e.icon = icon;
     entries_.push_back(std::move(e));
+    order_.push_back(int(entries_.size()) - 1);
     layout();
     return int(entries_.size()) - 1;
+}
+
+void MenuBar::placeTitleAfter(int title, int after) {
+    order_.erase(std::remove(order_.begin(), order_.end(), title), order_.end());
+    const auto at = std::find(order_.begin(), order_.end(), after);
+    order_.insert(at == order_.end() ? at : at + 1, title);
+    layout();
 }
 
 int MenuBar::addIndicator(std::string text) {
@@ -504,6 +537,14 @@ void MenuBar::setIndicator(int index, std::string text, bool inverse) {
 
 void MenuBar::setIndicatorTip(int index, std::string tip) { entries_[size_t(index)].tip = std::move(tip); }
 
+void MenuBar::setTitleShown(int title, bool shown) {
+    Entry& e = entries_[size_t(title)];
+    if (e.hidden == !shown) return;
+    e.hidden = !shown;
+    layout();
+    repaint();
+}
+
 int MenuBar::height() noexcept { return prototypeLook() ? kHeight : kGemHeight; }
 
 // .menubar: 8 px padding at both ends; each entry is its 16 px text (or icon) with 10 px on either side, as high as
@@ -514,8 +555,12 @@ void MenuBar::layout() {
     const bool gem = !prototypeLook();
     const int pad = gem ? 8 : 10, h = height() - (gem ? 1 : 2);
     int x = b.x + (gem ? 16 : 8);
-    for (Entry& e : entries_) {
-        if (e.indicator) continue;
+    for (const int k : order_) {
+        Entry& e = entries_[size_t(k)];
+        if (e.hidden) {
+            e.r = {x, b.y, 0, 0};
+            continue;
+        }
         const int w = (e.icon ? e.icon->w : textW(e.text, 16)) + 2 * pad;
         e.r = {x, b.y, w, h};
         x += w;
@@ -523,6 +568,10 @@ void MenuBar::layout() {
     int right = b.right() - 8;
     for (auto it = entries_.rbegin(); it != entries_.rend(); ++it) {
         if (!it->indicator) continue;
+        if (it->hidden) {
+            it->r = {right, b.y, 0, 0};
+            continue;
+        }
         const int w = textW(it->text, 16) + 2 * pad;
         it->r = {right - w, b.y, w, h};
         right -= w;
@@ -535,9 +584,10 @@ int MenuBar::entryAt(Point p) const noexcept {
     return -1;
 }
 
+// The title stays in reverse video while its menu is open; onClosed puts it back.
 void MenuBar::openTitle(int title) {
     Desktop* d = desktop();
-    if (!d || !onTitle || title < 0 || entries_[size_t(title)].indicator) return;
+    if (!d || !onTitle || title < 0 || entries_[size_t(title)].indicator || entries_[size_t(title)].hidden) return;
     std::vector<MenuItem> items = onTitle(title);
     MenuList& m = MenuList::open(*d, std::move(items), kNoMarks, boxOf(entries_[size_t(title)].r), true);
     // The previous menu (if there was one) has just been closed: its callback has set open_ back to -1.
@@ -582,31 +632,34 @@ std::string MenuBar::tipAt(Point p) const {
     return i < 0 ? std::string() : entries_[size_t(i)].tip;
 }
 
+// GEM bar (19 px, 1 px rule) in the default look, the prototype's 26 px bar otherwise.
 void MenuBar::paint(Painter& p) {
     const Rect b = bounds();
     if (!prototypeLook()) {
         // GEM (Devpac 3): white above a 1 px rule; an open title in reverse video from one pixel inside its cell's
         // left, top and right edges down to the rule, the text from the cell's second row.
-        p.fill({b.x, b.y, b.w, kGemHeight - 1}, colors::kWhite);
+        p.fill({b.x, b.y, b.w, kGemHeight - 1}, colors::kPaper);
         p.fill({b.x, b.y + kGemHeight - 1, b.w, 1}, colors::kBlack);
         const int base = b.y + 1 + int(std::lround(Font::ascent(16)));
         for (int i = 0; i < int(entries_.size()); ++i) {
             const Entry& e = entries_[size_t(i)];
+            if (e.hidden) continue;
             const bool inverse = i == open_ || e.inverse;
             if (inverse) p.fill({e.r.x + 1, e.r.y + 1, e.r.w - 2, e.r.h - 1}, colors::kBlack);
-            const Color ink = inverse ? colors::kWhite : colors::kBlack;
+            const Color ink = inverse ? colors::kPaper : colors::kBlack;
             if (e.icon) p.bitmap(*e.icon, e.r.x + 8, e.r.y + (e.r.h - e.icon->h) / 2, ink);
             else p.textAt(e.text, e.r.x + 8, base, 16, ink);
         }
         return;
     }
-    p.fill({b.x, b.y, b.w, kHeight - 2}, colors::kWhite);
+    p.fill({b.x, b.y, b.w, kHeight - 2}, colors::kPaper);
     p.fill({b.x, b.y + kHeight - 2, b.w, 2}, colors::kBlack);
     for (int i = 0; i < int(entries_.size()); ++i) {
         const Entry& e = entries_[size_t(i)];
+        if (e.hidden) continue;
         const bool inverse = i == open_ || e.inverse;
         if (inverse) p.fill(e.r, colors::kBlack);
-        const Color ink = inverse ? colors::kWhite : colors::kBlack;
+        const Color ink = inverse ? colors::kPaper : colors::kBlack;
         // After the 10 px left padding; text 4 px from the top for titles and indicators alike, an icon 5 px.
         if (e.icon) p.bitmap(*e.icon, e.r.x + 10, e.r.y + 5, ink);
         else p.text(e.text, e.r.x + 10, e.r.y + 4, 16, ink);

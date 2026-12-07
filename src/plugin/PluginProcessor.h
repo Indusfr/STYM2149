@@ -1,5 +1,5 @@
 // STYM2149 — plugin: JUCE audio processor (MIDI instrument)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // JUCE wrapper of the JUCE-free core (plugincore): host parameters built from the table, output buses, MIDI, state.
@@ -15,6 +15,10 @@
 // message thread of the plugin's own): the timer is a separate object, detached on destruction (ServiceTimer).
 // clap_properties (clap-juce-extensions) says whether the instance is a CLAP: after a state is read back, only the
 // CLAP must ask the host to read the parameter values again.
+// Quick map of the threads of the public functions below: AUDIO THREAD = processBlock only (and parameterChangedByMidi,
+// which the Driver calls from inside it); everything else is message thread (editor, timer) or a host thread, as each
+// comment says. The functions marked noexcept that touch a FIFO or an atomic are the lock-free ones; those that take
+// controlLock_ may block briefly but are never called by the audio thread.
 #pragma once
 #include <juce_audio_processors/juce_audio_processors.h>
 #include <clap-juce-extensions/clap-juce-extensions.h>
@@ -25,72 +29,113 @@
 #include <memory>
 #include <mutex>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include "plugincore/Driver.h"
 #include "plugincore/MidiLearn.h"
 #include "plugincore/MidiMonitor.h"
+#include "plugincore/Offline.h"
 #include "plugincore/EngineStatus.h"
+#include "pluginui/Host.h"
 #include "pluginui/Session.h"
+
+// STYM2149 Synth: its target defines STYM_SYNTH_APP=1, the others leave it at 0.
+#ifndef STYM_SYNTH_APP
+#define STYM_SYNTH_APP 0
+#endif
 
 namespace stym::plugin {
 
-class ServiceTimer;
+class ServiceTimer;  // the 30 Hz message-thread timer (PluginProcessor.cpp)
 
+// The AudioProcessor of every format (VST3, AU, CLAP, LV2, standalone). Owns the Driver (which owns the engine), the
+// lock-free queues to and from the editor, the non-automatable state and the editor session. Created and destroyed by
+// the host, possibly off JUCE's message thread (see above).
 class StymProcessor final : public juce::AudioProcessor,
                             public clap_juce_extensions::clap_properties,
                             private ParamListener {
 public:
     // Output buses: main stereo, then one mono output per track and per chip, disabled by default. Bus
-    // indices: 0 main, 1-32 tracks, 33-34 chips (1-16 and 17-18 in earlier versions).
+    // indices: 0 main, 1-64 tracks, 65-80 chips (1-16 and 17-18 earlier).
     static constexpr int kTrackBusFirst = 1;
     static constexpr int kChipBusFirst = kTrackBusFirst + kTracks;
-    static constexpr int kBusCount = kChipBusFirst + 2;
+    static constexpr int kBusCount = kChipBusFirst + ymengine::kMaxChips;  // a mono bus per chip
 
     StymProcessor();
     ~StymProcessor() override;
 
+    // JUCE overrides asked by the host on any thread: name, MIDI capabilities, tail (2 s, the longest ADSR release).
     const juce::String getName() const override;
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
     bool isMidiEffect() const override { return false; }
     double getTailLengthSeconds() const override;
 
+    // Host thread: only the layout of makeBuses.
     bool isBusesLayoutSupported(const BusesLayout& layouts) const override;
+    // Host thread, audio stopped; allocates.
     void prepareToPlay(double sampleRate, int maximumExpectedSamplesPerBlock) override;
     void releaseResources() override;
+    // AUDIO THREAD: no allocation, no lock, no system call. Reads parameters and MIDI, renders through Driver::process,
+    // publishes the engine status.
     void processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) override;
     using juce::AudioProcessor::processBlock;
 
     bool hasEditor() const override { return true; }
-    juce::AudioProcessorEditor* createEditor() override;
+    juce::AudioProcessorEditor* createEditor() override;  // message thread: a new StymEditor
 
-    int getNumPrograms() override { return 1; }
-    int getCurrentProgram() override { return 0; }
-    void setCurrentProgram(int) override {}
-    const juce::String getProgramName(int) override { return "Default"; }
+    // Programs of the host: Init, then the factory sounds (FactoryPatches.h). Choosing one loads its sound into
+    // the focused track, on the message thread (serviceMessageThread) whatever thread the host calls from; the program
+    // chosen is kept with the state, so that a host that sets it again after reading the state loads nothing.
+    int getNumPrograms() override;
+    int getCurrentProgram() override { return program_.load(std::memory_order_acquire); }
+    void setCurrentProgram(int index) override;
+    const juce::String getProgramName(int index) override;
     void changeProgramName(int, const juce::String&) override {}
+    // The editor loaded program `index` into the focused track itself (Patches window, Edit > Previous / Next sound,
+    // Init sound): the host shows it, without loading it again. Message thread.
+    void programLoaded(int index);
 
+    // Host state (plugincore/State.h): any host thread, under controlLock_; setStateInformation also notifies the
+    // parameters and publishes a new snapshot.
     void getStateInformation(juce::MemoryBlock& dest) override;
     void setStateInformation(const void* data, int size) override;
+    // A state already decoded (on the heap): what setStateInformation does once it is read.
+    void applyState(const DecodeResult& r);
 
     // Plain values of all the parameters (any thread).
     ParamValues currentValues() const;
     // Work of the message thread (called by the timer; public for the tests).
     void serviceMessageThread();
     juce::RangedAudioParameter& parameter(int index) const { return *params_[size_t(index)]; }
-    const Driver& driver() const { return driver_; }
+    const Driver& driver() const { return driver_; }  // read-only view for the editor and the tests
 
     // Editor, message thread.
     // Non-automatable state: version number (changes on every modification, state read back included), copy,
     // modification (brought back into the ranges, then published to the audio thread).
     uint64_t extrasVersion() const noexcept { return extrasVersion_.load(std::memory_order_acquire); }
+    uint64_t stateLoads() const noexcept { return stateLoads_.load(std::memory_order_acquire); }
     NonParamState extras() const;
+    // Reads the state where it is, under the lock, without a copy of its hundreds of kilobytes: for one slot
+    // or one track.
+    void readExtras(const std::function<void(const NonParamState&)>& read) const;
     void editExtras(const std::function<void(NonParamState&)>& edit);
+    // Message thread: the player switched to pattern idx. The state's current pattern and bank shown follow it
+    // in place, without the copy, the sanitizing and the snapshot of editExtras (16 to 21 ms on each pattern of a Song
+    // played, measured 21/11/2026): the audio thread does not read them during playback (Driver::applySnapshotData
+    // selects state.seq.current only for a new project, fillSequence ignores them), so nothing is published. False,
+    // nothing done, if idx is not a pattern in use (applied would create it: the snapshot must then carry it).
+    bool followPattern(int idx);
     // On-screen playing (MidiEvent::screen), played at the start of the next block. A single writer (the editor).
     void pushScreenMidi(uint8_t status, uint8_t data1, uint8_t data2) noexcept;
     // Sequencer command (Play, Stop, pattern, preview of a step), through the same queue as on-screen playing.
     void pushSeqCommand(UiCommand command, uint8_t a = 0, uint8_t b = 0, uint8_t c = 0) noexcept;
+    // Two commands that only make sense together (an instrument, then the note that previews it): both are queued, or
+    // neither when the queue has room for only one. Returns false when they were dropped.
+    bool pushSeqCommandPair(const std::array<uint8_t, 4>& first, const std::array<uint8_t, 4>& second) noexcept;
+    // The same for three (a sample's frames, then its preview).
+    bool pushSeqCommands(std::initializer_list<std::array<uint8_t, 4>> commands) noexcept;
     // A MIDI input of the standalone application is gone: the keys held are released, in the engine and on
     // the editor's keyboard (a CC 123 among the host notes).
     void releaseMidiKeys() noexcept { pushSeqCommand(UiCommand::KeysOff); }
@@ -98,24 +143,28 @@ public:
     // false when none is left. A single reader. Full queue (editor closed): the following ones are lost; the editor
     // empties it when it opens.
     bool popHostNote(std::array<uint8_t, 3>& message) noexcept;
-    void dropHostNotes() noexcept;
+    void dropHostNotes() noexcept;  // empties the queue (editor opening)
     // MIDI monitor: every message received from the host but the MIDI clock and active sensing, a SysEx as its
     // first data bytes and its length; a single reader, the same queue rules as the host notes.
     bool popMonitorMidi(MonitorMessage& message) noexcept;
-    void dropMonitorMidi() noexcept;
+    void dropMonitorMidi() noexcept;  // empties the queue (editor opening)
     // MIDI learn: map from the preferences (JSON text of midiMap), read when the plugin is created so that
     // the learned CCs and notes are caught even with the editor closed; keys and armed control given by the editor;
     // caught messages, for the editor (a single reader, full queue: the following ones are lost, the editor empties it
     // when it opens).
-    void setMidiMap(std::string_view json);
+    void setMidiMap(std::string_view json);  // message thread (or the creation of the plugin); allocates
+    // Editor open or closed: while it is closed, the learned sliders that write a host parameter move it here
+    // (serviceMessageThread), with the user's map (its JSON text, the one the editor last saved) and the project's.
+    void setEditorOpen(bool open, std::string_view globalMap = {});
+    bool editorOpen() const noexcept { return editorOpen_; }
     void setMidiCapture(const MidiKeys& keys, bool armed) noexcept { capture_.set(keys, armed); }
     void disarmMidiLearn() noexcept { capture_.disarm(); }
     bool popLearnMidi(std::array<uint8_t, 3>& message) noexcept;
-    void dropLearnMidi() noexcept;
+    void dropLearnMidi() noexcept;  // empties the queue (editor opening)
     // Register recorder, editor: arming on a chip, stop (Driver), take kept with the project (header and
     // number of frames), clearing. A take finished by the audio thread is collected by the message thread's timer; a
     // take without frames does not replace the previous one.
-    bool armRecorder(int chip);
+    bool armRecorder(int chip);  // message thread; false when the driver cannot arm (no frames buffer)
     void disarmRecorder() { driver_.disarmRecorder(); }
     // Summary of the kept take for the Recorder window: number of frames, replay tick rate (Hz) and chip (0 or 1).
     struct TakeInfo {
@@ -124,16 +173,54 @@ public:
     };
     TakeInfo takeInfo() const;
     RegisterTake recordedTake() const;  // copy of the kept take (export)
-    void clearTake();
+    void clearTake();  // message thread; forgets the kept take
     // YM Player, message thread: file read then loaded, stopped (alert of the refusal, empty if it is
     // loaded), project played instead, playback, back to the start, subsong, closing.
+    // Error text of the refusal; empty when loaded.
     std::string loadYm(std::span<const uint8_t> bytes, std::string fileName);
-    void playProject(const ParamValues& values, const NonParamState& extras, bool song, std::string name);
-    void ymPlay(bool on);
-    void ymRewind();
-    void ymSubsong(int subsong);
-    void ymClose();
-    // Whole project replaced from the editor (File > Load > Preset): parameters changed by gestures,
+    void playProject(const ParamValues& values, const NonParamState& extras, bool song, std::string name,
+                     PlayerFileTags tags = {});
+    // The YM Player commands below: message thread. Most take controlLock_ (the driver's message side shares state with
+    // prepare and the loads); those marked as atomics do not.
+    void ymPlay(bool on);  // play or pause
+    void ymApart(bool on);  // Listen of the subsong box, kept out of the displays
+    void ymBorrow(bool on);  // the music of the Information box (Host::ymBorrow)
+    void ymRewind();  // back to the start of the subsong
+    void ymSubsong(int subsong);  // 1-based
+    void ymClose();  // unloads the tune or project and stops its measure
+    void ymLoop(bool on);  // Loop and Rewind / Fast Forward
+    void ymSkip(int d);  // Rewind (d < 0) or Fast Forward (d > 0) by d entries
+    void ymCrossfade(double seconds);  // the next load
+    // Atomics, from the sample rate that prepare sets under controlLock_.
+    void ymFadeOut(double seconds) {
+        const std::lock_guard<std::mutex> lock(controlLock_);
+        driver_.ymFadeOut(seconds);
+    }
+    void ymFadeIn(double seconds) {
+        const std::lock_guard<std::mutex> lock(controlLock_);
+        driver_.ymFadeIn(seconds);
+    }
+    void ymVolume(float gain) noexcept { driver_.ymVolume(gain); }  // an atomic
+    void ymMonitor(int model) noexcept { driver_.ymMonitor(model); }  // an atomic
+    void ymVoiceMute(uint8_t mask) noexcept { driver_.ymVoiceMute(mask); }  // Player voice mutes
+    void ymTrackMutes(uint64_t tracks, uint64_t channels) noexcept { driver_.ymTrackMutes(tracks, channels); }
+    void ymDmaScopeTracks(uint64_t tracks) noexcept { driver_.ymDmaScopeTracks(tracks); }
+    void focusScope(int track) noexcept { driver_.focusScope(track); }
+    // Player stereo width
+    void ymStereo(int percent, int layout) noexcept { driver_.ymStereo(percent, layout); }
+    // Message thread, under controlLock_: postYm shares the YM mailbox with prepare and the loads.
+    void ymVbl(int preset) {
+        const std::lock_guard<std::mutex> lock(controlLock_);
+        driver_.ymVbl(preset);
+    }
+    void ymSpeedCenti(int centi, bool follows);  // hundredths of a percent
+    void ymSeek(uint32_t frame);  // position slider of the YM PLAYER window
+    // Length of the project played, measured on a thread of its own after playProject (measureProject):
+    // frames of one pass at 50 Hz, 0 while it is unknown or for another project.
+    uint32_t projectFrames(const Driver::PlayerProject* project) const;
+    // Export of the YM PLAYER window: the tune or project loaded, with a copy of the current settings.
+    pluginui::Host::YmExportJob ymExportJob();
+    // Whole project replaced from the editor (File > Load > Project): parameters changed by gestures,
     // non-automatable state taken like a state read back; the recorder's take is kept.
     void loadProject(const ParamValues& values, const NonParamState& extras);
     // Default sequencer clock: Host sync in a host, Free run in Standalone.
@@ -141,6 +228,8 @@ public:
     // Engine status: true if a new one arrived since the previous call (read in engineStatus()). One reader.
     bool updateEngineStatus() noexcept { return engineStatus_.update(); }
     const EngineStatus& engineStatus() const noexcept { return engineStatus_.latest(); }
+    const EngineStatusTap& statusTap() const noexcept { return engineStatus_; }  // its live ring
+    void resetLoudness() noexcept { engineStatus_.resetLoudness(); }  // the Mixer's LUFS
     // Editor state (tools, view, undo, open windows): survives the closing of the plugin window, is not saved with
     // the project (pluginui/Session.h).
     pluginui::EditorSession& editorSession() noexcept { return session_; }
@@ -153,23 +242,52 @@ private:
     // Non-automatable state read back (host state, preset): everything is rebuilt, the engine takes the current
     // pattern again; take: the recorder's take read back (nullptr: kept).
     void applyExtras(const NonParamState& extras, const RegisterTake* take, bool hasSequencer);
-    void collectTake();             // message thread
-    uint32_t enabledTrackOutputs() const;
+    void collectTake();             // message thread: takes a finished take from the driver into take_
+    uint64_t enabledTrackOutputs() const;  // bit t: the host enabled track t's output bus
 
-    std::array<juce::RangedAudioParameter*, kParamCount> params_{};
-    Driver driver_;
-    std::shared_ptr<ServiceTimer> serviceTimer_;
+    std::array<juce::RangedAudioParameter*, kParamCount> params_{};  // JUCE owns the parameters; indexed like the table
+    Driver driver_;  // the core: engine, snapshots, mailboxes (plugincore/Driver.h)
+    std::shared_ptr<ServiceTimer> serviceTimer_;  // shared so that ~StymProcessor can hand it to the message thread
+
+    // Length of the project played: the measuring thread (one at a time; a new project cancels it) and its
+    // result, for the project it measured.
+    void measureProject(std::shared_ptr<const Driver::PlayerProject> project);
+    void stopMeasure();
+    std::thread measure_;  // the length worker, joined by stopMeasure
+    std::atomic<bool> measureCancel_{false};  // asks the length worker to stop
+    // What the YM Player held when the Information box borrowed it.
+    struct Borrowed {
+        bool on = false;
+        std::shared_ptr<const YmTune> tune;
+        std::shared_ptr<const Driver::PlayerProject> project;
+        int subsong = 1;
+        uint64_t frame = 0;
+        bool loop = false, follows = false;
+        int speedCenti = 10000;
+    };
+    Borrowed borrowed_;  // message thread
+    mutable std::mutex lengthLock_;  // guards measured_ and length_ (worker → message thread)
+    std::shared_ptr<const Driver::PlayerProject> measured_;  // the project length_ belongs to
+    ProjectLength length_;  // its measured length
 
     // Audio thread.
     ParamValues values_{};      // plain values of the block, read from the host parameters at its start
+    // The last normalised value read from each host parameter (its bits; NaN bits at first: none yet) and its plain
+    // value, clamped: a parameter that has not moved is not converted again at each block.
+    std::array<uint32_t, kParamCount> lastNorm_ = [] {
+        std::array<uint32_t, kParamCount> a{};
+        a.fill(0x7fc00001u);  // a NaN that getValue() does not return
+        return a;
+    }();
+    std::array<float, kParamCount> lastPlain_{};
     std::vector<MidiEvent> midi_;  // events of the block: 4096 reserved by the constructor, never grown
-    uint32_t preparedOutputs_ = 0;  // track outputs enabled at prepareToPlay (bit t = track t); the others stay silent
+    uint64_t preparedOutputs_ = 0;  // track outputs enabled at prepareToPlay (bit t = track t); the others stay silent
     std::vector<float> click_;  // metronome of the block, as long as the longest block announced
 
     // On-screen playing, from the editor to the audio thread.
     juce::AbstractFifo screenFifo_{256};
     std::array<std::array<uint8_t, 4>, 256> screenBuffer_{};  // command (UiCommand), then 3 bytes
-    EngineStatusTap engineStatus_;
+    EngineStatusTap engineStatus_;  // audio thread → editor (triple buffer)
     // Host notes, from the audio thread to the editor.
     juce::AbstractFifo hostNoteFifo_{256};
     std::array<std::array<uint8_t, 3>, 256> hostNoteBuffer_{};
@@ -178,6 +296,22 @@ private:
     std::array<MonitorMessage, 256> monitorBuffer_{};
     // MIDI learn: messages caught for the editor (neither engine nor host notes).
     MidiCapture capture_;
+    // MIDI learn with the editor closed, on the message thread: the user's map (JSON), the map in use (the
+    // user's and the project's merged), what each binding remembers, the decoder of NRPNs and 14-bit CCs, the project
+    // map it was built with.
+    void rebuildClosedMap();
+    void applyClosedMidi(const std::array<uint8_t, 3>& message);
+    std::string globalMap_;
+    MidiMap closedMap_;
+    // The map with the editor closed and what it was built from: set by createPluginFilter on any host thread while the
+    // service timer may already read it on the message thread (bug review 26/11/2026).
+    std::recursive_mutex closedLock_;
+    std::vector<MidiFollow> closedFollow_;
+    MidiDecoder closedDecoder_;
+    std::string closedProject_;
+    uint8_t closedFirst_ = 0;
+    uint64_t closedExtras_ = 0;
+    bool editorOpen_ = false;
     juce::AbstractFifo learnFifo_{256};
     std::array<std::array<uint8_t, 3>, 256> learnBuffer_{};
 
@@ -189,10 +323,14 @@ private:
     // the audio thread redoes the costly parts (Chipdrum kit, current pattern) only when theirs changes; it compares
     // the buffers of the samples. extrasVersion_ tells the editor, without the lock, that the state changed.
     mutable std::mutex controlLock_;
-    NonParamState extras_;
-    uint64_t kitVersion_ = 1;
+    NonParamState extras_;  // the non-automatable state; the audio thread only sees snapshots of it
+    uint64_t kitVersion_ = 1;  // bumped when the Chipdrum kit changes (the audio thread then rebuilds it)
     uint64_t patternSerial_ = 1;  // the engine takes the state's current pattern (preparation, state read back)
     std::atomic<uint64_t> extrasVersion_{1};
+    std::atomic<uint64_t> stateLoads_{0};  // states applied by applyState
+    // Program shown by the host and program asked for by it, loaded by the next serviceMessageThread (-1: none).
+    std::atomic<int> program_{0}, pendingProgram_{-1};
+    void applyProgram(int index);  // message thread: loads program index into the focused track
     RegisterTake take_;  // last take of the recorder, under controlLock_
 
     pluginui::EditorSession session_;  // message thread

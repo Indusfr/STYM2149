@@ -1,5 +1,5 @@
 // STYM2149 — plugin: build identifier
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Written by CMake into BuildId.cpp (from BuildId.cpp.in): the number of the CI run that compiled the plugin and the

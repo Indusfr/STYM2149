@@ -1,6 +1,8 @@
 // STYM2149 — plugincore: memory of the Atari for the samples
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of SteMemory.h.
 #include "plugincore/SteMemory.h"
 
 #include <algorithm>
@@ -25,8 +27,8 @@ uint64_t dmaBytes(const NonParamState& s, int k) noexcept {
 SteMemory steMemory(const NonParamState& s, ymengine::VoiceMode mode, bool ste) noexcept {
     SteMemory m;
     m.limited = !ymengine::studioMode(mode);
-    // 2x3ch plays two Ataris: each brings its memory (Indus, 30/10/2026 02:49).
-    m.budget = steSampleBudget(s.steRam) * (mode == ymengine::VoiceMode::Dual3 ? 2u : 1u);
+    // 2x3ch plays two Ataris: each brings its memory (Indus, 30/10/2026 02:49); N chips, N Ataris.
+    m.budget = steSampleBudget(s.steRam) * uint32_t(std::max(1, ymengine::chipsOf(mode)));
     bool full = false;  // a sample did not fit: those after it are silent too
     auto count = [&](uint64_t bytes, auto& muted, int k) {
         if (!bytes) return;

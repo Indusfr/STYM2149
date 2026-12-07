@@ -1,0 +1,127 @@
+# STYM2149 — macOS build and validation on GitHub's hosted Mac runners.
+# Programming: Pascal 'Indus' Nowak (with Claude's help).
+# Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+#
+# Runs only in the public repository (Indusfr/STYM2149), where the hosted runners are free.
+# In any other copy of the repository the jobs are skipped.
+# Universal binaries (arm64 + x86_64), macOS 11 and later. Signed ad hoc: not notarised.
+name: macOS
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  plugin:
+    name: Plugin macOS universal (AU, VST3, VST2, CLAP, AAX, Standalone)
+    if: github.repository == 'Indusfr/STYM2149'
+    runs-on: macos-14
+    env:
+      ARTEFACTS: build/src/plugin/STYM2149_artefacts/Release
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure (pinned JUCE and clap-juce-extensions)
+        run: >
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSTYM_BUILD_PLUGIN=ON
+          "-DCMAKE_OSX_ARCHITECTURES=arm64;x86_64" -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          -DSTYM_BUILD_NUMBER=${{ github.run_number }}
+          -DSTYM_BUILD_COMMIT=${{ github.event.pull_request.head.sha || github.sha }}
+
+      - name: Build
+        run: cmake --build build --config Release --parallel --target STYM2149_AU STYM2149_VST3 STYM2149_VST STYM2149_AAX STYM2149_CLAP STYM2149_Standalone
+
+      - name: Universal binaries
+        run: |
+          for bin in "$ARTEFACTS"/AU/STYM2149.component/Contents/MacOS/STYM2149 \
+                     "$ARTEFACTS"/VST3/STYM2149.vst3/Contents/MacOS/STYM2149 \
+                     "$ARTEFACTS"/VST/STYM2149.vst/Contents/MacOS/STYM2149 \
+                     "$ARTEFACTS"/CLAP/STYM2149.clap/Contents/MacOS/STYM2149 \
+                     "$ARTEFACTS"/Standalone/STYM2149.app/Contents/MacOS/STYM2149; do
+            lipo -info "$bin"
+            lipo "$bin" -verify_arch arm64 x86_64
+          done
+
+      # Ad hoc signing: enough for the validators and for a local install (no Apple Developer certificate).
+      - name: Ad hoc signing
+        run: |
+          for b in AU/STYM2149.component VST3/STYM2149.vst3 VST/STYM2149.vst CLAP/STYM2149.clap AAX/STYM2149.aaxplugin Standalone/STYM2149.app; do
+            codesign --force --deep -s - "$ARTEFACTS/$b"
+          done
+
+      # The AU must be installed to be found by auval.
+      - name: auval
+        run: |
+          mkdir -p ~/Library/Audio/Plug-Ins/Components
+          cp -R "$ARTEFACTS/AU/STYM2149.component" ~/Library/Audio/Plug-Ins/Components/
+          killall -9 AudioComponentRegistrar || true
+          auval -strict -v aumu Stym Inds
+
+      - name: pluginval 1.0.4
+        run: |
+          curl -fsSL -o pluginval.zip "https://github.com/Tracktion/pluginval/releases/download/v1.0.4/pluginval_macOS.zip"
+          unzip -q pluginval.zip -d pluginval-bin
+          echo "PLUGINVAL=$PWD/pluginval-bin/pluginval.app/Contents/MacOS/pluginval" >> "$GITHUB_ENV"
+
+      - name: pluginval level 10 (VST3 and AU)
+        run: |
+          for path in "$ARTEFACTS/VST3/STYM2149.vst3" "$HOME/Library/Audio/Plug-Ins/Components/STYM2149.component"; do
+            echo "::group::pluginval $path"
+            "$PLUGINVAL" --strictness-level 10 --timeout-ms 300000 --output-dir pluginval-logs --validate "$path"
+            echo "::endgroup::"
+          done
+
+      - name: clap-validator cache
+        id: clapval-cache
+        uses: actions/cache@v4
+        with:
+          path: clap-validator-bin
+          key: clap-validator-0.4.1-152b982-rust-1.97.0-${{ runner.os }}-${{ runner.arch }}
+
+      - name: Build clap-validator 0.4.1
+        if: steps.clapval-cache.outputs.cache-hit != 'true'
+        run: |
+          rustup toolchain install 1.97.0 --profile minimal
+          cargo +1.97.0 install --locked --root clap-validator-bin clap-validator \
+            --git https://github.com/free-audio/clap-validator --rev 152b9823e992d782c5c1fd33bca0295478b919aa
+
+      - name: clap-validator
+        run: clap-validator-bin/bin/clap-validator validate "$ARTEFACTS/CLAP/STYM2149.clap"
+
+      # Downloadable package: the bundles, kept with ditto so that signatures and links survive.
+      - name: Package
+        run: |
+          mkdir -p package/STYM2149-macOS
+          for b in AU/STYM2149.component VST3/STYM2149.vst3 VST/STYM2149.vst CLAP/STYM2149.clap AAX/STYM2149.aaxplugin Standalone/STYM2149.app; do
+            ditto "$ARTEFACTS/$b" "package/STYM2149-macOS/$(basename "$b")"
+          done
+          cp LICENSE package/STYM2149-macOS/
+          # The manual (Markdown and PDF) and the man pages.
+          mkdir -p package/STYM2149-macOS/docs package/STYM2149-macOS/man/man1 package/STYM2149-macOS/man/fr/man1
+          cp docs/MANUAL.md docs/MANUAL.fr.md docs/MANUAL.pdf docs/MANUAL.fr.pdf package/STYM2149-macOS/docs/
+          cp docs/man/stym2149.1 package/STYM2149-macOS/man/man1/
+          cp docs/man/fr/stym2149.1 package/STYM2149-macOS/man/fr/man1/
+          ditto -c -k --keepParent package/STYM2149-macOS STYM2149-macOS-universal.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STYM2149-macOS-universal
+          path: STYM2149-macOS-universal.zip
+
+      - name: pluginval logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pluginval-macOS
+          path: pluginval-logs
+          if-no-files-found: ignore

@@ -1,0 +1,91 @@
+{
+  "format": 1,
+  "id": "akai-apc-mini-mk2",
+  "name": "APC mini mk2",
+  "vendor": "Akai",
+  "ports": {
+    "in": [
+      "APC mini mk2"
+    ],
+    "out": [
+      "APC mini mk2"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC48",
+      "id": "mixFad0",
+      "range": true
+    },
+    {
+      "key": "CC49",
+      "id": "mixFad1",
+      "range": true
+    },
+    {
+      "key": "CC50",
+      "id": "mixFad2",
+      "range": true
+    },
+    {
+      "key": "CC51",
+      "id": "mixFad3",
+      "range": true
+    },
+    {
+      "key": "CC52",
+      "id": "mixFad4",
+      "range": true
+    },
+    {
+      "key": "CC53",
+      "id": "mixFad5",
+      "range": true
+    },
+    {
+      "key": "CC54",
+      "id": "mixFad6",
+      "range": true
+    },
+    {
+      "key": "CC55",
+      "id": "mixFad7",
+      "range": true
+    }
+  ],
+  "grid": {
+    "rows": 8,
+    "cols": 8,
+    "channel": 7,
+    "notes": {
+      "first": 0,
+      "rowStep": 8
+    },
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 10
+  }
+}

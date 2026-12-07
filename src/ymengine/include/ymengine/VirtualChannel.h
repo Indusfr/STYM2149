@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: virtual YM channel of the 32-channel mode
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // One channel of the YM2149 with its own noise and its own envelope, computed by events: instead of evaluating
@@ -33,19 +33,33 @@ public:
     void restartTone() noexcept {
         toneCounter_ = 0;
         edge_ = true;
+        subPhase_ = 0;
+    }
+    // The interrupt of a sync square: the edge turned over and the count started again, as the Atari's
+    // square-sync (ymcore::Ym2149::kToneEdgeReset).
+    void syncTone() noexcept {
+        toneCounter_ = 0;
+        edge_ = !edge_;
+    }
+    // Sub-oscillator: a square one or two octaves below the tone, divided from its toggles like the
+    // flip-flops of an analog synthesizer (it starts high with the tone and keeps running with the tone off); 0: none.
+    // It is not on the chip: its level is index bit 5 (32), which the engine adds at a volume of its own.
+    void setSub(int octaves) noexcept {
+        subHalf_ = octaves > 0 ? 1u << std::min(octaves, 2) : 0;
+        if (subPhase_ >= 2 * subHalf_) subPhase_ = 0;
     }
 
     // Advances by `ticks` internal steps. emit(offset, index) is called at each step (0 ≤ offset < ticks) whose
-    // output index (5-bit level after the mixer, 0..31) differs from that of the previous step.
+    // output index (5-bit level after the mixer, 0..31, plus 32 while the sub-oscillator is high) differs from that of
+    // the previous step.
     template <class Emit>
     void run(uint64_t ticks, Emit&& emit) noexcept;
 
-    // Index produced by the last step (0xff before the first one).
-    uint8_t lastIndex() const noexcept { return last_; }
     // Forces the emission of the next index (the channel resumes after a silence decided by the engine).
     void invalidate() noexcept { last_ = 0xff; }
 
-    // State, in the format of ymcore::Ym2149::State for channel A (tests).
+    // State, in the format of ymcore::Ym2149::State for channel A (tests). lfsr() is not const: it first applies the
+    // noise shifts counted while the noise was off (flushNoise).
     bool toneEdge() const noexcept { return edge_; }
     uint32_t toneCounter() const noexcept { return toneCounter_; }
     uint32_t lfsr() noexcept {
@@ -66,12 +80,17 @@ private:
     void skip(uint64_t c) noexcept;
     // run and skip for a fixed combination of audible tone, noise and envelope (it does not change during
     // run): an audible counter has at most one event in a skip, the last step of the skip.
-    template <bool kTone, bool kNoise, bool kEnv, class Emit>
+    template <bool kTone, bool kNoise, bool kEnv, bool kSub, class Emit>
     void runAs(uint64_t ticks, Emit& emit) noexcept;
-    template <bool kTone, bool kNoise, bool kEnv>
+    template <bool kTone, bool kNoise, bool kEnv, bool kSub>
     void skipAs(uint64_t c) noexcept;
+    // The sub-oscillator after `toggles` more toggles of the tone.
+    void subAdvance(uint64_t toggles) noexcept {
+        if (subHalf_) subPhase_ = uint32_t((subPhase_ + toggles) % (2 * subHalf_));
+    }
+    uint8_t subBit() const noexcept { return subPhase_ < subHalf_ ? 32 : 0; }
     void shiftNoise() noexcept;
-    void flushNoise() noexcept;
+    void flushNoise() noexcept;  // applies pendingShifts_, reduced modulo the LFSR cycle
     // Envelope position after `steps` steps: −64..0 once, then 0..63 looped (rule of Ym2149::tick).
     static int32_t envAdvance(int32_t pos, uint64_t steps) noexcept {
         if (steps == 0) return pos;
@@ -86,25 +105,29 @@ private:
     ymcore::NoiseLfsr noise_ = ymcore::NoiseLfsr::Maximal;
     uint32_t tonePeriod_ = 0, toneCounter_ = 0;
     bool edge_ = true;  // tone output (square), high or low
-    bool toneMasked_ = true, noiseMasked_ = true;
+    // Sub-oscillator: toggles of the tone per half period (2 or 4, 0: none), toggles counted in its period.
+    uint32_t subHalf_ = 0, subPhase_ = 0;
+    bool toneMasked_ = true, noiseMasked_ = true;  // R7 bits: true = tone / noise disabled in the mixer
     // noiseHalf_: parity of the step; the noise counter only advances on every second step.
     uint32_t noisePeriod_ = 0, noiseCounter_ = 0, noiseHalf_ = 0;
-    bool noiseOut_ = false;
-    uint32_t lfsr_ = 1;
+    bool noiseOut_ = false;  // noise output bit (bit 0 of the last shift)
+    uint32_t lfsr_ = 1;      // 17-bit noise shift register
     uint64_t pendingShifts_ = 0;  // noise shifts pending while it is off
     // envBase_: first of the 128 entries of the shape in ymcore::tables::kEnvData, read at envPos_ + 64; envPos_
     // runs from −64 to −1 once (first ramp), then from 0 to 63 in a loop (envAdvance).
     uint32_t envPeriod_ = 0, envCounter_ = 0, envBase_ = 0;
     int32_t envPos_ = 0;
     uint8_t volume_ = 0;  // R8 value: 4-bit volume, bit 4 = envelope
-    uint8_t last_ = 0xff;
+    uint8_t last_ = 0xff;  // last index emitted by run(); 0xff = none yet, so the next step is always emitted
 };
 
 // Mixer rule of the chip: the channel sounds when (tone high or tone off) and (noise high or noise off); its level is
 // then that of the envelope or 2 × volume + 1, otherwise 0.
 inline uint8_t VirtualChannel::output() const noexcept {
-    if (!((edge_ || toneMasked_) && (noiseOut_ || noiseMasked_))) return 0;
-    return (volume_ & 0x10u) ? ymcore::tables::kEnvData[envBase_ + uint32_t(envPos_ + 64)] : uint8_t((volume_ << 1) | 1u);
+    const uint8_t sub = subHalf_ ? subBit() : 0;
+    if (!((edge_ || toneMasked_) && (noiseOut_ || noiseMasked_))) return sub;
+    return sub | ((volume_ & 0x10u) ? ymcore::tables::kEnvData[envBase_ + uint32_t(envPos_ + 64)]
+                                    : uint8_t((volume_ << 1) | 1u));
 }
 
 // One shift of the 17-bit noise register (ymcore::NoiseLfsr: taps 0 and 3, or 0 and 2 for AtariAudio's sequence).
@@ -129,9 +152,11 @@ inline uint64_t VirtualChannel::noiseDue() const noexcept {
 // envelope level after its step.
 inline uint8_t VirtualChannel::tickOnce() noexcept {
     const bool t = edge_ || toneMasked_, n = noiseOut_ || noiseMasked_;
+    const uint8_t sub = subHalf_ ? subBit() : 0;
     if (++toneCounter_ >= tonePeriod_) {
         edge_ = !edge_;
         toneCounter_ = 0;
+        subAdvance(1);
     }
     if (++envCounter_ >= envPeriod_) {
         envPos_ = envAdvance(envPos_, 1);
@@ -143,8 +168,9 @@ inline uint8_t VirtualChannel::tickOnce() noexcept {
         else shiftNoise();
         noiseCounter_ = 0;
     }
-    if (!(t && n)) return 0;
-    return (volume_ & 0x10u) ? ymcore::tables::kEnvData[envBase_ + uint32_t(envPos_ + 64)] : uint8_t((volume_ << 1) | 1u);
+    if (!(t && n)) return sub;
+    return sub | ((volume_ & 0x10u) ? ymcore::tables::kEnvData[envBase_ + uint32_t(envPos_ + 64)]
+                                    : uint8_t((volume_ << 1) | 1u));
 }
 
 inline void VirtualChannel::skip(uint64_t c) noexcept {
@@ -167,6 +193,7 @@ inline void VirtualChannel::skip(uint64_t c) noexcept {
         } else {
             const uint64_t toggles = events(c, first, tonePeriod_ ? tonePeriod_ : 1, toneCounter_);
             if (toggles & 1) edge_ = !edge_;
+            subAdvance(toggles);
         }
     }
     // Envelope: same counter rule, position advanced by as many steps.
@@ -197,16 +224,17 @@ inline void VirtualChannel::skip(uint64_t c) noexcept {
     }
 }
 
-template <bool kTone, bool kNoise, bool kEnv>
+template <bool kTone, bool kNoise, bool kEnv, bool kSub>
 inline void VirtualChannel::skipAs(uint64_t c) noexcept {
     // An inaudible counter keeps the general rule of skip, which can count several events.
-    // Audible tone: c ≤ toneDue(), one toggle at most (at the last step).
-    if constexpr (kTone) {
+    // Audible tone (or a sub-oscillator): c ≤ toneDue(), one toggle at most (at the last step).
+    if constexpr (kTone || kSub) {
         if (c < toneDue()) {
             toneCounter_ += uint32_t(c);
         } else {
             edge_ = !edge_;
             toneCounter_ = 0;
+            if constexpr (kSub) subAdvance(1);
         }
     } else {
         const uint64_t first = toneDue();
@@ -275,14 +303,14 @@ inline void VirtualChannel::skipAs(uint64_t c) noexcept {
 #define STYM_VCH_FLATTEN
 #endif
 
-template <bool kTone, bool kNoise, bool kEnv, class Emit>
+template <bool kTone, bool kNoise, bool kEnv, bool kSub, class Emit>
 STYM_VCH_FLATTEN void VirtualChannel::runAs(uint64_t ticks, Emit& emit) noexcept {
     uint64_t at = 0;
     while (at < ticks) {
         // First step where the output can change: the step that follows an audible tone toggle or noise shift, or
         // the very step of an audible envelope step.
         uint64_t c = ticks - at;
-        if constexpr (kTone) c = std::min(c, toneDue());
+        if constexpr (kTone || kSub) c = std::min(c, toneDue());
         if constexpr (kNoise) c = std::min(c, noiseDue());
         if constexpr (kEnv) {
             c = std::min(c, envDue() - 1);
@@ -301,27 +329,43 @@ STYM_VCH_FLATTEN void VirtualChannel::runAs(uint64_t ticks, Emit& emit) noexcept
         uint8_t o = 0;
         if ((!kTone || edge_) && (!kNoise || noiseOut_))
             o = kEnv ? ymcore::tables::kEnvData[envBase_ + uint32_t(envPos_ + 64)] : uint8_t((volume_ << 1) | 1u);
+        if constexpr (kSub) o |= subBit();
         if (o != last_) {
             last_ = o;
             emit(at, o);
         }
-        skipAs<kTone, kNoise, kEnv>(c);
+        skipAs<kTone, kNoise, kEnv, kSub>(c);
         at += c;
     }
 }
 
-// Picks the loop compiled for the counters that are audible now (bit 2 tone, bit 1 noise, bit 0 envelope).
+// Picks the loop compiled for the counters that are audible now (bit 2 tone, bit 1 noise, bit 0 envelope; with a
+// sub-oscillator, the tone's toggles are always events).
 template <class Emit>
 void VirtualChannel::run(uint64_t ticks, Emit&& emit) noexcept {
-    switch ((toneAudible() ? 4 : 0) | (noiseAudible() ? 2 : 0) | (envAudible() ? 1 : 0)) {
-    case 0: runAs<false, false, false>(ticks, emit); break;
-    case 1: runAs<false, false, true>(ticks, emit); break;
-    case 2: runAs<false, true, false>(ticks, emit); break;
-    case 3: runAs<false, true, true>(ticks, emit); break;
-    case 4: runAs<true, false, false>(ticks, emit); break;
-    case 5: runAs<true, false, true>(ticks, emit); break;
-    case 6: runAs<true, true, false>(ticks, emit); break;
-    default: runAs<true, true, true>(ticks, emit); break;
+    const int k = (toneAudible() ? 4 : 0) | (noiseAudible() ? 2 : 0) | (envAudible() ? 1 : 0);
+    if (subHalf_) {
+        switch (k) {
+        case 0: runAs<false, false, false, true>(ticks, emit); break;
+        case 1: runAs<false, false, true, true>(ticks, emit); break;
+        case 2: runAs<false, true, false, true>(ticks, emit); break;
+        case 3: runAs<false, true, true, true>(ticks, emit); break;
+        case 4: runAs<true, false, false, true>(ticks, emit); break;
+        case 5: runAs<true, false, true, true>(ticks, emit); break;
+        case 6: runAs<true, true, false, true>(ticks, emit); break;
+        default: runAs<true, true, true, true>(ticks, emit); break;
+        }
+        return;
+    }
+    switch (k) {
+    case 0: runAs<false, false, false, false>(ticks, emit); break;
+    case 1: runAs<false, false, true, false>(ticks, emit); break;
+    case 2: runAs<false, true, false, false>(ticks, emit); break;
+    case 3: runAs<false, true, true, false>(ticks, emit); break;
+    case 4: runAs<true, false, false, false>(ticks, emit); break;
+    case 5: runAs<true, false, true, false>(ticks, emit); break;
+    case 6: runAs<true, true, false, false>(ticks, emit); break;
+    default: runAs<true, true, true, false>(ticks, emit); break;
     }
 }
 

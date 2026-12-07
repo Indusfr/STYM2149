@@ -1,12 +1,12 @@
 // STYM2149 — plugincore: memory of the Atari for the samples
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // What a real Atari can hold (Indus, 29/10/2026 15:53-16:06): the samples of a project, as many and as long as wanted,
 // share the memory of the machine chosen for it (512 KB, 1, 2 or 4 MB; 4 MB by default), Digidrums (ST and STE) and
-// DMA samples (STE) alike. The limit holds in the 3-channel modes (Authentic 3ch and 2x3ch), those a real Atari plays;
-// 2x3ch, two Ataris, has twice the memory chosen (Indus, 30/10/2026 02:49), chosen in Settings > SOUND ENGINE
-// for both modes; the 16- and 32-channel modes have none. Over the limit, the samples that do not fit, starting from the last one, are silent
+// DMA samples (STE) alike. The limit holds in the Authentic modes, those a real Atari plays; 2x3ch, two Ataris, has
+// twice the memory chosen (Indus, 30/10/2026 02:49), N chips N times, chosen in Settings > SOUND ENGINE
+// for every Authentic mode; the 16- to 64-channel modes have none. Over the limit, the samples that do not fit, starting from the last one, are silent
 // (and crossed out in the windows) until the memory is enough again, and the exports leave them out.
 //
 // Count (Claude's choices): one byte per Digidrum value (the 4-bit values as the replay routines read them),
@@ -39,7 +39,7 @@ uint32_t steSampleBudget(uint8_t ram) noexcept;
 
 struct SteMemory {
     bool limited = false;   // 3-channel mode: the limit applies
-    uint32_t budget = 0;    // bytes for the samples (RAM − reserve, twice that in 2x3ch)
+    uint32_t budget = 0;    // bytes for the samples (RAM − reserve, times the chips: an Atari each)
     uint64_t used = 0;      // bytes of the samples counted that fit (heard)
     uint64_t total = 0;     // bytes of every sample counted, those that do not fit included
     std::bitset<ymengine::kDigidrumSlotsMax> digiMuted;  // Digidrum k does not fit: silent

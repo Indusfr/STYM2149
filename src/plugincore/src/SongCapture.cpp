@@ -1,6 +1,9 @@
 // STYM2149 — plugincore: what the Song plays in Authentic 3ch, frame by frame, for the tracker exports
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of SongCapture.h: the register capture of the Song with the sequencer's steps and attacks read from
+// its log.
 #include "plugincore/SongCapture.h"
 
 #include <algorithm>
@@ -16,7 +19,7 @@ constexpr uint32_t kRate = 48000;  // rate of the capture render: only the times
 }  // namespace
 
 std::optional<SongCapture> captureSong(const ParamValues& values, const NonParamState& extras,
-                                       const std::atomic<bool>* cancel) {
+                                       const std::atomic<bool>* cancel, int chip) {
     SongCapture out;
     OfflineRender r(OfflineRender::Source::Song, kRate, values, extras);
     const uint32_t hz = std::max<uint32_t>(1, toGlobal(values, extras.global).vblHz);
@@ -24,7 +27,7 @@ std::optional<SongCapture> captureSong(const ParamValues& values, const NonParam
     const size_t room = size_t(kOfflineMaxSeconds) * hz + 64;
     std::vector<ymengine::RegisterFrame> frames(room);
     std::vector<ymengine::DmaFrame> dma(steMachine(values) ? room : 0);
-    if (!r.startCapture(frames, dma)) return out;
+    if (!r.startCapture(frames, dma, chip)) return out;
     out.hz = std::max<uint32_t>(1, r.captureHz());
     // An event at sample s plays from the first frame that starts at or after it.
     auto frameAt = [&](uint64_t s) { return int((s * out.hz + kRate - 1) / kRate); };
@@ -46,8 +49,8 @@ std::optional<SongCapture> captureSong(const ParamValues& values, const NonParam
                 out.rowFrame.push_back(f);
                 out.rowEntry.push_back(x.entry);
                 out.rowStep.push_back(x.a);
-            } else if (x.op == 'T' && x.voice >= 0 && x.voice < 3 && x.track >= 0) {
-                out.attacks[size_t(x.voice)].push_back({frameAt(x.sample), int(std::lround(x.x)), x.track});
+            } else if (x.op == 'T' && x.voice >= 3 * chip && x.voice < 3 * chip + 3 && x.track >= 0) {
+                out.attacks[size_t(x.voice - 3 * chip)].push_back({frameAt(x.sample), int(std::lround(x.x)), x.track});
             }
         }
     }

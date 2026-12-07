@@ -1,5 +1,5 @@
 // STYM2149 — ymio: TTrak modules played tick by tick
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The arithmetic follows the routine's 68000 operations: bytes and words wrap, and the comparisons the routine makes
@@ -19,6 +19,8 @@ constexpr std::array<int, 7> kPrescalers{4, 10, 16, 50, 64, 100, 200};
 constexpr std::array<uint32_t, 4> kFmFactors{0x8000, 0x4000, 0x2AAA, 0x5555};  // ×1, ×1/2, ×1/3, ×2/3 (of 65 536 / 2)
 const TtrakInstrument kSilent{};  // a note before any instrument
 
+// Our tables (TtrakPlayer::Tables): period, MFP setting per pitch, and the wow walk (a fixed pseudo-random sequence,
+// so that every render is the same).
 TtrakPlayer::Tables makeTables() {
     TtrakPlayer::Tables t;
     for (int i = 0; i < kTtrakPitches; ++i) {
@@ -51,13 +53,14 @@ TtrakPlayer::Tables makeTables() {
 // What the interrupt of a SID writes for volume + level: max(0, volume + level − 15), up to 30.
 uint8_t sidLevel(int i) noexcept { return uint8_t(i >= 16 && i <= 30 ? i - 15 : 0); }
 
+// Record reads that give 0 outside the record (tables reached by the record's own offsets may point anywhere).
 uint8_t at(const TtrakInstrument& r, int offset) noexcept {
     return offset >= 0 && offset < int(kTtrakInstrumentSize) ? r.raw[size_t(offset)] : 0;
 }
 uint16_t wordAt(const TtrakInstrument& r, int offset) noexcept {
     return uint16_t(at(r, offset) << 8 | at(r, offset + 1));
 }
-bool any4(const TtrakInstrument& r, int offset) noexcept {
+bool any4(const TtrakInstrument& r, int offset) noexcept {  // a matrix row of 4 bytes has a non-zero byte
     return r.raw[size_t(offset)] | r.raw[size_t(offset) + 1] | r.raw[size_t(offset) + 2] | r.raw[size_t(offset) + 3];
 }
 // Where a table of the record starts (its word in the record's head).
@@ -77,10 +80,13 @@ TtrakPlayer::TtrakPlayer(const TtrakModule& module) : m_(module), tables_(&defau
     buf_[7] = 0xFF;
 }
 
+// The record of the channel's instrument, or an all-zero one before any instrument.
 const TtrakInstrument& TtrakPlayer::rec(const Channel& c) const noexcept {
     return c.instrument >= 1 && c.instrument <= kTtrakInstruments ? m_.instruments[size_t(c.instrument - 1)] : kSilent;
 }
 
+// One call of the routine: rows (at a row start), the row counter (speed + groove, break, jump, end of pattern), each
+// channel's part, the sidechain decay, then the register writes in the routine's order.
 TtrakTick TtrakPlayer::tick() {
     TtrakTick t;
     t.position = pos_;
@@ -171,6 +177,7 @@ TtrakTick TtrakPlayer::tick() {
     return t;
 }
 
+// A cell: a note resets the vibrato, slide and portamento; an instrument triggers; then the effect's first tick.
 void TtrakPlayer::readRow(int c, const TtrakCell& cell, TtrakTick& t) {
     Channel& v = ch_[size_t(c)];
     if (cell.note) {
@@ -210,6 +217,8 @@ uint32_t TtrakPlayer::sampleOffset(int slot) const noexcept {
     return uint32_t(byteAt(at)) << 24 | uint32_t(byteAt(at + 1)) << 16 | uint32_t(byteAt(at + 2)) << 8 | byteAt(at + 3);
 }
 
+// Copies the instrument's settings into the channel and restarts its envelope and tables; writes R13 when the shape
+// asks for it; takes or drops an MFP timer; sends the sidechain level.
 uint8_t TtrakPlayer::trigger(int c, uint8_t instrument, TtrakTick& t) {
     if (instrument < 1 || instrument > kTtrakInstruments) return 0;  // the routine reads past its table
     Channel& v = ch_[size_t(c)];
@@ -278,6 +287,10 @@ uint8_t TtrakPlayer::trigger(int c, uint8_t instrument, TtrakTick& t) {
     return v.type == 7 ? uint8_t(sampleOffset(r.at(I::kSampleSlot)) >> 8) : 0;
 }
 
+// The effect column (hexadecimal number, parameter p): 01 slide up by p per tick, 02 down, 03 portamento to the note
+// at rate p, 04 vibrato (speed high nibble, depth low nibble), 07 FM speed, 08 FM depth, 0A arpeggio 0 / x / y, 0B
+// pattern break, 0D detune, 0F fixed pitch, 12 envelope speed, 13 position jump, 14 sidechain send, 15 linked
+// instrument, 1C song speed, 1F attenuation, 20 wow depth. Pitches are in 1/16 semitone.
 void TtrakPlayer::effect(int c, uint8_t high) {
     Channel& v = ch_[size_t(c)];
     const uint8_t p = v.param;
@@ -321,6 +334,7 @@ void TtrakPlayer::effect(int c, uint8_t high) {
     }
 }
 
+// A channel whose instrument has a timer gets MFP timer A or D; the channel that held it loses its timer effect.
 void TtrakPlayer::takeTimer(int c) {
     Channel& v = ch_[size_t(c)];
     if (v.mfpTimer) return;
@@ -341,6 +355,7 @@ void TtrakPlayer::takeTimer(int c) {
     v.timerOn = true;
 }
 
+// The channel gives its timer back (its instrument has none).
 void TtrakPlayer::dropTimer(int c) {
     Channel& v = ch_[size_t(c)];
     if (v.mfpTimer) timersHeld_ = uint8_t(timersHeld_ & ~(1u << v.mfpTimer));
@@ -350,6 +365,10 @@ void TtrakPlayer::dropTimer(int c) {
     running_[size_t(c)] = false;
 }
 
+// One step of the frequency modulation wave (words, `fmSpeed` words per tick): loops at kFmLoop when the loop is on,
+// otherwise holds its last word, scaled by the depth (/256). The held word is thus scaled twice (here, then again where
+// it is applied, in channelTick): that is what TTrak's own routine does, and this player is checked register for
+// register against it, so it is kept on purpose.
 void TtrakPlayer::fmStep(Channel& v) const noexcept {
     const TtrakInstrument& r = rec(v);
     const int wave = tableAt(r, I::kFmWaveAt);
@@ -366,6 +385,8 @@ void TtrakPlayer::fmStep(Channel& v) const noexcept {
     }
 }
 
+// One step of the morph envelope (bytes, `morphSpeed` per tick): loops when its loop is on, otherwise holds its last
+// byte; the byte goes in the low byte of morphValue.
 void TtrakPlayer::morphStep(Channel& v) const noexcept {
     const TtrakInstrument& r = rec(v);
     const int env = tableAt(r, I::kMorphEnvAt);
@@ -382,6 +403,8 @@ void TtrakPlayer::morphStep(Channel& v) const noexcept {
     }
 }
 
+// The channel's part of a tick (see TTrakPlayer.h): amplitude envelope and link, volume, noise table, the pitches of
+// the square, buzzer and timer through the instrument's matrix, the periods, then the timer effect.
 void TtrakPlayer::channelTick(int c, TtrakTick& t) {
     Channel& v = ch_[size_t(c)];
     TtrakChannelTick& o = t.ch[size_t(c)];

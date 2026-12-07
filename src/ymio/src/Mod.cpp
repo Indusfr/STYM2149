@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading MOD modules
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/Mod.h"
 
@@ -36,6 +36,7 @@ private:
     std::span<const uint8_t> b_;
 };
 
+// A failed parse with its message.
 XmParseResult fail(std::string e) {
     XmParseResult r;
     r.error = std::move(e);
@@ -100,6 +101,8 @@ bool soundtrackerHeader(const Reader& r) {
 XmParseResult parseMod(std::span<const uint8_t> file) {
     const Reader r(file);
     // 31 samples and a signature at 1080, or 15 samples and none (patterns at 600).
+    // Layout: title (20 bytes), the sample headers (30 bytes each), song length, restart, 128 orders, the 4-byte
+    // signature (31-sample modules only), the patterns (64 rows of 4-byte cells per channel), then the sample data.
     bool flt8 = false;
     int channels = r.has(0, 1084) ? signatureChannels(r, flt8) : 0;
     int samples = 31;
@@ -144,7 +147,9 @@ XmParseResult parseMod(std::span<const uint8_t> file) {
         const int o = r.u8(songAt + 2 + size_t(i));
         m.order.push_back(uint8_t(flt8 ? o / 2 : o));
     }
-    m.restart = restart < length ? restart : 0;
+    // $7F (ProTracker) and $78 (several other trackers) say « no restart », even in a song long enough for them
+    // (bug review 26/11/2026).
+    m.restart = restart < length && restart != 0x7F && restart != 0x78 ? restart : 0;
 
     // Cell: sample high bits and period (12 bits), sample low bits and effect, parameter.
     const int patterns = flt8 ? count / 2 : count;

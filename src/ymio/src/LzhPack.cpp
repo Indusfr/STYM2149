@@ -1,5 +1,5 @@
 // STYM2149 — ymio: LHA -lh5- compression (compressed YM6 files)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Encoder written for STYM2149 from the format read by the ymio decoder (Lzh.cpp, port of pylzh) and by AtariAudio's
@@ -87,6 +87,7 @@ struct Table {
     int single = -1;  // a single symbol (or none: 0): written "0, symbol", with no bits per code
 };
 
+// The Huffman table of a block for these symbol frequencies (16-bit limited lengths, canonical codes).
 Table makeTable(std::span<const uint32_t> freq) {
     Table t;
     t.len = lzhHuffmanLengths(freq, kMaxCodeLength);
@@ -134,6 +135,7 @@ struct TempItem {
     uint16_t extra = 0;
 };
 
+// Fills `items` from the code table's lengths (trailing zeros dropped); returns how many lengths are written.
 size_t codeLengthItems(const std::vector<uint8_t>& cLen, std::vector<TempItem>& items) {
     size_t n = cLen.size();
     while (n > 0 && cLen[n - 1] == 0) --n;
@@ -301,12 +303,15 @@ std::vector<uint8_t> compress(std::span<const uint8_t> data) {
     return w.finish();
 }
 
+// Little-endian field of the LHA header.
 void putLe(std::vector<uint8_t>& out, uint32_t v, int bytes) {
     for (int k = 0; k < bytes; ++k) out.push_back(uint8_t(v >> (8 * k)));
 }
 
 }  // namespace
 
+// Plain Huffman (a heap of the two lightest nodes), then, when the tree is deeper than maxBits, the lengths are fixed
+// up keeping the Kraft sum at exactly 1 (a complete code).
 std::vector<uint8_t> lzhHuffmanLengths(std::span<const uint32_t> freq, int maxBits) {
     const size_t n = freq.size();
     std::vector<uint8_t> len(n, 0);

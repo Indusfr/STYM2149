@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: pitches, slide curves, chords
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Formulas of the prototype (worklet: noteToTP, slideShape, slideQuant, rand; page: CHORDS), same operations in
@@ -19,18 +19,26 @@ namespace stym::ymengine {
 // Tuning A4; Indus, 25/10/2026 19:29; below 400 Hz, 21:50).
 inline constexpr double kA4Hz = 440.0, kA4MinHz = 350.0, kA4MaxHz = 480.0;
 
-// Frequency of a MIDI note in equal temperament from A4 at `a4` Hz, shifted by bend semitones.
+// Frequency of a MIDI note in equal temperament from A4 at `a4` Hz. The note may be fractional: a bend or a detune
+// is passed by adding its semitones to it (there is no separate bend argument).
 double noteHz(double note, double a4 = kA4Hz) noexcept;
 
 // Closest tone period R0-R11: round(clock / 16 / f), clamped to 1-4095 (125 000 / f at 2 MHz).
 uint16_t tonePeriodFor(double hz, ymcore::MasterClock clock) noexcept;
+// The same with the tune's table of note periods: the pitch of `hz` from `a4`, to 1/256 semitone; a whole
+// semitone plays its period of the table, another pitch the period of the semitone below times 2^(-f/3072), rounded
+// (STYMREPL's period). Without a table (table.on() false), tonePeriodFor(hz, clock).
+uint16_t tonePeriodFor(double hz, ymcore::MasterClock clock, const NoteTable& table, double a4) noexcept;
+// The table of equal temperament at `clock` from `a4`: what the notes play without a table (every MIDI note).
+NoteTable equalNoteTable(ymcore::MasterClock clock, double a4 = kA4Hz) noexcept;
 
 // Slide curves of the prototype (SLIDE_CURVES).
 enum class SlideCurve : uint8_t {
     Linear, Exponential, Logarithmic, SCurve, Stepped, Sawtooth, Wobble,
     Chromatic, ScaleLocked, Overshoot, Bounce, RandomWalk, Custom,
+    Period,  // linear in the tone period, as the slides of the Atari's replay routines (slideShape: Linear)
 };
-inline constexpr int kSlideCurves = 13;
+inline constexpr int kSlideCurves = 14;  // number of SlideCurve values (clamp bound for curve indices)
 
 // Profile of the slide at t ∈ [0, 1] (0 = start, 1 = arrival), as a fraction of the interval in semitones.
 // seed: draw specific to each slide (Random walk); table: points of the Custom curve.
@@ -43,7 +51,7 @@ double slideQuantize(double hz, SlideCurve curve, uint16_t scaleMask, uint8_t sc
 
 // xorshift32 (13, 17, 5) of the prototype (rand of the arpeggio): returns a value in [0, 1) on 16 bits.
 struct ProtoXorshift {
-    uint32_t state = 0x1234;
+    uint32_t state = 0x1234;  // seed of the prototype; never 0 (xorshift would then stay at 0)
     double next() noexcept {
         uint32_t x = state;
         x ^= x << 13;

@@ -1,5 +1,5 @@
 // STYM2149 — ymcore
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Model of the YM2149F chip at clk/8 (250 kHz for 2 MHz), ported from AtariAudio 1.26 (ym2149c.cpp),
@@ -17,6 +17,9 @@ namespace tables {
 extern const uint8_t (&kEnvData)[10 * 128];
 // Measured 32×32×32 mixing table (index = A | B << 5 | C << 10), values 0..32767.
 extern const uint16_t (&kMixTable)[32 * 32 * 32];
+// The mixing table of a model: kMixTable for Measured; for Model, David Savinkoff's circuit model (Hatari),
+// computed once, scaled so that its three channels at level 31 give kMixTable's value. Same index, 0..32767.
+const uint16_t* mixTable(MixModel model) noexcept;
 }  // namespace tables
 
 // One chip: the 16 registers and the tone, noise and envelope generators, advanced one internal step (8 master
@@ -54,11 +57,20 @@ public:
     explicit Ym2149(const ChipConfig& config = {}) noexcept;
 
     // The new configuration applies at the next reset() (the noise feedback, read by tick(), from the next step).
-    void setConfig(const ChipConfig& config) noexcept { config_ = config; }
+    // The mixing model applies at once.
+    void setConfig(const ChipConfig& config) noexcept {
+        config_ = config;
+        mix_ = tables::mixTable(config.mix);
+    }
     const ChipConfig& config() const noexcept { return config_; }
 
     // Power-on state: all zero, R7 = $3F, tone edges drawn from the seed.
     void reset() noexcept;
+
+    // The generators back to their power-on state (counters, edges, noise, envelope restarted), the registers and
+    // the voice mutes kept and applied again: a chip that was not stepped for a while (ChipRenderer muted)
+    // starts again from its registers (optimisation review 22/11/2026, O1).
+    void restart() noexcept;
 
     // Writes a register (0-15). Unwired bits are masked as on the chip.
     // R13 always restarts the envelope, even with the same value. kToneEdgeReset: see above; any other
@@ -81,6 +93,7 @@ private:
     // Same meaning as the fields of State; levels are kept as 5-bit fields per voice (A bits 0-4, B 5-9, C 10-14) so
     // that tick() mixes the three voices with a few masks.
     ChipConfig config_;
+    const uint16_t* mix_ = tables::kMixTable;  // tables::mixTable(config_.mix)
     uint32_t toneCounter_[3] = {};
     uint32_t tonePeriod_[3] = {};
     uint32_t toneEdges_ = 0;
@@ -141,9 +154,9 @@ inline int Ym2149::tick() noexcept {
                 | (((regs_[9] & 0x10) ? env : ((uint32_t(regs_[9]) << 1) | 1u)) << 5)
                 | (((regs_[10] & 0x10) ? env : ((uint32_t(regs_[10]) << 1) | 1u)) << 10);
     lv &= vmask & enableMask_;
-    // The three 5-bit levels form the 15-bit index of the measured mixing table (the channels do not add linearly).
+    // The three 5-bit levels form the 15-bit index of the mixing table (the channels do not add linearly).
     levels_ = uint16_t(lv);
-    return tables::kMixTable[lv];
+    return mix_[lv];
 }
 
 }  // namespace stym::ymcore

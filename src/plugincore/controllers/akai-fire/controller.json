@@ -1,0 +1,168 @@
+{
+  "format": 1,
+  "id": "akai-fire",
+  "name": "Fire",
+  "vendor": "Akai",
+  "ports": {
+    "in": [
+      "FL STUDIO FIRE"
+    ],
+    "out": [
+      "FL STUDIO FIRE"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC16",
+      "id": "mixFad0",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "Note36",
+      "id": "mixMute0"
+    },
+    {
+      "key": "CC17",
+      "id": "mixFad1",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "Note37",
+      "id": "mixMute1"
+    },
+    {
+      "key": "CC18",
+      "id": "mixFad2",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "Note38",
+      "id": "mixMute2"
+    },
+    {
+      "key": "CC19",
+      "id": "mixFad3",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "Note39",
+      "id": "mixMute3"
+    },
+    {
+      "key": "Note51",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "Note52",
+      "id": "cmd:stop"
+    },
+    {
+      "key": "Note53",
+      "id": "cmd:record"
+    },
+    {
+      "key": "Note31",
+      "id": "cmd:prevPattern"
+    },
+    {
+      "key": "Note32",
+      "id": "cmd:nextPattern"
+    },
+    {
+      "key": "Note34",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "Note35",
+      "id": "cmd:nextTrack"
+    }
+  ],
+  "grid": {
+    "rows": 4,
+    "cols": 16,
+    "channel": 1,
+    "notes": [
+      [
+        54,
+        55,
+        56,
+        57,
+        58,
+        59,
+        60,
+        61,
+        62,
+        63,
+        64,
+        65,
+        66,
+        67,
+        68,
+        69
+      ],
+      [
+        70,
+        71,
+        72,
+        73,
+        74,
+        75,
+        76,
+        77,
+        78,
+        79,
+        80,
+        81,
+        82,
+        83,
+        84,
+        85
+      ],
+      [
+        86,
+        87,
+        88,
+        89,
+        90,
+        91,
+        92,
+        93,
+        94,
+        95,
+        96,
+        97,
+        98,
+        99,
+        100,
+        101
+      ],
+      [
+        102,
+        103,
+        104,
+        105,
+        106,
+        107,
+        108,
+        109,
+        110,
+        111,
+        112,
+        113,
+        114,
+        115,
+        116,
+        117
+      ]
+    ],
+    "rgb": {
+      "message": "F0 47 7F 43 65 00 04 {index} {r} {g} {b} F7",
+      "max": 127
+    }
+  },
+  "script": "controller.lua"
+}

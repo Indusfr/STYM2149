@@ -1,6 +1,9 @@
 // STYM2149 — plugincore: import of TTrak modules (.TPM) as editable patterns
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of TTrakImport.h: the module played by the TTrak replay model into a RegisterTune and its layout, then
+// the register import with TTrak's rows and timer effects.
 #include "plugincore/TTrakImport.h"
 
 #include <algorithm>

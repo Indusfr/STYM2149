@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading and writing TTrak modules (.TPM), instruments (.TPI) and 4-bit samples (.4BI)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/TTrak.h"
 
@@ -12,13 +12,15 @@ namespace stym::ymio {
 
 namespace {
 
+// Offsets of the TPM layout described in TTrak.h ($84C6 = $206 + 32 instruments × $416).
 constexpr char kModuleMagic[] = "GODMOD30";
 constexpr char kInstrumentMagic[] = "GODINS30";
 constexpr size_t kTitleAt = 0x08, kAuthorAt = 0x18, kLengthAt = 0x28, kRestartAt = 0x29, kRateAt = 0x2A,
                  kReservedAt = 0x2B, kGrooveAt = 0x30, kInstrumentTableAt = 0x40, kSampleTableAt = 0x82,
                  kOrderAt = 0x106, kInstrumentsAt = 0x206, kPatternsAt = 0x84C6;
-constexpr size_t kRowBytes = 16;
+constexpr size_t kRowBytes = 16;  // 3 cells of 4 bytes, then 4 unused bytes
 
+// Big-endian (68000) fields; no bound check: the callers check the file's size first.
 uint16_t be16(std::span<const uint8_t> b, size_t at) { return uint16_t(b[at] << 8 | b[at + 1]); }
 uint32_t be32(std::span<const uint8_t> b, size_t at) { return uint32_t(be16(b, at)) << 16 | be16(b, at + 2); }
 void put16(std::vector<uint8_t>& out, size_t at, uint16_t v) {
@@ -37,6 +39,7 @@ TtrakResult<T> fail(std::string e) {
     return r;
 }
 
+// A fixed-size text field as TTrak stores it: cut at a zero byte, the '-' (or space) padding removed.
 std::string padded(std::span<const uint8_t> text) {
     std::string s(text.begin(), text.end());
     const size_t nul = s.find('\0');
@@ -45,6 +48,7 @@ std::string padded(std::span<const uint8_t> text) {
     return s;
 }
 
+// The other way: printable ASCII ('?' for other bytes), padded with '-' to the field's size.
 void setPadded(std::span<uint8_t> out, std::string_view text) {
     std::fill(out.begin(), out.end(), uint8_t('-'));
     const size_t n = std::min(out.size(), text.size());
@@ -54,6 +58,7 @@ void setPadded(std::span<uint8_t> out, std::string_view text) {
     }
 }
 
+// A $400-byte pattern: 64 rows of (note, instrument, effect, parameter) × 3 channels, then 4 spare bytes.
 TtrakPattern readPattern(std::span<const uint8_t> b) {
     TtrakPattern p;
     for (size_t r = 0; r < size_t(kTtrakRows); ++r) {
@@ -139,6 +144,8 @@ int ttrakPatternCount(const std::array<uint8_t, kTtrakPositions>& order, int len
     return high + 1;
 }
 
+// Fixed part up to $84C6 (header, tables, order, 32 instrument records), then the patterns TTrak saved, then the
+// sample block addressed by the 33 offsets at $0082 (which must start at 0 and never decrease).
 TtrakResult<TtrakModule> parseTtrakModule(std::span<const uint8_t> file) {
     if (!isTtrakModule(file)) return fail<TtrakModule>("Not a TTrak module (.TPM).");
     if (file.size() < kPatternsAt) return fail<TtrakModule>("The TTrak module is cut.");
@@ -176,6 +183,7 @@ TtrakResult<TtrakModule> parseTtrakModule(std::span<const uint8_t> file) {
     return {std::move(m), {}};
 }
 
+// The same layout as parseTtrakModule reads; the offset tables are recomputed, an empty sample slot is the byte $80.
 std::vector<uint8_t> writeTtrakModule(const TtrakModule& m) {
     std::vector<uint8_t> out(kPatternsAt, 0);
     std::memcpy(out.data(), kModuleMagic, 8);
@@ -207,6 +215,7 @@ std::vector<uint8_t> writeTtrakModule(const TtrakModule& m) {
     return out;
 }
 
+// TPI: "GODINS30", the $416-byte record, then the sample bytes to the end of the file.
 TtrakResult<TtrakInstrumentFile> parseTtrakInstrument(std::span<const uint8_t> file) {
     if (!isTtrakInstrument(file)) return fail<TtrakInstrumentFile>("Not a TTrak instrument (.TPI).");
     if (file.size() < 8 + kTtrakInstrumentSize) return fail<TtrakInstrumentFile>("The TTrak instrument is cut.");
@@ -226,6 +235,7 @@ std::vector<uint8_t> writeTtrakInstrument(const TtrakInstrumentFile& f) {
     return out;
 }
 
+// Low nibble of each byte, up to and including the first byte with bit 7 set (the end mark).
 std::vector<uint8_t> ttrakSampleLevels(std::span<const uint8_t> stored) {
     std::vector<uint8_t> levels;
     if (stored.empty() || (stored.size() == 1 && stored[0] == 0x80)) return levels;

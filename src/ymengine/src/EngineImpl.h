@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: internal state of the voice engine (shared by Engine.cpp and Sequencer.cpp)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Transcription of the worklet of the prototype (YMProc: setupVoice, applyPitch, trigger, allocVoice, relVoice,
@@ -27,12 +27,17 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <limits>
+#include <memory>
 #include <type_traits>
 #include <utility>
 
+#include "ymcore/DigiDetect.h"
 #include "ymcore/TickStreamOutput.h"
 #include "DmaBank.h"
+#include "FxChain.h"
+#include "MasterStrip.h"
 #include "StereoDelay.h"
 #include "ymcore/Ym2149.h"
 #include "ymengine/Engine.h"
@@ -47,7 +52,6 @@ namespace detail {
 inline constexpr uint64_t kNever = UINT64_MAX;  // cycle of an internal event that is not scheduled
 inline constexpr double kDrumRate = 7800;      // base rate of the sampled drums (drumRate)
 inline constexpr uint64_t kFadeRate = 48000;   // one fade step = one sample of the prototype, counted at 48 kHz
-inline constexpr double kLegatoSeconds = 0.045;  // slide of a Mono track from the held note (TrackPatch::mono)
 
 inline double jsRound(double x) noexcept { return std::floor(x + 0.5); }  // JavaScript Math.round
 
@@ -80,17 +84,29 @@ struct Rng64 {
 // Kinds of the events queued by the Engine API (one per public event function).
 enum class EventType : uint8_t {
     NoteOn, NoteOff, Bend, Wheel, AllOff, ManualOff, PlayerStart, MidiClock, MidiStart, Mix,
+    MuteExtra,            // the voices cut by the Player view (setVoiceMuteExtra): a the mask
+    PlayerMutes,          // what the Player view cuts (setPlayerMutes): playerTracksAsk, playerChannelsAsk
     MidiStop, MidiContinue, MidiSongPosition, SeqPlay, SeqStop, SeqQueue, SeqPreview, SeqSongJump, DrumPreview,
+    SeqPlayFrom,          // playback from a Song entry (YM Player)
     DigiPreview, DigiStop,  // preview of a Digidrum slot
     DmaPreview, DmaStop,  // preview of a DMA slot
     Program,              // Program Change
     Pressure, NotePressure, MpeBend, MpePressure, MpeSlide,  // MIDI expression
     DrumPad, DrumPadOff,                                      // drum pads
     KeysOff,                                                  // the MIDI controller is gone
+    SeqLoopSteps,                                             // steps played in a loop
+    SessionLaunch, SessionOff,                                // the Session view's clips
+    SeqLocate,                                                // a step of a Song entry
+    SeqPause,                                                 // a 1: pause, 0: resume
+    SamplePreview,  // a slot, b bit 0 DMA, bit 1 loop, bit 2 the 8-bit source, bit 3 the joint; value from + to × 2^26
+    ListenTable,    // a track, b the pitch table of the bank its played notes take, 0: none
 };
 // Event of the next render (Impl::push). a, b and value carry its arguments (note and velocity, pattern, slot, Program
 // Change, MPE channel; semitones of a bend, cents of the wheel, accent of a preview, pressure, MPE channel of a note);
 // mix: settings of a Mix event.
+// Listen to the joint of the SAMPLE EDITOR: the preview starts this long before the loop's end.
+inline constexpr double kJointMs = 200;
+
 struct Event {
     uint32_t offset = 0;  // sample of the block
     uint32_t order = 0;   // rank of arrival: keeps the order of the events at the same sample
@@ -126,6 +142,13 @@ struct Voice {
     Generator gen = Generator::Chip;
     bool toneOn = true, noiseOn = false, envVolume = false;
     uint8_t noisePeriod = 8, volBase = 13, vol4 = 13, shape = 8, sidMin = 0, slot = 0;
+    // Subtracted volume: the steps that the VOL of its step takes off each frame's 4-bit volume, floor 0.
+    uint8_t volSub = 0;
+    double frameVs = 1;  // volume factor of the last frame (table volume / 15 times the Chip ADSR; 1 without them)
+    // The integers of the last frame's volume outside the studio: its VOL step and ADSR level, 0 when the
+    // frame played the bare volume; setLevel keeps them for a new level (non-regression review 27/11/2026, N3).
+    uint8_t frameTab = 0;
+    uint32_t frameAuthLevel = 0;
     uint16_t envPeriod = 12800;
     double sidRatio = 1, vibCents = 0, vibHz = 6;
     // Timer waves: programmable SID wave (0 steps: square) and Sync Buzzer shapes, position in each; R13 shape
@@ -134,6 +157,11 @@ struct Voice {
     std::array<uint8_t, kSidWaveSteps> sidWave{};
     std::array<uint8_t, kBuzzSteps> buzz{};
     uint8_t sidWaveLen = 0, wavePos = 0, buzzLen = 0, buzzPos = 0, trackShape = 8;
+    // Buzzer FM: the semitones of each step above the envelope period, and those of the step playing.
+    std::array<uint8_t, kBuzzSteps> buzzSemi{};
+    uint8_t envSemi = 0;
+    // Sync square: a Chip Voice whose timer turns its tone edge over; syncHit: an interrupt to apply.
+    bool syncSq = false, syncHit = false;
     uint8_t sqSteps = 0, sqHigh = 1;
     // FM Voice: indices in kFmMultiples, or semitones above the note (fmSemis), one step per interrupt
     // over fmLen steps (wavePos).
@@ -146,6 +174,10 @@ struct Voice {
     bool ymPad = false;
     bool ornOn = false, ornLoop = true;
     uint8_t ornLen = 8, ornRate = 1;
+    // loop point, start of the release part (0: none), and the NSE and VOL rows' own length and speed (0:
+    // the table's; a row with either runs on its own position, ornRowPos).
+    uint8_t ornLoopAt = 0, ornRelAt = 0;
+    std::array<uint8_t, 2> ornRowLen{}, ornRowRate{};
     std::array<int8_t, kOrnamentSteps> ornPitch{};
     std::array<uint8_t, kOrnamentSteps> ornNoise{};
     std::array<uint8_t, kOrnamentSteps> ornVol{};
@@ -161,6 +193,9 @@ struct Voice {
     double aRef = 1, aSlope = 0;
     uint64_t aT = 0, stageEnd = kNever;
     double atk = 0, dcy = 0, rel = 0, sus = 1;  // durations in cycles
+    // Authentic 3ch and Multi-PSG: the Chip ADSR's level of the last frame and the release's start, in
+    // 1/32768, as STYMREPL has them.
+    uint32_t frameLevel = 32768, relLevel = 0;
 
     // Pitch. fine: fraction of a semitone (track arpeggio on a slid base). fCur, fTarget, f0: current pitch, target
     // and start of the slide, in Hz. tp: tone period of the note and its slide; tpEff: the period of the frame (table,
@@ -170,9 +205,9 @@ struct Voice {
     uint16_t tp = 284, tpEff = 0;
     double timerHz = 0;
 
-    // Slide: glide steps left out of glideN, at glideHz steps per second; step k is dated glideStart + ⌈k × clock /
-    // glideHz⌉ (glideIndex: steps done).
-    uint32_t glide = 0, glideN = 0, glideHz = 0, glideIndex = 0;
+    // Slide: glide steps left out of glideN, at glideMilli steps per 1000 s; step k is dated glideStart + ⌈k × clock /
+    // glideMilli × 1000⌉ (glideIndex: steps done).
+    uint32_t glide = 0, glideN = 0, glideMilli = 0, glideIndex = 0;  // glideMilli: steps per 1000 s
     SlideCurve curve = SlideCurve::Linear;
     uint8_t slcOv = 0;  // curve of the CRV row for the next slide of the sequencer
     uint32_t seed = 1;
@@ -181,42 +216,86 @@ struct Voice {
     // (vblP of the prototype, which only restarts from zero when a note is triggered).
     double glidePhase = 0;
 
-    // VBL frames (modulation, or Chipdrum frames in 3-channel mode): frame k at vblStart + ⌈k × clock / vblHz⌉, no
+    // VBL frames (modulation, or Chipdrum frames in 3-channel mode): frame k at vblStart + ⌈k × clock × 1000 / vblMilli⌉, no
     // drift. vibPhase: phase of the vibrato (0 to 1); ornPos, ornFrm: step of the table and frame within it.
     bool vblOn = false;
-    uint32_t vblHz = 50;
+    uint32_t vblMilli = 50000;  // frames per 1000 s (59.96 Hz NTSC: 59960)
     uint64_t vblStart = 0, vblIndex = 0, nextVbl = kNever;
+    // The replay tick of frame 0 since the Play (Impl::tickNow): where a chip vibrato on Free run is.
+    uint64_t tick0 = 0;
+    // The replay routine's clock: the position of frame 0 and of the release in 16.16 ticks, as STYMREPL
+    // counts them (the step's start plus its gate), for the age of the ADSR's release; -1 where the sequencer gave
+    // none (the cycles then).
+    int64_t pos16Base = -1, pos16Rel = -1;
+    // A frame put off to its sequencer tick: its own cycle and the one it waits for; the end of an ADSR
+    // stage in between waits for the frame, at its own cycle (stageAt).
+    uint64_t vblNominal = 0, vblWait = kNever, stageAt = kNever;
+    double vblHz() const noexcept { return double(vblMilli) / 1000.0; }
     double vibPhase = 0;
     int ornPos = 0, ornFrm = 0;
+    // the positions of the NSE (0) and VOL (1) rows that run on their own; the release part playing (the
+    // note released), and the fade of the voice waiting for its end (ornRelFade: its length in steps, 0: none).
+    std::array<int, 2> ornRowPos{}, ornRowFrm{};
+    bool ornRel = false, ornRelEnd = false;
+    int ornRelFade = 0;
     // Table and vibrato before the last frame, chained instrument that sounds (0: none): what the next note of an
     // arpeggio takes over (ModCarry).
     int ornPrevPos = 0, ornPrevFrm = 0;
+    std::array<int, 2> ornRowPrevPos{}, ornRowPrevFrm{};
     double vibPrev = 0;
-    // LFO: settings, phase (0 to 1) and value of the Random shape, also before the last frame (ModCarry);
-    // what it adds at this frame: noise period steps, factors of the envelope period and of the SID ratio, pan.
-    TrackLfo lfo;
-    double lfoPhase = 0, lfoRand = 0, lfoPrev = 0, lfoRandPrev = 0;
+    // The pitch table of the bank that the note plays: its number, taken at the attack from the Mxx in
+    // force on its track (xx - 1; 0: none, the sound's own rows), its step and the frame within it, on their own from
+    // the attack; and before the last frame (ModCarry).
+    uint8_t bankTab = 0;
+    int bankPos = 0, bankFrm = 0, bankPrevPos = 0, bankPrevFrm = 0;
+    // LFOs (two): settings, phase (0 to 1) and value of the Random shape, also before the last
+    // frame (ModCarry); what they add at this frame: noise period steps, factors of the envelope period and of the SID
+    // ratio, pan, cents of the cutoff of the track's filter.
+    struct Lfo {
+        TrackLfo set;
+        double phase = 0, rand = 0, prev = 0, randPrev = 0;
+    };
+    std::array<Lfo, kLfos> lfo{};
     int lfoNoise = 0;
-    double lfoEnv = 1, lfoRatio = 1, lfoPan = 0;
+    double lfoEnv = 1, lfoRatio = 1, lfoPan = 0, lfoCut = 0;
+    std::array<double, kLfos> lfoFx{};  // percent of the Track FX setting each LFO moves
     // Panning of the PAN row kept by a sequencer note that Stop or a jump of the host released (NaN: that of its
     // track), so that a stereo song does not fold to the centre during the releases.
     double panHeld = std::numeric_limits<double>::quiet_NaN();
-    uint8_t linked = 0;  // chained instrument that sounds (1 to 127), 0: none
+    uint16_t linked = 0;  // chained instrument that sounds (1 to 4096), 0: none
+    uint16_t ins = 0;     // instrument of the note (1 to 4096), 0: the track's sound (VOICES of the Player)
     // Effects of the CMD row: what the slides added since the attack (4-bit volume steps, semitones of the
     // envelope frequency, noise period steps upwards) with the factor of the envelope period, and the fine tune of the
     // track in semitones (Fxx).
     double slVol = 0, slEnv = 0, slNoise = 0, slEnvK = 1, cmdFine = 0;
+    int cmdSdp = 0;         // sxx of its track, added to the SDP row
+    double cmdCentsB = 0;   // dxx of its track, added to the Timer B detune
+    double envRowK = 1;  // ENV row of the table at this frame: factor of the envelope period
+    double ownHz = 0;    // own rate of the timer, interrupts per second; 0: it follows the note
+    int tmrRow = 0;      // TMR row of the table at this frame: cents on the own rate
+    int sdpRow = 0;      // SDP row of the table at this frame: the SID's low levels moved
+    int bfmRow = 0;      // BFM row of the table at this frame: the buzzer FM's semitones moved
+    int envRowD = 0;     // EPR row of the table at this frame: offset of the envelope period after ENV
     // MIDI expression: MPE member channel of the note (0: none), its own bend in semitones, its pressure (0 to
     // 1, polyphonic aftertouch or MPE), its MPE slide (CC74, 0 to 1, 0.5 neutral) and the factor of the envelope
     // period that the wheel, the pressure and the slide give (Envelope targets).
     uint8_t mpeCh = 0;
     double mpeBend = 0, press = 0, slide = 0.5, exprEnvK = 1;
     bool ornNoiseOn = false;
+    // Articulation of the sound: pitch sweep (semitones away at the attack, seconds to come back to the note),
+    // noise on the first atkNoise replay ticks (atkNoiseOn while it lasts), seconds without vibrato after the attack.
+    double sweepSemis = 0, sweepSec = 0;
+    uint8_t atkNoise = 0;
+    bool atkNoiseOn = false;
+    double vibDelaySec = 0;
     // Instrument sequences: rows, pitch settings, sound of the note that the GEN, MIX and NP rows
     // replace for the duration of a step.
     SeqRows rows;
     bool rowsOn = false;
-    uint8_t fixedNote = 60, link = 0;
+    uint8_t fixedNote = 60;
+    ChipVibrato chipVib;   // the sound's chip vibrato, and the step of its cycle the note started on (Vxx)
+    uint8_t chipVibStart = 0;
+    uint16_t link = 0;
     uint16_t matrix = kPitchMatrixDefault;
     bool hardSync = false;
     double detune = 0, analog = 0;  // semitones: detune of the track, analog draw of the note
@@ -242,6 +321,13 @@ struct Voice {
     MfpSetting mfpSet{};
     double freeNext = 0, freePeriod = 0;
     uint64_t nextIrq = kNever;
+    // Timer B of the Sync Buzzer: on, its shape, its rate moved from the first timer's by centsB; next
+    // interrupt and period in fractional cycles (always Free: the first timer's rate, MFP or not, times the ratio).
+    bool timerB = false;
+    uint8_t shapeB = 0xE, shapeA = 0;  // shapeA: the last shape of the first timer
+    double centsB = 0;
+    double freeNextB = 0, freePeriodB = 0;
+    uint64_t nextIrqB = kNever;
     bool sidHigh = true;
     uint32_t dpos = 0;
     const uint8_t* sample = nullptr;
@@ -258,12 +344,15 @@ struct Voice {
     double pcmPos = 0, pcmStep = 1, pcmRootHz = 261.6255653005986, pcmNext = 0, pcmPeriod = 1;
     double pcmL = 0, pcmR = 0, pcmGain = 1;
     uint32_t pcmStart = 0;   // first frame read at the attack (Start, then Oxx); pcmFrames: its End
+    // Loop of the sample with Loop on: pcmStart to pcmFrames, or the slot's own Loop start and Loop end.
+    uint32_t pcmLoopFrom = 0, pcmLoopTo = 0;
     uint64_t dmaSerial = 0;  // rank of the start of the DMA voice (DmaFrame of the recorder: the most recent)
 
     // Fade: fadeLen steps of 1 / 48 000 s, the amplitude fadeAmt losing 1/64 per step; a CUT with Fade takes
     // steps of 1 / 12 800 s (fadeRate).
     int fadeLen = 0, fadeStep = 0;
     double fadeAmt = 1;
+    bool faded = false;  // a fade step since the last meters: its fast volume steps are no Digidrum
     uint64_t fadeStart = 0, nextFade = kNever, fadeRate = kFadeRate;
 
     // To pass to the channel: envelope restart (R13), tone reset (32-channel); envRetrig: rewrite of R13 alone
@@ -277,8 +366,13 @@ struct Voice {
     // right and left sides, a stereo DMA sample's alone.
     double cMeter = 0, cMeterD = 0;
     int8_t meterTrack = -1;
+    // Its share of the focused track's bus: cMeter's while it plays on that track, 0 otherwise.
+    double cF = 0;
     uint64_t busT = 0;
     int busTrack = -1;
+    int8_t tap = -1;  // track whose effects bus carries cL, cR, sL and sR; -1: the left and right buses
+    // Sub-oscillator (16 to 64 channels): octaves below the tone (0: none), its 4-bit volume.
+    uint8_t subOct = 0, subVol = 0;
     uint8_t idx = 0;      // 5-bit output index of the channel (level in tab1)
     double gainBase = 0;  // accent × drum gain × fade × mixer (without ADSR or panning)
     double gainR = 0;     // gainBase of the right side: that of a stereo DMA sample has its own fader
@@ -292,7 +386,7 @@ struct Voice {
     bool smoothAdsr() const noexcept { return adsrOn && !adsrChip; }
     // Cycle of the next internal event of the voice (kNever: none).
     uint64_t nextEvent() const noexcept {
-        return std::min({nextGlide, nextVbl, nextIrq, stageEnd, nextFade});
+        return std::min({nextGlide, nextVbl, nextIrq, nextIrqB, stageEnd, nextFade});
     }
 };
 
@@ -307,6 +401,8 @@ struct EchoNote {
     uint64_t start = 0, end = kNever;
     double period = 1;
     int repeats = 0, drop = 0, nextOn = 1, nextOff = 1;
+    uint8_t tab = 0;  // the pitch table of the bank its note started with, which its repeats play; 0: none
+    uint8_t sub = 0;  // the steps its note's VOL took off (Subtracted volume), which its repeats keep
 };
 
 // Registers last written to a chip of the 3-channel modes (applyChip writes only what changes) and the owners of the
@@ -328,6 +424,25 @@ struct ChipCache {
 // (arpStep), lastSrc: held note of the last step (replayed while the last note is released), phase: fraction of a
 // step at the Hz cadence, clockTicks: half pulses counted, fresh: a key pressed (or a MIDI note) since the
 // last step, which starts a note of its own.
+// A step of an arpeggio being played: its ratchet notes, from `start` (a fraction of the step, the swing)
+// one `(1 - start) / count` apart, each held for `gate` of its share. next: the notes started; open: the last one sounds
+// and has its gate to come.
+struct ArpSched {
+    bool active = false, open = false;
+    int count = 1, next = 0;
+    double start = 0, gate = 1;
+    double note = 0;
+    int vel = 0;
+    double at(int k) const noexcept { return start + k * (1 - start) / count; }
+    double offAt(int k) const noexcept { return at(k) + gate * (1 - start) / count; }
+    // An event of the step is due at `phase`.
+    bool due(double phase) const noexcept {
+        if (!active) return false;
+        if (open && gate < 1 && next > 0 && offAt(next - 1) <= phase + 1e-9) return true;
+        return next < count && at(next) <= phase + 1e-9;
+    }
+};
+
 struct ArpState {
     int idx = -1, dir = 1, cur = -1;
     int lastSrc = -1;
@@ -335,6 +450,12 @@ struct ArpState {
     int track = -1;  // track of the held notes: -1 for keyboard playing, otherwise the targeted focused track
     double phase = 0;
     int clockTicks = 0;
+    // steps played since the arpeggio started (the per-step rows: modulo the length; Swing: the odd ones),
+    // the step being played, the keys down (Latch: the notes held without them, `latched`).
+    int steps = -1;
+    ArpSched sched;
+    std::array<bool, 128> down{};
+    bool latched = false;
 };
 
 // Curve of a Buzzer or Noise slide (Kxx, Qxx; 32-channel mode): from cycle start, over len cycles (the steps to
@@ -353,7 +474,13 @@ struct LaneState {
     // Countdowns of the gate (offIn) and of CUT (cutIn); tiedHold: the note is held by TIE or SLD; slidePend: the
     // note carries SLD, the next note of the track is reached by a slide.
     int64_t offIn = 0, cutIn = 0;
+    // The gate's position in the routine's 16.16 ticks, -1: none known; the next RTG hit's, and their period.
+    int64_t offPos16 = -1, rtPos16 = -1, rtPer16 = 0;
     bool tiedHold = false, slidePend = false;
+    bool lateStep = false;  // the step plays late (Dxx)
+    uint8_t volNow = 15;    // the VOL in force: the note's, or the last one set on a held step since
+    uint8_t volSub = 0;     // Subtracted volume: 15 - that VOL for the notes of the track, 0 when scaled
+    int8_t volMode = -1;    // vxx: kVolModeScaled or kVolModeSubtracted from its row on; -1 the track's own
     // RTG retriggers (the sound of the step, level of the step × 0.92).
     int rtLeft = 0;
     int64_t rtPeriod = 0, rtClk = 0;
@@ -362,12 +489,27 @@ struct LaneState {
     uint8_t rtMix = 0;
     // Instruments (INS row): that of the sounding note (ties, slides), of the RTG retriggers, of the arpeggio.
     int ins = 0, rtIns = 0, arpIns = 0;
+    // Digidrum track: the Digidrum instrument that the INS row of the hit's step names, whose eight pads replace the
+    // track's for the hit and its retriggers; 0: the track's pads.
+    int digiKit = 0;
+    bool digiSlide = false;  // SLD on the Digidrum hit that plays: the next one from its pad retunes it
+    // FX and SND rows: the Insert and the Send of the track in %, from the step of their Ixx and Wxx on; -1:
+    // those of the track. The effects of those cells: slot of SeqData::stepFx and stepMaster, 0: none.
+    int insert = -1, send = -1;
+    int fxSlot = 0, masterSlot = 0;
     // Note of the last attack, that the held steps strike again (RTG) or arpeggiate (ARP).
     double heldNote = 0;
     // Commands of the row (CMD row): countdown of Rxx; vibrato held by V00 until the next Vxx (VIB
     // row); LFO and modulation table held by L00 and M00, arpeggiator run by J01 (LFO, MOD and ARP rows,
     // twelfth DAW test, items 142 to 144).
     bool vibOff = false, lfoOff = false, modOff = false, arp = false;
+    // Mxx beyond 01: the pitch table of the bank that the notes attacked from its row on play, xx - 1; 0:
+    // the sound's own rows.
+    uint8_t modTab = 0;
+    uint8_t vibStart = 0;  // Vxx beyond 01: the step of its cycle a chip vibrato starts the notes on, xx - 1
+    // A chip vibrato on Free run: the replay tick where the track's cycle is on its first step (the Play, then
+    // what the last Vxx made it: step xx at the tick of its row).
+    int64_t vibOrigin = 0;
     // Pattern track the switches were last read in: another one (a new pattern, Play) takes the state of its last
     // switch before the step (laneSwitches). Compared, never read.
     const SeqLane* switchLane = nullptr;
@@ -381,21 +523,55 @@ struct LaneState {
     // cycle vgStart (the step).
     bool vg = false;
     double vgFrom = 1, vgTo = 1;
+    uint8_t vgSubFrom = 0, vgSubTo = 0;  // Subtracted volume: the steps taken off glide instead
+    uint8_t vgVolFrom = 15, vgVolTo = 15;  // and the VOL they come from, which glides (bug review 04/12/2026, B4)
     uint64_t vgStart = 0, vgLen = 1;
     double fine = 0;
+    int sidDepth = 0;    // sxx: the SID depth of the track's notes moved by -15 to +15
+    double centsB = 0;   // dxx: the Timer B of its Sync Buzzers detuned by -100 to +100 cents
     uint8_t shape = 0;
     uint32_t offset = 0;
     int64_t delayIn = 0, cutCmdIn = 0;
-    double delayRest = 0;
+    // A track whose steps have a division of their own (polymetry 2): the step of its lane it plays (-1: none
+    // yet), and its steps to come within the step of the Song, each a countdown in samples, its step and its length.
+    int ownStep = -1;
+    int64_t ownPass = 0;  // the loop of its own steps that ownStep belongs to (CND)
+    struct Sub {
+        int64_t in = 0;
+        int step = 0;
+        double dur = 0;
+        int64_t pass = 0;
+    };
+    static constexpr int kSubs = 16;  // a step of 1/64 in a Song at 1/4
+    std::array<Sub, kSubs> sub{};
+    bool drumOver = false;  // Ticks: the hit held to the end of the pattern goes on into the next one
+    double delayRest = 0, delayStep = 0;  // Dxx: the rest of the row after the delay, and the whole row
+    // The late step in the routine's clock: its tick in 16.16 (-1: none, as stepPos16) and the ticks of the
+    // row left to it, for the gate and the release of its note.
+    int64_t delayPos16 = -1;
+    int delayTicks = 0;
+    bool fineLate = false;  // Fxx of a row delayed by Dxx: it bends the notes that sound at the delayed step
+    bool shapeLate = false;  // Exx of a row delayed by Dxx: the notes that sound take it at the delayed step
     // Chord voices: steps left and gate of the voices of a step.
     std::array<int, kSeqChordVoices> polyLeft{};
     std::array<int64_t, kSeqChordVoices> polyOff{};
-    int64_t polyDone = -1;
+    int64_t polyDone = -1, rowSerial = 0;  // the last row whose chord voices played; rows of the track
+    // uxx: a chord voice of the step started later, its countdown in samples (0: none) and what it plays.
+    struct Strum {
+        int64_t in = 0;
+        double note = -1, level = 1, drumTr = 1;
+        int mix = 0, ins = 0, dur = 1;
+        int64_t gateHold = 0;
+    };
+    std::array<Strum, kSeqChordVoices> strum{};
     // Track arpeggio: arpNote, root of the step (-1: none); arpIdx and arpDir, position in the list; arpClkT, half
     // pulses counted; arpFx, arpLvl, arpMix: generator, level and SRC of the step; arpHold: suspended on the root (ARP
     // 0 on a tied step); arpLastN: last root played (arpLastSet), kept for the release.
     int arpNote = -1, arpIdx = -1, arpDir = 1, arpClkT = 0, arpFx = -1;
     double arpPhase = 0, arpLvl = 1;
+    int arpSteps = -1;   // steps of the arpeggio since it started (per-step rows, Swing)
+    ArpSched arpSch;     // the step being played (ratchet, gate, swing)
+    bool arpGated = false;  // its note let go by its gate, or silent (volume 0)
     uint8_t arpMix = 0;
     bool arpHold = false;
     bool arpLastSet = false;
@@ -414,18 +590,69 @@ struct SeqState {
     int len = 16, step = 15;
     int64_t stepAbs = -1;
     // Internal clock: phase advanced per sample, in steps (BPM) or in ticks (Ticks); dur: length of the current step.
-    double phase = 1, dur = 1;
+    // phaseLow: what the sums of the phase lost to rounding (compensated sum).
+    double phase = 1, dur = 1, phaseLow = 0;
+    // The start of the current step in ticks since the Play (Ticks timing), and whether a step has started.
+    uint64_t tickPos = 0;
+    bool tickFirst = true;
+    // The ticks the call in progress adds to the phase once the tracks have counted the frame down (Quantize to VBL),
+    // and the cycle of the first step: where the replay tick of now is read (Impl::tickNow).
+    double lead = 0;
+    uint64_t startC = 0;
+    // Count-in before a recording: beats of the metronome left before the first step, the beats of a bar,
+    // and the samples left before the next beat.
+    int countLeft = 0, countTotal = 0, countBar = 4;
+    // Pause: the internal clock held, the notes cut, the position kept until Play or Pause again.
+    bool paused = false;
+    double countWait = 0;
     int pattern = 0, queued = -1;  // pattern played (≥ kSeqRestPattern: a Rest or NoteOff entry), queued (-1: none)
     // Song: entry played, repeats of it done, entry queued (-1: none).
     int songPos = 0, songRep = 0, songQueued = -1;
+    int songPass = 0;  // its pass through the section of a jump (SeqStatus::songPass)
     // Extended Song: the queued entry is the one after the end (restart); current jump and jumps done.
     bool songWraps = false;
+    bool songBack = false;  // the queued entry is reached by a jump back or the loop of the Song
+    // Where the last Stop left the Song: entry, its repeat and the step played; Play takes it up.
+    bool resumeOk = false;
+    int resumePos = 0, resumeRep = 0, resumeStep = 0;
+    // The jump in progress where Play takes the Song up: its entry and the jumps it had taken; -1: none, the
+    // Song's jumps from zero.
+    int resumeLoopAt = -1, resumeLoopCount = 0;
+    // A resumed Play whose first step has not played yet: seq.step is the step before the resume point, so a Stop
+    // keeps the point instead of moving it back a step (count-in, review 22/11/2026, R33).
+    bool resumeHeld = false;
     int loopAt = -1, loopCount = 0;
+    // Where the Song's entry played started (absolute steps), for the tracks whose loop starts again there
+    // (SeqRestart); entrySeen: the entry it is of (-1: none yet).
+    int64_t entryFrom = 0;
+    int entrySeen = -1;
+    // Steps played in a loop outside the Song: from `loopFrom` to `loopTo`; -1: none (a Stop ends it).
+    int loopFrom = -1, loopTo = -1;
+    // Session view: each track plays its clip, a pattern's lane looped on that pattern's length from the
+    // step it was launched at (clipFrom, absolute), instead of the pattern or the Song; -1: stopped. clipNext: the
+    // clip launched for the next start of the pattern played (-1: stop the track; kNoClip: nothing).
+    static constexpr int16_t kNoClip = -2;
+    bool session = false;
+    std::array<int16_t, kTracks> clip = filledClips(-1), clipNext = filledClips(kNoClip);
+    std::array<int64_t, kTracks> clipFrom{};
+    std::array<uint16_t, kTracks> clipLoops{};  // loops of each clip since it started (follow actions)
+    // The step each clip was launched at: a clip launched Legato on its loop's start counts no loop there.
+    std::array<int64_t, kTracks> clipSetAt{};
+    uint64_t clipFlip = 0, clipNextFlip = 0;    // launched with Alt: the curves the other way, bit = track
+    uint32_t followRng = 0x2149u;               // the random follow actions
+    static constexpr std::array<int16_t, kTracks> filledClips(int16_t v) noexcept {
+        std::array<int16_t, kTracks> a{};
+        for (int16_t& x : a) x = v;
+        return a;
+    }
     // MIDI clock: external transport (Start/Stop/Continue), pulses counted, smoothed duration of a pulse.
     bool run = false;
     int clockCount = 10;  // half pulses counted in the current step
     // Ticks: current speed, that of the song at start, changed by Sxx.
     int speed = 6;
+    // The Song entry's own TK set the speed on the line about to play (songArm, songOnWrap): the TK curve does not
+    // take that line from it (S-1).
+    bool entrySpeed = false;
     // BPM cadence: tempo set by the last Txx, 0: none (that of the Song entry or of the song).
     int cmdBpm = 0;
     double spt = 1000;       // MIDI clock: smoothed samples per pulse
@@ -452,25 +679,135 @@ using namespace detail;
 struct Engine::Impl {
     EngineConfig config{};
     bool prepared = false;
+    // Bass and treble of the STE chain playing now: config.render.board's, or those of a command of the
+    // sequencer from its step until Play or a new setting.
+    // One machine per chip: the bass and treble playing now on each chip's outputs (its YM, its tracks, the
+    // DMA sound of its STE), and those of its setting, which Play brings back. Chip 0 has every output in 16 to 64 ch.
+    std::array<int, kMaxChips> toneBass{}, toneTreble{}, setBass{}, setTreble{};
+    // The LMC1992 commands of each machine (gxx, lxx, rxx, mxx): master, left and right volumes and mix, as
+    // their data (the TOS setting: 0 dB, the YM with the DMA sound); Play starts from it.
+    struct Lmc {
+        int master = kLmcMasterMax, left = kLmcSideMax, right = kLmcSideMax, mix = kLmcMixYm;
+        bool operator==(const Lmc&) const = default;
+    };
+    std::array<Lmc, kMaxChips> lmc{};
+    // The LMC1992 plays on a machine that is an STE with Output chain STE, in the 3-channel modes.
+    bool lmcOn(int k) const noexcept {
+        return !studio() && k >= 0 && k < kMaxChips && chainOf(k) == ymcore::BoardChain::STE &&
+               chipIsSte(global.mode, global.ste, k);
+    }
+    // Gains of machine k's LMC1992 on its left and right side, for its YM (the mix) or its DMA sound; 1 without it.
+    std::pair<float, float> lmcGains(int k, bool ym) const noexcept {
+        if (!lmcOn(k)) return {1.0f, 1.0f};
+        const Lmc& c = lmc[size_t(k)];
+        if (ym && c.mix != kLmcMixYm) return {0.0f, 0.0f};
+        const double m = lmcGain(lmcMasterDb(c.master));
+        return {float(m * lmcGain(lmcSideDb(c.left))), float(m * lmcGain(lmcSideDb(c.right)))};
+    }
+    double toneGlideMs = 0;  // glide of a change during playback
+    // Every output that has the board chain (the STE bass and treble): main, tracks, chips, shadows, send, taps.
+    template <class F>
+    void forEachBoard(F&& f) noexcept {
+        f(outL);
+        f(outR);
+        for (int t = 0; t < kTracks; ++t)
+            if (trackOut(t)) f(outT[size_t(t)]);
+        f(outF);
+        for (auto& c : chips) f(c);
+        for (int t = 0; t < kShadows; ++t)
+            if (trackOut(t)) f(shadow[size_t(t)]);
+        for (SteBus& b : steBus) {  // the DMA bus of each STE machine of Multi-PSG
+            f(b.outL);
+            f(b.outR);
+        }
+        f(outSL);
+        f(outSR);
+        for (Tap& p : taps) {  // the buses of the tracks whose effects are on
+            f(p.outL);
+            f(p.outR);
+        }
+    }
+    // chip < 0: every chip.
+    void applyBoardTone(int chip, int bassDb, int trebleDb, bool glide) noexcept;
+    // Every output that has the board chain, with the chip whose machine it belongs to.
+    template <class F>
+    void forEachBoardOwned(F&& f) noexcept {
+        const bool one = studio();
+        auto chipOf = [&](int t) { return one ? 0 : std::max(0, trackRole(global.mode, global.ste, t).chip); };
+        f(outL, one ? 0 : dmaBusChip(0));
+        f(outR, one ? 0 : dmaBusChip(0));
+        for (int r = 1; r < kMaxSte; ++r) {
+            f(steBus[size_t(r - 1)].outL, dmaBusChip(r));
+            f(steBus[size_t(r - 1)].outR, dmaBusChip(r));
+        }
+        for (int t = 0; t < kTracks; ++t)
+            if (trackOut(t)) f(outT[size_t(t)], chipOf(t));
+        f(outF, one ? 0 : dmaBusChip(0));
+        for (int k = 0; k < kMaxChips; ++k) f(chips[size_t(k)], one ? 0 : k);
+        for (int t = 0; t < kShadows; ++t)
+            if (trackOut(t)) f(shadow[size_t(t)], chipOf(t));
+        f(outSL, 0);
+        f(outSR, 0);
+        for (Tap& p : taps) {
+            f(p.outL, 0);
+            f(p.outR, 0);
+        }
+    }
+    // The tone of each chip on its outputs again, after a change of mode or machine moves the tracks.
+    void refreshTones() noexcept {
+        if (!prepared) return;
+        forEachBoardOwned([&](auto& o, int k) { o.setBoardTone(toneBass[size_t(k)], toneTreble[size_t(k)], false); });
+    }
     GlobalParams global{};
-    std::array<TrackParams, kTracks> tracks{};
-    KitParams kitParams = kKitBanks[0].kit;
+    // The VBL played, in frames per 1000 s: vblMilliHz, or the whole vblHz without it.
+    uint32_t vblMilli() const noexcept {
+        return std::max<uint32_t>(1, global.vblMilliHz ? global.vblMilliHz : global.vblHz * 1000);
+    }
+    double vblHzD() const noexcept { return double(vblMilli()) / 1000.0; }  // the same in Hz
+    // seqSample's step of the internal clock per sample before dt and the tempo scale, (vblHz or BPM / 60 × steps per
+    // beat) / host rate, and its ticksTiming(): kept while nothing that changes them has run (seqIncStale: a render's
+    // start, an event, a step, the other clocks; OA11).
+    double seqIncQ = 0;
+    bool seqIncTicks = false, seqIncStale = true;
+    double tempoScale = 1.0;  // Engine::setTempoScale
+    Engine::StepHook stepHook = nullptr;  // Engine::setStepHook
+    void* stepUser = nullptr;      // the hook's user pointer, passed back to it
+    Engine* stepEngine = nullptr;  // the Engine that owns this Impl, passed to the hook
+    double curveBpm = 0;      // Engine::setTempoCurve, 0: none
+    // Engine::setSpeedCurve, 0: none; curveSpeedSet: the value it last set (a change sets the speed, the rows'
+    // Sxx then go on changing it), 0 at each Play.
+    int curveSpeed = 0, curveSpeedSet = 0;
+    std::array<TrackParams, kTracks> tracks{};  // Engine::setTrack
+    KitParams kitParams = kKitBanks[0].kit;     // Engine::setKit; `kit` below is its rendering
     // Preview of an instrument of the kit (dprev of the worklet): slot (-1: nothing) and position at 7 800 Hz.
     int previewSlot = -1;
     double previewPos = 0;
+    // The note of a SeqPreview (the Arpeggiator's steps, a drum of the Piano Roll) let go after kPreviewMs while the
+    // sequencer is stopped (Indus, 18/11/2026 06:37): whether a note is pending, and the samples left
+    // on each track (0: none), a preview on another track no longer taking the first one's.
+    static constexpr int kPreviewMs = 240;
+    bool previewPending = false;
+    std::array<int64_t, kTracks> previewLeft{};
     DrumKit kit;
     // Digidrum samples: 4-bit values read where their owner keeps them (Engine::shareUserSample), or the copy
     // userOwn kept by setUserSample.
     std::array<std::span<const uint8_t>, kDigidrumSlotsMax> user{};
-    std::array<std::vector<uint8_t>, kDigidrumSlotsMax> userOwn{};
+    std::array<std::span<const int8_t>, kDigidrumSlotsMax> userSource{};  // the 8-bit sources, for the preview
+    std::array<std::vector<uint8_t>, kDigidrumSlotsMax> userOwn{};  // copies made by setUserSample (allocating)
     std::array<DigidrumSlot, kDigidrumSlotsMax> digiSlots{};  // rate, root note, fine tune, loop
     // Preview of a Digidrum slot (editor): slot (-1: nothing), position and step per output sample; looping: the
     // slot's Loop was on during the preview, which stops when Loop goes off.
     int digiPreviewSlot = -1;
     double digiPreviewPos = 0, digiPreviewInc = 0;
     bool digiPreviewLooping = false;
+    bool digiPreviewSource = false;  // the 8-bit source played instead of the 4-bit values
+    bool digiRanged = false, digiRangeLoop = false;  // frames of the SAMPLE EDITOR's preview
+    SampleSpan digiRange{};
 
     std::array<Voice, kVoices> voices{};
+    // 3-channel modes: the note held (TIE) on a channel that a Digidrum hit took, given back at the hit's end.
+    std::array<Voice, kVoices> held{};
+    std::array<bool, kVoices> heldOn{};
     std::array<VirtualChannel, kVoices> vch{};  // channel of each voice (32-channel mode)
     std::array<uint8_t, 128> manualCut{};       // live notes cut by the sequencer, per MIDI note
     uint64_t stamp = 0;                         // attacks so far (Voice::age)
@@ -487,12 +824,21 @@ struct Engine::Impl {
     int mpeNoteCh = 0;  // MPE channel of the note being attacked (setupVoice)
     // Drum pad being attacked: the generator and the slot it imposes on trigger and setupVoice, or -1.
     int padGen = -1, padSlot = -1;
+    uint8_t echoTab = 0;  // echoPlay: the pitch table of the bank of the repeat being set up, its note's
+    uint8_t echoSub = 0;  // echoPlay: the steps its note's VOL took off
+    int previewSub = -1;  // SeqPreview: the steps of the note previewed, -1 out of it
 
     // Live mixer. panStep: panning of the PAN row of the current step (NaN: that of the mixer); panNow: the panning
     // that panL and panR give, from which the LFO moves a voice.
     std::array<double, kTracks> live{}, panL{}, panR{}, panStep{}, panNow{};
     std::array<double, kTracks> liveR{};  // the right side of a stereo DMA sample, otherwise live
     std::array<double, kTracks> sendNow{};  // send of each track to the delay
+    // Insert and Send of the FX and SND rows of the current step, 0 to 1 (NaN: those of the track).
+    std::array<double, kTracks> stepInsert{}, stepSend{};
+    // Effects of the FX cell of each track and of the SND cells: slot (1 to kStepFxSlots) of the sequence's
+    // tables, 0 none; that of the SND cells, the last track's that has one.
+    std::array<int, kTracks> fxSlotNow{};
+    int masterSlotNow = 0;
 
     // Arpeggio played on the keyboard: notes held (velocity per note, list in the order of pressing). heldSrc: track
     // whose channel holds the note (per-channel routing), -1 for the keyboard of the focused track (Omni, Layer).
@@ -504,10 +850,10 @@ struct Engine::Impl {
     bool arpWasEnabled = false;
     ProtoXorshift arpRng;  // Random keyboard arpeggio, the prototype's generator
     Rng64 rng;             // the plugin's own draws
-    IrqJitter jitter;
-    MfpClockMap mfpMap;
+    IrqJitter jitter;    // delay added to the timer writes (GlobalParams::irqJitterCpuCycles)
+    MfpClockMap mfpMap;  // MFP cycles <-> master cycles at the clock of chip 0
 
-    // Events of the next block.
+    // Events of the next block, queued by push() and sorted by sample in render(); dropped: those past kMaxEvents.
     std::array<Event, kMaxEvents> events{};
     uint32_t eventCount = 0, eventOrder = 0;
     uint64_t dropped = 0;
@@ -519,6 +865,8 @@ struct Engine::Impl {
 
     // 32-channel mode: buses and output.
     std::array<double, 128> tab1{};  // level of one channel alone per 5-bit index, 1 = index 31
+    // The same plus a sub-oscillator at each 4-bit volume while index bit 5 is set.
+    std::array<std::array<double, 64>, 16> subTab{};
     // Steps (dL, dR) and changes of slope (sL, sR) written by the voices, indexed by internal step from genPos; the
     // integrated buses (bufL, bufR) from step bufBase, not yet consumed by the output chain; vL, vR: value of the
     // last integrated step; sigL, sigR: slope in progress.
@@ -528,47 +876,321 @@ struct Engine::Impl {
     double vL = 0, vR = 0, sigL = 0, sigR = 0;
     bool slopeWritten = false;  // a slope has been written in sL / sR since the last render
     ymcore::TickStreamOutput outL, outR;
-    // Separate outputs of the tracks (32-channel): one mono bus per prepared track.
-    uint32_t trackMask = 0;
+    // Separate outputs of the tracks (32-channel): one mono bus per prepared track, with the same step / slope /
+    // integrated buffer / resampler layout as the main buses above.
+    uint64_t trackMask = 0;  // EngineConfig::trackOutputs: bit t, track t has a separate output
     std::array<std::vector<double>, kTracks> dT, sT;
     std::array<std::vector<float>, kTracks> bufT;
     std::array<double, kTracks> vT{}, sigT{};
     std::array<bool, kTracks> wroteT{};
     std::array<ymcore::TickStreamOutput, kTracks> outT;
+    // The focused track at the host rate (Engine::setFocusScope): its voices' steps (cMeter's, without the
+    // ADSR slopes) on a bus of its own in 16 to 64 channels and for the DMA tracks in 3 channels, resampled as the
+    // main one; the chip channels it plays in 3 channels, from the chip's levels. focusRing: its last samples.
+    int focusTrack = -1;
+    std::vector<double> dF;
+    std::vector<float> bufF, focusHost, scratchF;
+    double vF = 0;
+    bool wroteF = false;
+    ymcore::TickStreamOutput outF;
+    std::array<float, Engine::kFocusSamples> focusRing{};
+    uint32_t focusPos = 0;  // the oldest sample of focusRing
+    // The voice's share of the focus bus from step index i (from genPos) on: cm while it plays on the focused track.
+    void focusUpdate(Voice& v, size_t i, double cm) noexcept {
+        const bool on = v.track == focusTrack && focusTrack >= 0;
+        if (!on && v.cF == 0) return;
+        const double want = on ? cm : 0;
+        if (want == v.cF) return;
+        dF[i] += want - v.cF;
+        v.cF = want;
+        wroteF = true;
+    }
+    // Bus of the focused track: the steps of [w, w + count) integrated (silent without a voice on the track).
+    void integrateFocus(size_t w, uint64_t count, uint64_t onTracks) noexcept {
+        if (focusTrack < 0) return;
+        float* b = bufF.data() + w;
+        double v = vF;
+        if (!wroteF && v == 0) {
+            std::fill(b, b + count, 0.0f);
+            return;
+        }
+        for (size_t i = 0; i < count; ++i) {
+            v += dF[i];
+            b[i] = float(v);
+            dF[i] = 0;
+        }
+        wroteF = false;
+        if (!((onTracks >> focusTrack) & 1u)) v = 0;  // no voice left on the track: exact zero
+        vF = v;
+    }
+    // n samples of the focus at the host rate (focusHost) into focusRing.
+    void focusKeep(uint32_t n) noexcept {
+        for (uint32_t i = 0; i < n; ++i) {
+            focusRing[focusPos] = focusHost[i];
+            focusPos = (focusPos + 1) % uint32_t(focusRing.size());
+        }
+    }
+    // The focus bus and its share in every voice cleared, joined in silence to the main one (a new track, a reset).
+    void clearFocus() noexcept {
+        std::fill(dF.begin(), dF.end(), 0.0);
+        std::fill(bufF.begin(), bufF.end(), 0.0f);
+        for (Voice& v : voices) v.cF = 0;
+        vF = 0;
+        wroteF = false;
+        focusRing.fill(0);
+        if (!dF.empty()) outF.joinSilent(outL);
+    }
     std::vector<float> scratch;  // output prepared but not wanted in this render
-    // Audio delay, live in 16 and 32 channels while it is on: send buses beside the left and right ones, with
+    // Audio delay, live in 16 to 64 channels while it is on: send buses beside the left and right ones, with
     // the same steps × the send of the track of each voice and the same output chain, joined in silence when the delay
     // goes live; their output at the host rate (sendL, sendR), the echoes added to the mix before the Master.
     bool sendLive = false;
+    bool delayLive = false;  // the delay on, on the send buses (the Chorus and Reverb of the send bus may be)
     std::vector<double> dSL, dSR, sSL, sSR;
     std::vector<float> bufSL, bufSR;
     double vSL = 0, vSR = 0, sigSL = 0, sigSR = 0;
     ymcore::TickStreamOutput outSL, outSR;
     std::vector<float> sendL, sendR;
     detail::StereoDelay delay;
+    // Master effects of the main output, 16 to 64 channels: Filter, Phaser, Flanger, Tape and
+    // Compressor as inserts; the Chorus and the Reverb on the send bus, fed by the Send of each track.
+    detail::FxChain fx;
+    detail::FxChain sendFx;
+    std::vector<float> busL, busR;  // one effect of the send bus at a time
+    // the mastering stage after the chain; the second send bus (its Reverb, fed by the Send B of the tracks
+    // after their own effects: every track that sends to it on a bus of its own, as for its effects); the returns of
+    // the send buses gathered (retL, retR), cut, set to their level and ducked under the dry mix before they join it;
+    // Compare (the main output without MASTER FX at its loudness with it: the mean squares of both, cmpDry and cmpWet);
+    // the peaks before and after MASTER FX.
+    detail::MasterStrip strip;
+    detail::FxChain sendFxB;
+    bool outputMuted = false;  // Engine::setOutputMuted
+    // Every resampler of the outputs muted or not (Engine::setOutputMuted), again at each render: the buses swap theirs.
+    void applyOutputMuted() noexcept {
+        const bool m = outputMuted;
+        for (auto& c : chips) c.setMuted(m);
+        for (auto& c : shadow) c.setMuted(m);
+        for (auto* o : {&outL, &outR, &outSL, &outSR, &outF}) o->setMuted(m);
+        for (auto& o : outT) o.setMuted(m);
+        for (auto& t : taps) {
+            t.outL.setMuted(m);
+            t.outR.setMuted(m);
+        }
+        for (auto& b : steBus) {
+            b.outL.setMuted(m);
+            b.outR.setMuted(m);
+        }
+    }
+    bool sendsCleared = false;  // both send buses cleared outside the studio modes (updateSendLive)
+    bool busBLive = false;  // Send B's bus is running (its Reverb on, or its tail not yet faded)
+    // Host-rate buffers: Send B's input, the gathered returns, and the dry copy kept for Compare.
+    std::vector<float> sendBL, sendBR, retL, retR, cmpL, cmpR;
+    std::array<detail::MasterBiquad, 2> retF{};  // the low cut and the high cut of the returns
+    double duckEnv = 0;  // ducking envelope of the returns, follows the dry mix's level
+    double cmpDry = 0, cmpWet = 0, cmpGain = 1, cmpAmt = 0;
+    float masterInPeak = 0, masterOutPeak = 0;  // TrackMeters::masterIn and masterOut until the next read
+    // Settings of Send B's chain: only its Reverb, from MasterStripParams.
+    MasterFxParams busBParams() const noexcept {
+        MasterFxParams p;
+        p.reverb = global.strip.reverbB;
+        p.reverbSize = global.strip.reverbBSize;
+        p.reverbDamp = global.strip.reverbBDamp;
+        p.reverbMix = global.strip.reverbBMix;
+        return p;
+    }
+    // The returns gathered in retL and retR joined to the mix: their cuts, their level and the ducking.
+    void returnMix(float* left, float* right, uint32_t n) noexcept {
+        const MasterStripParams& s = global.strip;
+        const double rate = double(hostRate());
+        const bool lowCut = s.returnLowHz > kReturnLowCutMin + 0.5, highCut = s.returnHighHz < kReturnHighCutMax - 0.5;
+        // design() sets the coefficients alone: the state of the filters goes on.
+        using K = detail::MasterBiquad::Kind;
+        constexpr double q = detail::MasterStrip::kButterQ;
+        if (lowCut) retF[0].design(K::HighPass, rate, std::min(s.returnLowHz, kReturnLowCutMax), q, 0);
+        else retF[0].clear();
+        if (highCut) retF[1].design(K::LowPass, rate, std::max(s.returnHighHz, kReturnHighCutMin), q, 0);
+        else retF[1].clear();
+        const double level = std::pow(10.0, std::clamp(s.returnDb, kReturnDbMin, kReturnDbMax) / 20);
+        const double duck = std::clamp(s.duckDb, 0.0, kDuckDbMax);
+        const double att = std::exp(-1 / (0.005 * rate));
+        const double rel = std::exp(-1 / (std::clamp(s.duckReleaseMs, 10.0, 2000.0) / 1000 * rate));
+        for (uint32_t i = 0; i < n; ++i) {
+            double g = level;
+            if (duck > 0) {  // the dry mix's peak: full ducking at 0 dBFS, none 40 dB below
+                const double pk = std::max(std::fabs(double(left[i])), std::fabs(double(right[i])));
+                duckEnv = pk + (duckEnv - pk) * (pk > duckEnv ? att : rel);
+                const double db = 20 * std::log10(duckEnv + 1e-9);
+                g *= std::pow(10.0, -duck * std::clamp((db + 40) / 40, 0.0, 1.0) / 20);
+            }
+            double x[2] = {double(retL[i]), double(retR[i])};
+            for (int c = 0; c < 2; ++c) {
+                if (lowCut) x[c] = retF[0].run(c, x[c]);
+                if (highCut) x[c] = retF[1].run(c, x[c]);
+            }
+            left[i] += float(x[0] * g);
+            right[i] += float(x[1] * g);
+        }
+    }
+    // MASTER FX on n samples of the main output: the chain, then the mastering stage; Compare heard in
+    // place of them at their loudness; the peaks before and after.
+    void masterOut(float* left, float* right, uint32_t n) noexcept {
+        const bool cmp = global.strip.compare;
+        for (uint32_t i0 = 0; i0 < n; i0 += kChunk) {
+            const uint32_t k = std::min<uint32_t>(kChunk, n - i0);
+            float* const l = left + i0;
+            float* const r = right + i0;
+            float pin = 0;
+            for (uint32_t i = 0; i < k; ++i) pin = std::max({pin, std::fabs(l[i]), std::fabs(r[i])});
+            masterInPeak = std::max(masterInPeak, pin);
+            const bool compare = cmp || cmpAmt > 0;
+            if (compare) {
+                std::copy(l, l + k, cmpL.data());
+                std::copy(r, r + k, cmpR.data());
+            }
+            if (fx.live()) fx.process(l, r, k);
+            if (strip.live()) strip.process(l, r, k);
+            if (compare) {
+                double dry = 0, wet = 0;
+                for (uint32_t i = 0; i < k; ++i) {
+                    dry += double(cmpL[i]) * cmpL[i] + double(cmpR[i]) * cmpR[i];
+                    wet += double(l[i]) * l[i] + double(r[i]) * r[i];
+                }
+                // Mean squares over about 400 ms, then the gain that brings the dry sound to the loudness of the wet.
+                const double c = std::exp(-double(k) / (0.4 * double(hostRate())));
+                cmpDry = dry / k + (cmpDry - dry / k) * c;
+                cmpWet = wet / k + (cmpWet - wet / k) * c;
+                const double want = cmpDry > 1e-10 ? std::clamp(std::sqrt(cmpWet / cmpDry), 0.0625, 16.0) : 1.0;
+                const double fade = double(k) / (0.010 * double(hostRate()));
+                const double from = cmpGain, fromAmt = cmpAmt;
+                cmpGain = want + (cmpGain - want) * c;
+                cmpAmt = cmp ? std::min(1.0, cmpAmt + fade) : std::max(0.0, cmpAmt - fade);
+                for (uint32_t i = 0; i < k; ++i) {
+                    const double f = double(i + 1) / k;
+                    const double g = from + (cmpGain - from) * f, a = fromAmt + (cmpAmt - fromAmt) * f;
+                    l[i] = float(l[i] + (cmpL[i] * g - l[i]) * a);
+                    r[i] = float(r[i] + (cmpR[i] * g - r[i]) * a);
+                }
+            }
+            monoOut(l, r, k);
+            float pout = 0;
+            for (uint32_t i = 0; i < k; ++i) pout = std::max({pout, std::fabs(l[i]), std::fabs(r[i])});
+            masterOutPeak = std::max(masterOutPeak, pout);
+        }
+    }
+    // The Master's settings as inserts on the main output, and those of its send bus.
+    // The Master's settings: those of an SND cell with effects of its own while it plays, else MASTER FX.
+    const MasterFxParams& masterFx() const noexcept {
+        if (masterSlotNow > 0 && seqData && size_t(masterSlotNow) <= seqData->stepMaster.size())
+            return seqData->stepMaster[size_t(masterSlotNow - 1)];
+        return global.fx;
+    }
+    MasterFxParams masterInserts() const noexcept {
+        MasterFxParams p = masterFx();
+        p.chorus = p.reverb = false;
+        return p;
+    }
+    MasterFxParams sendBus() const noexcept {
+        MasterFxParams p = masterFx();
+        p.filter = FilterType::Off;
+        p.driveType = DriveType::Off;  // the send bus has no Drive either
+        p.phaser = p.flanger = p.tape = p.comp = false;
+        p.bypass = false;  // the Bypass of the CHAIN frame is that of the inserts
+        return p;
+    }
+    // Effects of the tracks, 16 to 64 channels: the voices of a track whose effects are on go onto a bus of
+    // their own instead of the left and right ones (the same steps, chain and output), whose output passes the
+    // effects of the track's sound before it joins the mix and the send of the delay. A voice moves from bus to bus
+    // by its contribution at that step: the output chains being the same (but for the C10 of the ST board), the sum
+    // does not jump. When the effects are off and have faded out, the voices go back to the left and right buses and
+    // the bus plays out its tail (drained) before it stops.
+    struct Tap {
+        std::vector<double> dL, dR, sL, sR;
+        std::vector<float> bufL, bufR;
+        double vL = 0, vR = 0, sigL = 0, sigR = 0;
+        ymcore::TickStreamOutput outL, outR;
+    };
+    // Filter of a track moved by its sound: envelope (0 to 1; stage 0 idle, 1 attack, 2 decay and sustain,
+    // 3 release), note of the last attack (key tracking) and its voice (LFO Cutoff), octaves at the end of the
+    // last render.
+    struct TapMod {
+        double env = 0, note = 60, last = 0;
+        double ins = 1;  // the Insert reached at the end of the last render
+        uint8_t stage = 0;
+        int voice = -1;
+        bool fxMoved = false;  // its chain moved by an LFO at the last render
+    };
+    std::array<Tap, kTracks> taps;
+    std::array<detail::FxChain, kTracks> trackFx;
+    std::array<TapMod, kTracks> tapMod{};
+    uint64_t tapMask = 0;   // buses live (rendered)
+    uint64_t tapRoute = 0;  // buses that the voices of their track go to (live and not drained)
+    std::vector<float> tapL, tapR;  // output of one bus at the host rate
+    std::vector<float> dryL, dryR;  // the bus before its effects, for the Insert
+    // The lines of the Flanger, the Tape, the Chorus and the Reverb of the tracks' chains (FxChain::kLentBlocks, in
+    // that order): a set of each per track, lent to a track while its block plays (bit j of used: set j lent; slot: the
+    // set each track holds, -1 none), back once it has faded out, as the Delay's below. Every chain owned its own,
+    // about 130 KB at 48 kHz, cleared at prepare (optimisation review 27/11/2026, OA15); the pool is allocated without
+    // being written, and a set is cleared when lent: only the sets ever lent take memory (pages never touched stay
+    // unmapped), and as there is one per track a block always has its lines.
+    static constexpr int kLinePool = kTracks;
+    struct LinePool {
+        std::unique_ptr<float[]> mem;
+        size_t size = 0;  // floats of one set
+        uint64_t used = 0;
+        std::array<int8_t, kTracks> slot = [] {
+            std::array<int8_t, kTracks> a{};
+            a.fill(-1);
+            return a;
+        }();
+    };
+    std::array<LinePool, 4> linePools;
+    // The delay lines of the tracks' Delay blocks: kDelayPool pairs of rings of delayRing samples, lent to a
+    // track while its Delay plays (bit j of delayUsed: pair j lent), back once it has faded out.
+    static constexpr int kDelayPool = 16;
+    std::vector<float> delayPool;
+    uint32_t delayRing = 0, delayUsed = 0;
+    std::array<int8_t, kTracks> delaySlot = [] {
+        std::array<int8_t, kTracks> a{};
+        a.fill(-1);
+        return a;
+    }();
+    // Keys of the compressors (point 5): tracks whose sound keys another's, their peaks (kChunk per track) rendered
+    // before the others in each slice.
+    uint64_t keySources = 0, keyReady = 0;
+    std::vector<float> keyBuf;
 
     // 3-channel modes.
-    std::array<ymcore::ChipRenderer, 2> chips;
-    std::array<ChipCache, 2> cache{};
+    std::array<ymcore::ChipRenderer, kMaxChips> chips;
+    std::array<ChipCache, kMaxChips> cache{};
     std::vector<float> chipBuf;
+    // Right side minus left side of the PSG strips of the YM: added to the right output where it is stereo.
+    std::vector<float> ymSide;
+    std::vector<float> chipSide;  // a chip's side with the YM voices in stereo
     // Separate outputs of the tracks (3-channel): one copy of the chip per track, which receives the same writes
     // except the volume of the channels of the other tracks, held at 0 (the track plays alone on the chip).
-    static constexpr int kShadows = 8;  // tracks 1 to 8: four per chip
+    static constexpr int kShadows = 4 * kMaxChips;  // tracks 1 to 64: four per chip
     std::array<ymcore::ChipRenderer, kShadows> shadow;
     std::array<uint32_t, kShadows> shadowMute{};
     std::array<std::array<uint8_t, 3>, kShadows> shadowVol{};  // volumes written to each copy
     double gain3 = 1;  // chip output (kMixTable / 32768) → unit of tab1
+    // The ST trackers' replay (GlobalParams::ymMix): the next tick of the mix, counted from the start of the
+    // time base, and whether R7 has been written since that start.
+    uint64_t ymMixK = 0;
+    bool ymMixR7 = false;
     std::vector<WriteRecord>* log = nullptr;
     // Register recorder: registers written to each chip (mirror of chipWrite), R13 written since
     // the last frame, and the take in progress (chip -1: none).
-    std::array<std::array<uint8_t, 14>, 2> regs{};
-    std::array<bool, 2> r13Written{};
+    std::array<std::array<uint8_t, 14>, kMaxChips> regs{};
+    std::array<bool, kMaxChips> r13Written{};
     struct Capture {
         RegisterFrame* frames = nullptr;
         DmaFrame* dma = nullptr;  // STE DMA sound, frame by frame (or none)
-        uint32_t capacity = 0, count = 0, hz = 50;
+        DmaTracksFrame* dmaTracks = nullptr;  // the same track by track, and the start of each one's voice
+        std::array<uint64_t, kSteMixTracks> trackSerial{};
+        uint32_t capacity = 0, count = 0, milli = 50000;  // milli: frames per 1000 s
         int chip = -1;
         uint64_t start = 0, next = 0;  // cycle of the start, cycle of the next frame
+        uint64_t slack = 0;            // cycles of one sample: a write that late still belongs to the frame
         uint64_t dmaSerial = 0;        // start of the DMA voice that took the channel last (0: none)
         int16_t sync = -1;             // Zxx of the sequencer since the last frame (-1: none)
     } cap;
@@ -576,19 +1198,122 @@ struct Engine::Impl {
     std::vector<uint16_t> chipLevels;  // 5-bit levels of the channels of the rendered chip, per sample (meters)
 
     // STE DMA sound: sample bank, DMA voices (Generator::Dma) with the STE machine. 32-channel:
-    // voices like the others on the buses. 3-channel: the voices of the DMA tracks (kDma3Voice and following) go
+    // voices like the others on the buses. 3-channel: the voices of the DMA tracks (dmaVoice0() and following) go
     // through the buses of the 32-channel mode (same chain as the chips: the sum afterwards equals the sum before,
     // the filters being linear), rendered by pcmHostL and pcmHostR and added to the chips.
     DmaBank dmaBank;
     std::vector<float> pcmHostL, pcmHostR;
+    // The two low-pass filters of the STE between the DMA DAC and the LMC1992, with Output chain STE: the
+    // switched one at 40 % of the rate of the DMA voice started last (one DMA channel on the STE), the fixed 16 kHz one.
+    ymcore::SteDmaFilter dmaLpL, dmaLpR;
+    // Each further STE of Multi-PSG, a machine of its own (Indus, 08/11/2026 14:21): the buses of its DMA
+    // voices like the left and right ones, their output chain (its bass and treble) and its own filters; STE 1 keeps
+    // the main buses and dmaLpL, dmaLpR. swapBus puts the buses of an STE in place of the main ones while its voices
+    // render and integrate, the voices writing to dL, dR, sL and sR.
+    struct SteBus {
+        std::vector<double> dL, dR, sL, sR;
+        std::vector<float> bufL, bufR, hostL, hostR;
+        double vL = 0, vR = 0, sigL = 0, sigR = 0;
+        bool slopeWritten = false;
+        ymcore::TickStreamOutput outL, outR;
+        ymcore::SteDmaFilter lpL, lpR;
+    };
+    std::array<SteBus, kMaxSte - 1> steBus;
+    void swapBus(SteBus& b) noexcept {
+        using std::swap;
+        swap(dL, b.dL);
+        swap(dR, b.dR);
+        swap(sL, b.sL);
+        swap(sR, b.sR);
+        swap(bufL, b.bufL);
+        swap(bufR, b.bufR);
+        swap(vL, b.vL);
+        swap(vR, b.vR);
+        swap(sigL, b.sigL);
+        swap(sigR, b.sigR);
+        swap(slopeWritten, b.slopeWritten);
+        swap(outL, b.outL);
+        swap(outR, b.outR);
+    }
+    // STE whose DMA sound has buses of its own: one in Authentic 3ch, one per STE in Multi-PSG.
+    int dmaBuses() const noexcept { return studio() ? 0 : std::max(1, popCount(dmaChipMask(global.mode, global.ste))); }
+    // DMA voices of the bus r: those of its STE, all of them with one bus.
+    int dmaBusVoice0(int r) const noexcept {
+        return dmaVoice0() + (dmaBuses() > 1 ? chipFirstDma(global.mode, global.ste, dmaBusChip(r)) : 0);
+    }
+    // Chip of the STE of bus r (its machine's tone).
+    int dmaBusChip(int r) const noexcept { return std::max(0, steChip(global.mode, global.ste, r)); }
+    int dmaBusVoices(int r) const noexcept {
+        return dmaBuses() > 1 ? chipDmaTracks(global.mode, global.ste, dmaBusChip(r)) : dmaTracks();
+    }
+    // The DMA sound of each STE through its filters (Output chain STE), then the further STE added to STE 1's.
+    void filterDma(uint32_t n) noexcept {
+        for (int r = 0; r < dmaBuses(); ++r) {
+            const bool ste = chainOf(dmaBusChip(r)) == ymcore::BoardChain::STE;  // its machine's
+            ymcore::SteDmaFilter& lpL = r ? steBus[size_t(r - 1)].lpL : dmaLpL;
+            ymcore::SteDmaFilter& lpR = r ? steBus[size_t(r - 1)].lpR : dmaLpR;
+            float* hl = r ? steBus[size_t(r - 1)].hostL.data() : pcmHostL.data();
+            float* hr = r ? steBus[size_t(r - 1)].hostR.data() : pcmHostR.data();
+            if (ste) {
+                const Voice* last = nullptr;
+                for (int i = dmaBusVoice0(r); i < dmaBusVoice0(r) + dmaBusVoices(r); ++i) {
+                    const Voice& v = voices[size_t(i)];
+                    if (v.on && v.gen == Generator::Dma && (!last || v.dmaSerial > last->dmaSerial)) last = &v;
+                }
+                if (last) {
+                    const double hz = kDmaRateHz[size_t(std::min<int>(dmaBank.slot(last->slot).rate, kDmaRates - 1))];
+                    lpL.setRate(hz);
+                    lpR.setRate(hz);
+                }
+                for (uint32_t i = 0; i < n; ++i) {
+                    hl[i] = float(lpL.process(hl[i]));
+                    hr[i] = float(lpR.process(hr[i]));
+                }
+            }
+            // The PSG strip of its STE: its left and right sides; then its LMC1992.
+            const size_t gk = size_t(dmaBusChip(r));
+            const auto [ll, lr] = lmcGains(int(gk), false);
+            if (const float gl = global.chipGain[gk] * ll, gr = global.chipGainR[gk] * lr; gl != 1.0f || gr != 1.0f)
+                for (uint32_t i = 0; i < n; ++i) {
+                    hl[i] *= gl;
+                    hr[i] *= gr;
+                }
+            if (r)
+                for (uint32_t i = 0; i < n; ++i) {
+                    pcmHostL[i] += hl[i];
+                    pcmHostR[i] += hr[i];
+                }
+        }
+    }
 
     // Mixer meters (takeMeters): peak of a voice per track, oscilloscope of the sum of the voices of the track
     // (kScopeRate points per second, meterIndex: next point since the start of the time base). A stereo DMA sample:
     // meterPeak holds the peaks of the left side, meterPeakR those of the right one (the same for the other
     // voices), meterScopeD half the difference of the right and left sides, around meterScope (their mean).
     std::array<float, kTracks> meterPeak{}, meterPeakR{};
+    // Lowest and highest 5-bit level of each channel of the chips (3 per chip) since Engine::takeChipLevels, after the
+    // chip's mixer: what the YM plays of a module on the ST shows in the meters of the YM/MOD Player.
+    // Every chip's (the Player view's VOICES in Multi-PSG), chip k's channel c at 3k + c.
+    std::array<uint8_t, 3 * kMaxChips> chanLow = [] {
+        std::array<uint8_t, 3 * kMaxChips> a{};
+        a.fill(31);
+        return a;
+    }();
+    std::array<uint8_t, 3 * kMaxChips> chanTop{};
+    std::array<ymcore::DigiDetect, kMaxChips> chipDigi;  // each chip's channels that play a sample
+    // The chips after the first fed only once takeChipDigi reads them, that is in the Player's engine.
+    bool chipDigiAll = false;
     std::array<std::array<float, kScopePoints>, kTracks> meterScope{}, meterScopeD{};
     uint32_t meterPos = 0;  // place of the next point in meterScope
+    // The rows of meterScope and meterScopeD that may hold a point other than 0 (bit t: track t), and the points each
+    // has had cleared since its last write: once kScopePoints, the whole row is 0 again and its bit goes. flushChips
+    // clears the rows of its mask only (2 x 64 rows at each render; optimisation review 27/11/2026, OA6).
+    uint64_t scopeDirty = 0;
+    std::array<uint32_t, kTracks> scopeCleared{};
+    void scopeWritten(int tr) noexcept {
+        scopeDirty |= uint64_t(1) << tr;
+        scopeCleared[size_t(tr)] = 0;
+    }
     uint64_t meterIndex = 0;
     // 32-channel: steps of the voices per bucket (bucket j: seen from point meterIndex + j), level at the last point.
     // meterDD, meterLevelD: the same for the half differences of stereo samples, on the tracks where meterSide is set.
@@ -607,14 +1332,39 @@ struct Engine::Impl {
     const SeqData* seqData = nullptr;
     int songFirst = -1;  // first playable entry of the Song (not a jump), -1: none
     const InstrumentBank* instruments = nullptr;
+    const Instrument* audition = nullptr;         // instrument kAuditionIns
+    // The pitch table of the bank that the notes played on a track take (keyboard, MIDI; the Modulation window's
+    // Listen), 0: none. What the sequencer plays takes the table of its Mxx.
+    std::array<uint8_t, kTracks> listenTab{};
     SeqState seq;
     std::array<LaneState, kTracks> lanes{};
+    // ST channel of the Digidrum track of each chip set by its control line (Hxx), -1: that of the settings;
+    // and the channel each track's Digidrum note took (that of its sample), -1: that of the Digidrum track.
+    std::array<int8_t, kMaxChips> digiCmd = filledDigiCmd();
+    static constexpr std::array<int8_t, kMaxChips> filledDigiCmd() {
+        std::array<int8_t, kMaxChips> a{};
+        for (auto& c : a) c = -1;
+        return a;
+    }
+    std::array<int8_t, kTracks> laneDigiCh = filledLaneDigiCh();
+    static constexpr std::array<int8_t, kTracks> filledLaneDigiCh() {
+        std::array<int8_t, kTracks> a{};
+        a.fill(-1);
+        return a;
+    }
     // Countdowns of the tracks driven by deadline: laneSample only runs at the sample where the first
     // countdown reaches zero (laneDue), with the samples elapsed since its last run (laneLag); at each sample as
     // soon as a track arpeggiates. Any other read or write of the tracks first catches them up (lanesCatchUp): the
-    // result is that of a run at each sample.
+    // result is that of a run at each sample. laneArps: the tracks that arpeggiate run alone at each sample, the others
+    // at their deadline (optimisation review, Indus 17/11/2026: the 32 tracks ran at each sample).
     int64_t laneLag = 0, laneDue = 0;
+    uint64_t laneArps = 0;
     std::vector<SeqLogRecord>* seqLog = nullptr;
+    uint32_t extraMute = 0, extraMuteAsked = 0;  // setVoiceMuteExtra
+    // setPlayerMutes: the tracks and the chips' channels the Player view cuts, and those asked.
+    uint64_t playerTracks = 0, playerChannels = 0, playerTracksAsk = 0, playerChannelsAsk = 0;
+    bool playerOut(int track) const noexcept { return track >= 0 && track < 64 && (playerTracks >> track & 1u) != 0; }
+    int lentRanks = kSeqChordVoices;  // chord voices lent to another rank or to a tail (setLentChordRanks)
     // Host sync: transport of the block, last half pulse (48 per quarter note) derived from its position.
     static constexpr int64_t kNoPulse = std::numeric_limits<int64_t>::min();
     HostTransport host{};
@@ -644,28 +1394,68 @@ struct Engine::Impl {
     bool studio() const noexcept { return studioMode(global.mode); }
     // Frequency of A4 from which the notes are tuned (Tuning A4), kept within its range.
     double a4() const noexcept { return std::isnan(global.a4Hz) ? kA4Hz : std::clamp(global.a4Hz, kA4MinHz, kA4MaxHz); }
-    int chipCount() const noexcept { return global.mode == VoiceMode::Dual3 ? 2 : 1; }
+    // The square's tone period of a pitch on voice v: the tune's table of notes when it has one.
+    uint16_t squareTp(const Voice& v, double hz) const noexcept {
+        return tonePeriodFor(hz, clockOf(v), global.noteTable, a4());
+    }
+    int chipCount() const noexcept { return std::max(1, chipsOf(global.mode)); }  // 1 to 16
     ymcore::MasterClock clock() const noexcept { return config.render.chip.clock; }
+    // The machine of chip k: its render configuration (clock, chain), its clock, the ratio of its cycles to
+    // those of the time base (chip 0's).
+    ymcore::RenderConfig rcOf(int k) const noexcept {
+        ymcore::RenderConfig rc = config.render;
+        if (config.perMachine && k > 0 && k < kMaxChips) {
+            rc.chip.clock = config.machines[size_t(k)].clock;
+            rc.board.chain = config.machines[size_t(k)].chain;
+        }
+        return rc;
+    }
+    std::array<ymcore::MasterClock, kMaxChips> chipClk{};
+    std::array<uint64_t, kMaxChips> cycNum{}, cycDen{};
+    void prepareMachines() noexcept {
+        const ymcore::MasterClock c0 = clock();
+        for (int k = 0; k < kMaxChips; ++k) {
+            chipClk[size_t(k)] = rcOf(k).chip.clock;
+            cycNum[size_t(k)] = chipClk[size_t(k)].num * c0.den;
+            cycDen[size_t(k)] = uint64_t(chipClk[size_t(k)].den) * c0.num;
+        }
+    }
+    // A cycle of the time base in chip k's own cycles.
+    uint64_t chipCycle(int k, uint64_t c) const noexcept {
+        const size_t i = size_t(k);
+        return cycNum[i] == cycDen[i] ? c : mulDivFloor(c, cycNum[i], cycDen[i]);
+    }
+    // The clock that tunes a voice: that of its chip's machine for the YM voices of the Authentic modes.
+    ymcore::MasterClock clockOf(const Voice& v) const noexcept {
+        if (!config.perMachine || studio()) return clock();
+        const ptrdiff_t i = &v - voices.data();
+        return i >= 0 && i < 3 * chipCount() ? chipClk[size_t(i / 3)] : clock();
+    }
+    ymcore::BoardChain chainOf(int k) const noexcept { return rcOf(k).board.chain; }
     uint32_t hostRate() const noexcept { return config.render.hostRate; }
-    // Tracks played: 16 or 32 in the studio modes; in 3-channel mode, four per chip, then the eight DMA tracks
+    // Tracks played: 16, 32, 48 or 64 in the studio modes; in 3-channel mode, four per chip, then the eight DMA tracks
     // with the STE machine.
     int trackCount() const noexcept {
-        return studio() ? studioTracks(global.mode) : dmaFirst() + (global.ste ? kDmaTracks : 0);
+        return studio() ? studioTracks(global.mode) : authenticTracks(global.mode, global.ste);
     }
-    // DMA tracks in 3-channel mode (STE machine): those that follow the YM tracks, one voice each (kDma3Voice + rank).
-    int dmaFirst() const noexcept { return 4 * chipCount(); }
-    bool dmaTrack(int track) const noexcept {
-        return !studio() && global.ste && track >= dmaFirst() && track < dmaFirst() + kDmaTracks;
-    }
-    static constexpr int kDma3Voice = 6;
+    // Role of a track in the Authentic modes: its chip and its place in the chip's block of tracks.
+    TrackRole role(int track) const noexcept { return trackRole(global.mode, global.ste, track); }
+    // DMA tracks in 3-channel mode (STE machines): the eight that follow the YM tracks of each STE, one voice
+    // each (dmaVoice0() + 8 × chip + rank).
+    int dmaTracks() const noexcept { return dmaTracksOf(global.mode, global.ste); }
+    bool dmaTrack(int track) const noexcept { return !studio() && role(track).dma(); }
+    // The DMA tracks mixed and played by chip 1, as on an ST.
+    bool ymMixOn() const noexcept { return global.ymMix > 0 && steMixOf(global.mode, global.ste); }
+    // Their voices: after the three voices of each chip, eight per STE: 3N + 8S <= 64 - N.
+    int dmaVoice0() const noexcept { return 3 * chipCount(); }
     // Sample played by default (dmaSlot -1): the rank of the DMA track in 3-channel mode, that of the track modulo 8
     // in 32-channel mode.
-    int dmaAutoSlot(int track) const noexcept { return (studio() ? track : track - dmaFirst()) & 7; }
+    int dmaAutoSlot(int track) const noexcept { return studio() ? track & 7 : std::max(0, role(track).dmaRank()); }
     double dmaTickHz() const noexcept { return clock().hz() / 8.0; }
     // Steps of the buses at cycle c, never before those already computed (in 3-channel mode, the buses of the DMA
     // voices run ahead of the chip by the time of their output).
     uint64_t busTick(uint64_t c) const noexcept { return std::max(c / 8, genPos); }
-    int chipOfTrack(int track) const noexcept { return chipCount() < 2 ? 0 : std::min(chipCount() - 1, track >> 2); }
+    int chipOfTrack(int track) const noexcept { return std::clamp(role(track).chip, 0, chipCount() - 1); }
     bool trackOut(int track) const noexcept { return track >= 0 && ((trackMask >> track) & 1u) != 0; }
     static bool hasBus(int track) noexcept { return track >= 0 && track < kTracks; }
     // Bend of a voice in semitones: the wheel of its track (when it drives the pitch), plus the fine tune of the
@@ -723,10 +1513,89 @@ struct Engine::Impl {
     uint64_t periodCycles(uint64_t k, uint64_t hz) const noexcept {
         return mulDivCeil(k, clock().num, uint64_t(clock().den) * hz);
     }
+    // The same for a cadence given in events per 1000 s (a VBL of 59.96 Hz: 59960); exact as periodCycles for whole
+    // rates.
+    uint64_t periodCyclesMilli(uint64_t k, uint64_t milli) const noexcept {
+        return mulDivCeil(k * 1000, clock().num, uint64_t(clock().den) * std::max<uint64_t>(1, milli));
+    }
 
     // ---------------------------------------------------------------------------------------------- ADSR
     // Level (0 to 1) at cycle c: a straight line in the attack, decay and release, which stops at the level that
     // ends the stage; constant when frozen (0) or in the sustain (3). Stages: 1 attack, 2 decay, 4 release.
+    // The Chip ADSR level at frame cycle c in 1/32768 as STYMREPL works it out: the release from its level
+    // in 1/32768, by the share of its time gone in 16.16 ticks times the inverse of its length (relVoice); otherwise
+    // `a`, rounded up as the export's table.
+    uint32_t authenticAdsr(const Voice& v, uint64_t c, double a) const noexcept {
+        if (v.stage != 4 || v.rel <= 0) return authenticLevel(a);
+        const double perCycle = v.vblHz() / clock().hz() * 65536;  // 16.16 ticks per cycle
+        const uint32_t rel16 = uint32_t(std::clamp<double>(std::llround(v.rel * perCycle), 1.0, double(0xffff0000u)));
+        const uint32_t inv = uint32_t(std::clamp<double>(std::llround(2147483648.0 / rel16), 1.0, 65535.0));
+        uint32_t age = uint32_t(std::min<double>(std::llround(double(c - v.aT) * perCycle), double(0xffffffffu)));
+        // The routine's own age: the frame's position less the release's, in 16.16 ticks.
+        if (v.pos16Rel >= 0 && v.vblIndex > 0)
+            age = uint32_t(std::clamp<int64_t>(v.pos16Base + int64_t(v.vblIndex - 1) * 65536 - v.pos16Rel, 0,
+                                               0xffffffffll));
+        const uint32_t drop = (age >> 16) * inv + (((age & 0xffff) * inv) >> 16);
+        if (age >= rel16 || drop >= 32768) return 0;
+        return (v.relLevel * (32768 - drop)) >> 15;
+    }
+    // The level STYMREPL releases from at cycle c (adsrNow): on a line between the last frame's level and the next
+    // one's, the next one's from there on; with no decay and the attack's top between the two, the attack's rise up
+    // to it, then the sustain.
+    uint32_t authenticNow(const Voice& v, uint64_t c) const noexcept {
+        if (v.vblIndex == 0 || !v.vblOn) return authenticLevel(adsrAt(v, c));
+        // The next frame at its own cycle when it waits for its tick.
+        const uint64_t prev = v.vblStart + periodCyclesMilli(v.vblIndex - 1, v.vblMilli),
+                       next = v.vblWait != kNever && v.vblWait == v.nextVbl && v.vblNominal < v.nextVbl ? v.vblNominal : v.nextVbl;
+        if (next <= prev || c <= prev) return v.frameLevel;
+        const double f = double(next - prev);
+        // The stages up to the next frame, as the export's table chains them.
+        int s = v.stage;
+        double aRef = v.aRef, aSlope = v.aSlope;
+        uint64_t aT = v.aT, end = v.stageEnd, top = kNever;
+        // The attack's top already passed since the last frame (or on it), with no decay: the sustain since then.
+        if (s == 3 && v.dcy <= 0 && v.sus < 1 && v.atk > 0 && (aT > prev || (aT == prev && v.frameLevel >= 32768)))
+            top = aT;
+        while (end != kNever && end < next) {
+            if (s == 1) {
+                if (v.dcy <= 0 && v.sus < 1) top = end;
+                if (v.dcy > 0 && v.sus < 1) {
+                    s = 2, aRef = 1, aT = end, aSlope = -(1 - v.sus) / v.dcy;
+                    end = end + ceilCycles((1 - v.sus) * v.dcy / (1 - v.sus));
+                } else {
+                    s = 3, aRef = v.sus, end = kNever;
+                }
+            } else {
+                s = 3, aRef = v.sus, end = kNever;
+            }
+        }
+        double an = s == 3 || s == 0 ? aRef : aRef + aSlope * double(next - aT);
+        if (s == 1) an = std::min(an, 1.0);
+        else if (s == 2) an = std::max(an, v.sus);
+        const int32_t nextL = int32_t(authenticLevel(an));
+        int32_t phi = int32_t(std::min<double>(65536, std::llround(double(c - prev) * 65536 / f)));
+        // The routine's share of the frame gone: the release's position past the last frame's, when the
+        // last frame the voice played is the one before it there too.
+        if (v.pos16Rel >= 0) {
+            const int64_t past = v.pos16Rel - (v.pos16Base + int64_t(v.vblIndex - 1) * 65536);
+            // The routine plays a voice's frames on the ticks from the one its attack falls on (the next one for a
+            // late attack, RTG) after the tick's step: up to the release, it has played one frame fewer than the
+            // voice when the voice's last frame came before the release's tick. Its next frame is then the voice's
+            // last one, past already.
+            const auto tickUp = [](int64_t p) { return (p + 0xffff) >> 16; };
+            if (tickUp(v.pos16Rel) - tickUp(v.pos16Base) < int64_t(v.vblIndex)) return v.frameLevel;
+            if (past > 0 && past <= 65536) phi = int32_t(past);
+        }
+        if (phi >= 65536) return uint32_t(nextL);
+        if (top != kNever && v.atk > 0) {
+            const int32_t jump = int32_t(std::clamp(std::ceil(double(top - prev) * 65536 / f), 1.0, 65535.0));
+            const int64_t rise = int64_t(std::clamp(std::round(32768 * f / v.atk), 1.0, 65535.0));
+            if (phi >= jump) return uint32_t(nextL);
+            return uint32_t(std::min<int64_t>(32768, int64_t(v.frameLevel) + ((int64_t(phi) * rise) >> 16)));
+        }
+        const int32_t diff = std::clamp<int32_t>(nextL - int32_t(v.frameLevel), -32767, 32767);
+        return uint32_t(int32_t(v.frameLevel) + ((diff * (phi >> 1)) >> 15));
+    }
     double adsrAt(const Voice& v, uint64_t c) const noexcept {
         if (v.stage == 0 || v.stage == 3) return v.aRef;
         double a = v.aRef + v.aSlope * double(c - v.aT);
@@ -737,6 +1606,7 @@ struct Engine::Impl {
     }
     // Entry into a stage with value a at cycle c (chains the zero-duration stages).
     void enterStage(Voice& v, uint8_t s, double a, uint64_t c) noexcept {
+        v.stageAt = kNever;  // a stage end put off to a frame belongs to the stage left (review 27/11/2026)
         for (;;) {
             v.stage = s;
             v.aRef = a;
@@ -772,16 +1642,35 @@ struct Engine::Impl {
         }
     }
 
+    // The kit rebuilt (a new VBL rate, a new kit) while register drums play: they read the slot's new frames
+    // from the same point of the hit in time, no longer the old count over the new table (a hit cut short or
+    // stretched). The 4-bit samples keep their lengths: their voices read on.
+    void rebuildKit() noexcept {
+        std::array<int, kDrumSlots> before{};
+        for (int k = 0; k < kDrumSlots; ++k) before[size_t(k)] = int(kit.frames(k).size());
+        kit.build(kitParams, vblMilli(), config.render.chip.clock);
+        auto remap = [&](Voice& v) {
+            if (!v.frames || v.slot >= kDrumSlots) return;
+            const auto fr = kit.frames(v.slot);
+            const int was = std::max(1, before[v.slot]), now = int(fr.size());
+            v.framePos = std::min(now, int(std::lround(double(v.framePos) * now / was)));
+            v.frames = fr.data();
+            v.frameCount = now;
+        };
+        for (Voice& v : voices) remap(v);
+        for (Voice& v : held) remap(v);
+    }
+
     // --------------------------------------------------------------------------------------------- Pitch
     // Pitch of the note in Hz (bend, detune and analog draw included), without slide: sets the tone period and the
     // rate of the generator (timer frequency, read step of a DMA sample). Returns the frequency.
     double applyPitch(Voice& v) noexcept {
         const double f = noteHz(double(v.note) + v.fine + bendOf(v) + v.detune + v.analog, a4());
-        v.tp = tonePeriodFor(f, clock());
+        v.tp = squareTp(v, f);
         switch (v.gen) {
         case Generator::Sid:
         case Generator::Fm:
-        case Generator::SyncBuzzer: v.timerHz = f * timerRate(v); break;
+        case Generator::SyncBuzzer: v.timerHz = pitchedTimerHz(v, f); break;
         case Generator::Digidrum: {  // pitch of the note, transposed by OCT and TON of the step
             // Rate, root note and fine tune of the slot (defaults: 7 800 Hz for C4).
             // The Tuning A4 moves it like the other notes: the slot's rate plays its root note at A4 = 440 Hz.
@@ -793,7 +1682,9 @@ struct Engine::Impl {
         }
         case Generator::Chipdrum: v.timerHz = kDrumRate * v.drumTr; break;
         case Generator::Dma: v.pcmStep = f / v.pcmRootHz; break;  // resampled stream
-        case Generator::Chip: break;
+        case Generator::Chip:
+            if (v.syncSq) v.timerHz = pitchedTimerHz(v, f);  // sync square: its timer follows the note
+            break;
         }
         return f;
     }
@@ -808,8 +1699,11 @@ struct Engine::Impl {
     // master cycle that follows it, plus the jitter. Free: period clock / timerHz in fractional cycles, at least 8
     // (one internal step).
     void startTimer(Voice& v, uint64_t c) noexcept {
-        v.timerOn = v.gen != Generator::Chip && v.gen != Generator::Dma && !v.frames;
-        v.nextIrq = kNever;
+        v.timerOn = (v.gen != Generator::Chip || v.syncSq) && v.gen != Generator::Dma && !v.frames;
+        v.syncHit = false;
+        v.nextIrq = v.nextIrqB = kNever;
+        v.freePeriodB = 0;
+        v.shapeA = v.shape;
         v.timerMode = global.timer;
         if (!v.timerOn) return;
         v.fxStart = true;
@@ -823,6 +1717,29 @@ struct Engine::Impl {
             v.freeNext = double(c) + v.freePeriod;
             if (v.freePeriod > 0) v.nextIrq = ceilCycles(v.freeNext);
         }
+        retuneTimerB(v, c);
+    }
+    // Timer B of the Sync Buzzer: the rate of the first timer × 2^(centsB / 1200), started with it; a new rate
+    // keeps the fraction of its period in progress.
+    void retuneTimerB(Voice& v, uint64_t c) noexcept {
+        const double hz = v.timerB && v.gen == Generator::SyncBuzzer ? timerActualHz(v) : 0;
+        const double period = hz > 0 ? std::max(8.0, clock().hz() / (hz * std::exp2((v.centsB + v.cmdCentsB) / 1200))) : 0;
+        if (period <= 0) {
+            v.freePeriodB = 0;
+            v.nextIrqB = kNever;
+            return;
+        }
+        if (v.freePeriodB > 0) v.freeNextB = double(c) + (v.freeNextB - double(c)) / v.freePeriodB * period;
+        else v.freeNextB = double(c) + period;
+        v.freePeriodB = period;
+        v.nextIrqB = std::max(c, ceilCycles(v.freeNextB));
+    }
+    // Its interrupt: the envelope restarted with its shape.
+    void timerBEvent(Voice& v, uint64_t c) noexcept {
+        v.shape = v.shapeB;
+        v.restart = true;
+        v.freeNextB += v.freePeriodB;
+        v.nextIrqB = std::max(c + 1, ceilCycles(v.freeNextB));
     }
     // New timerHz during the note (slide, vibrato, bend). Mfp: written only if the quantised setting changes, the
     // timer keeping its count (MfpTimer::write). Free: the fraction of the period in progress is kept.
@@ -841,13 +1758,14 @@ struct Engine::Impl {
             if (period <= 0) {
                 v.freePeriod = 0;
                 v.nextIrq = kNever;
-                return;
+            } else {
+                if (v.freePeriod > 0) v.freeNext = double(c) + (v.freeNext - double(c)) / v.freePeriod * period;
+                else v.freeNext = double(c) + period;
+                v.freePeriod = period;
+                v.nextIrq = std::max(c, ceilCycles(v.freeNext));
             }
-            if (v.freePeriod > 0) v.freeNext = double(c) + (v.freeNext - double(c)) / v.freePeriod * period;
-            else v.freeNext = double(c) + period;
-            v.freePeriod = period;
-            v.nextIrq = std::max(c, ceilCycles(v.freeNext));
         }
+        retuneTimerB(v, c);  // the Sync Buzzer's Timer B follows Timer A's new rate
     }
     // Rate of the running timer: that of the MFP setting, or clock / period in Free mode; 0 when it is off.
     double timerActualHz(const Voice& v) const noexcept {
@@ -861,6 +1779,7 @@ struct Engine::Impl {
     // one.
     void startFade(Voice& v, int len, uint64_t c, uint64_t rate = kFadeRate) noexcept {
         v.fadeLen = std::clamp(len, 1, 64);
+        v.faded = true;
         v.fadeStep = 0;
         v.fadeAmt = 1;
         v.fadeStart = c;
@@ -871,10 +1790,29 @@ struct Engine::Impl {
     void relVoice(Voice& v, int fadeLen, uint64_t c) noexcept {
         echoRelease(v);
         if (v.gen == Generator::Dma && !v.pcmLoop) return;  // a DMA sample without loop plays to the end
+        // The release part of the table: from its first step, once.
+        const bool relPart = !v.ornRel && v.ornRelAt && v.vblOn && !v.frames && !isDrum(v.gen) && ornActive(v) &&
+                             !v.fading();
+        if (relPart) {
+            v.ornRel = true;
+            v.ornPos = v.ornRelAt;
+            v.ornFrm = 0;
+        }
         if (v.adsrOn && v.rel > 0) {
-            if (v.stage != 4) enterStage(v, 4, adsrAt(v, c), c);
+            if (v.stage != 4) {
+                v.pos16Rel = relPos16 >= 0 && v.pos16Base >= 0 ? relPos16 : -1;
+                if (!studio()) v.relLevel = authenticNow(v, c);
+                enterStage(v, 4, adsrAt(v, c), c);
+            }
         } else if (!v.fading()) {
-            startFade(v, fadeLen, c);
+            if (relPart) {
+                // Without an ADSR release, the voice fades once the release part has played (vblEvent).
+                v.stage = 4;
+                v.stageEnd = kNever;
+                v.ornRelFade = fadeLen;
+            } else if (!v.ornRelFade) {
+                startFade(v, fadeLen, c);
+            }
         }
     }
     // Hard cut (hard killTag, allOff, manOff): the ADSR freezes, fade of len steps.
@@ -883,7 +1821,7 @@ struct Engine::Impl {
         enterStage(v, 0, adsrAt(v, c), c);
         startFade(v, len, c, rate);
     }
-    // A CUT fades out: Fade on, in 16 and 32 channels, in cutFadeMs (5 ms by default).
+    // A CUT fades out: Fade on, in 16 to 64 channels, in cutFadeMs (5 ms by default).
     bool softCut() const noexcept { return global.cutFade && studio(); }
     // Rate of its 64 steps to silence: 64 steps in cutFadeMs.
     uint64_t cutFadeRate() const noexcept {
@@ -910,7 +1848,7 @@ struct Engine::Impl {
     }
     // A note played live that still sounds (not released, not fading) on voice v, which a sequencer, chord or echo
     // note is about to take (Indus, 25/10/2026 19:41): a key held, or held by Latch, before Play sits on the
-    // voice of a track that the sequencer reserves once it plays. In 16 and 32 channels the note moves to a free voice
+    // voice of a track that the sequencer reserves once it plays. In 16 to 64 channels the note moves to a free voice
     // of the pool and goes on sounding, as a note played during playback would; otherwise (3-channel modes, pool full)
     // it is cut, and manualCut counts it so that the interface lets its key go.
     void displaceManual(Voice& v, uint64_t c) noexcept {
@@ -922,6 +1860,9 @@ struct Engine::Impl {
                 voices[size_t(i)] = v;
                 vch[size_t(i)] = vch[size_t(from)];
                 v.echoId = 0;  // its echo follows the note to its new voice
+                // The buses hold the moved note's share, now the new voice's: the voice taken starts from nothing, or
+                // its next update would take that share off a second time (a DC offset; as the chord tails).
+                v.cL = v.cR = v.sL = v.sR = v.cM = v.sM = v.cMeter = v.cMeterD = v.cF = 0;
                 touch(i, c);
                 return;
             }
@@ -937,21 +1878,48 @@ struct Engine::Impl {
         if (tag != VoiceTag::Manual) displaceManual(v, c);
         echoRelease(v);  // the note that the voice played ends here
         const int vol0 = vol;
-        if (m3 && level < 1) vol = attenuated(vol, level);
+        // Subtracted volume: the steps of its step's VOL (the lane's), its note's for a repeat of the echo;
+        // the level then lowers the sound's volume without VOL, which those steps take off frame after frame.
+        const uint8_t sub = !m3                     ? 0
+                            : tag == VoiceTag::Echo  ? echoSub
+                            : previewSub >= 0        ? uint8_t(previewSub)
+                            : seqVoice(tag, track)   ? lanes[size_t(track)].volSub
+                                                     : 0;
+        if (m3 && level < 1) vol = attenuated(vol, subLevel(level, sub));
         v.on = true;
         v.note = int(std::floor(note));
         v.fine = note - std::floor(note);
         v.slcOv = 0;
         v.tag = tag;
         v.track = track;
+        // The pitch table of the bank: the one of the track's Mxx for what the sequencer plays, the one of
+        // its note for a repeat of the echo, the one listened to for a note played (listenTab); from its first step.
+        v.bankTab = tag == VoiceTag::Echo ? echoTab
+                    : seqVoice(tag, track) ? (seq.on ? lanes[size_t(track)].modTab : 0)
+                                           : listenTab[size_t(track)];
+        v.bankPos = v.bankFrm = v.bankPrevPos = v.bankPrevFrm = 0;
         v.panHeld = std::numeric_limits<double>::quiet_NaN();
         v.age = stamp++;
+        if (!m3 && hasBus(track)) {  // the filter of the track starts again
+            TapMod& tm = tapMod[size_t(track)];
+            tm.stage = 1;
+            tm.note = note;
+            tm.voice = int(&v - voices.data());
+        }
         // CMD row of the track: the slides start again from the note's own values; the fine tune, the
         // envelope shape and the DMA offset of the track's commands apply from the attack.
         const LaneState* lane = seqVoice(tag, track) ? &lanes[size_t(track)] : nullptr;
         v.slVol = v.slEnv = v.slNoise = 0;
         v.slEnvK = 1;
+        v.envRowK = 1;
+        v.envRowD = 0;
+        v.tmrRow = 0;
+        v.sdpRow = 0;
+        v.bfmRow = 0;
         v.cmdFine = lane ? lane->fine : 0;
+        v.chipVibStart = lane ? lane->vibStart : 0;  // Vxx
+        v.cmdSdp = lane ? lane->sidDepth : 0;      // sxx: SID depth offset of the track
+        v.cmdCentsB = lane ? lane->centsB : 0;     // dxx: Timer B detune of the track, cents
         // An MPE note starts with the bend, pressure and slide of its channel.
         v.mpeCh = tag == VoiceTag::Manual ? uint8_t(mpeNoteCh) : 0;
         v.mpeBend = v.mpeCh ? mpe[v.mpeCh].bend : 0;
@@ -970,6 +1938,10 @@ struct Engine::Impl {
         v.noisePeriod = uint8_t(std::clamp<int>(src.noisePeriod, 0, 31));
         v.envVolume = src.envelopeVolume;
         v.volBase = v.vol4 = uint8_t(std::clamp(vol, 0, 15));
+        v.volSub = sub;
+        v.vol4 = uint8_t(std::max(0, int(v.vol4) - int(v.volSub)));
+        v.frameVs = 1;
+        v.frameAuthLevel = 0;
         v.envPeriod = src.envPeriod;
         v.shape = uint8_t(src.envShape & 15);
         v.gen = gen >= 0 ? Generator(gen) : src.generator;
@@ -987,19 +1959,19 @@ struct Engine::Impl {
         // Generator settings, vibrato, table (ornament), LFO and instrument sequences of the sound.
         v.sidMin = uint8_t(std::min<int>(src.sidMinVolume, 15));
         v.sidRatio = src.sidRatio > 0 ? src.sidRatio : 1;
+        v.ownHz = ownTimerHz(src.timerHz);
         v.vibCents = src.vibratoOn ? src.vibratoCents : 0;
         v.vibHz = src.vibratoHz > 0 ? src.vibratoHz : 6;
-        v.ornOn = src.ornamentOn;
-        v.ornLen = std::min<uint8_t>(src.ornamentLength, kOrnamentSteps);
-        v.ornLoop = src.ornamentLoop;
-        v.ornRate = src.ornamentRate ? src.ornamentRate : 1;
-        v.ornPitch = src.ornamentPitch;
-        v.ornNoise = src.ornamentNoise;
-        v.ornVol = src.ornamentVolume;
-        v.ornNoiseOn = false;
-        v.ornPos = v.ornFrm = 0;
+        v.vibDelaySec = double(std::min<int>(src.vibDelayMs, kVibDelayMsMax)) / 1000;
+        v.sweepSemis = std::clamp<int>(src.sweepSemis, -kSweepSemisMax, kSweepSemisMax);
+        v.sweepSec = double(std::clamp<int>(src.sweepMs, 1, kSweepMsMax)) / 1000;
+        // Noise of the attack: the DMA sound has no mixer.
+        v.atkNoise = uint8_t(v.gen == Generator::Dma ? 0 : std::min<int>(src.attackNoise, kAttackNoiseMax));
+        v.atkNoiseOn = v.atkNoise > 0;
+        loadTable(v, src);
         v.vibPhase = 0;
         v.ornPrevPos = v.ornPrevFrm = 0;
+        v.ornRowPrevPos = v.ornRowPrevFrm = {};
         v.vibPrev = 0;
         startLfo(v, src, c);
         v.linked = 0;
@@ -1024,7 +1996,8 @@ struct Engine::Impl {
         if (v.gen == Generator::SyncBuzzer) {  // pure buzzer: envelope alone
             v.envVolume = true;
             v.toneOn = v.noiseOn = false;
-            if (v.envPeriod > 3200 && v.envTune <= 0) v.envPeriod = 32;  // "EP > 100 → 1" of the prototype, × 32
+            // The EP set is played, above 3200 too: the prototype's "EP > 100 → 1" (× 32) is gone, picking Sync Buzzer
+            // in the editor setting EP to 32 instead (Indus, 11/11/2026 03:46).
         }
         // Slot: the grid row for the sequencer hits, chord voices included; a Digidrum plays the sample chosen
         // for its row or pad.
@@ -1034,7 +2007,7 @@ struct Engine::Impl {
                         : v.gen == Generator::Digidrum && !seqHit ? (src.digidrumSlot & 7)
                                                                   : row;
         v.slot = v.gen == Generator::Digidrum
-                     ? uint8_t(std::min<int>(src.digiPads[size_t(pad & 7)], kDigidrumSlotsMax - 1))
+                     ? uint8_t(std::min<int>(digiPadsOf(src, tag, track)[size_t(pad & 7)], kDigidrumSlotsMax - 1))
                      : uint8_t(pad);
         v.drumTr = drumTr;
         // Chipdrum: VBL frames written to the registers in 3-channel mode, a 4-bit sample in 32-channel mode; Digidrum:
@@ -1065,8 +2038,9 @@ struct Engine::Impl {
             v.sampleLen = part.end;
             v.dpos = part.start;
             v.looping = ds.loop && part.size() > 0;
-            v.loopStart = part.start;
-            v.loopEnd = part.end;
+            const SampleSpan lp = loopSpan(part, ds.loopStart, ds.loopEnd);  // the slot's own loop
+            v.loopStart = lp.start;
+            v.loopEnd = lp.end;
         }
         // DMA voice: sample of the track or of the instrument (-1: the one of the rank of the track), first
         // frame at the step of the attack: its part from Start to End, the Oxx offset counted from Start.
@@ -1087,6 +2061,11 @@ struct Engine::Impl {
             v.pcmNext = double(c) / 8.0;
             v.pcmStart = part.start + (lane ? lane->offset : 0);  // Start, then Oxx
             v.pcmPos = double(v.pcmStart);
+            // A loop of its own: Loop start to Loop end inside the part; otherwise from the start read to End.
+            const SampleSpan lp = d.loopStart || d.loopEnd ? loopSpan(part, d.loopStart, d.loopEnd)
+                                                           : SampleSpan{v.pcmStart, part.end};
+            v.pcmLoopFrom = lp.start;
+            v.pcmLoopTo = lp.end;
             v.pcmL = v.pcmR = 0;
             v.pcmGain = 1;
             v.dmaSerial = ++dmaSerials;
@@ -1111,6 +2090,11 @@ struct Engine::Impl {
         // Envelope restarted, tone at the start of a high half-period.
         v.restart = true;
         v.toneRestart = true;
+        // Sub-oscillator: 16 to 64 channels, for the generators that play the square of the tone.
+        const bool square = v.gen == Generator::Chip || v.gen == Generator::Sid || v.gen == Generator::Fm;
+        v.subOct = !m3 && square ? uint8_t(std::min<int>(src.subOct, kSubOctMax)) : 0;
+        v.subVol = uint8_t(std::min<int>(src.subVolume, 15));
+        if (!m3) vch[size_t(&v - voices.data())].setSub(v.subOct);
         const double f = applyPitch(v);
         v.fCur = v.fTarget = v.f0 = f;
         tuneEnv(v, f);
@@ -1119,18 +2103,26 @@ struct Engine::Impl {
         v.glidePhase = 0;
         // VBL frames: at the attack, then every clock / VBL cycles.
         // The envelope driven by the pitch (matrix) also follows a slide: VBL frames.
-        const bool modulated = ornActive(v) || (v.adsrOn && v.adsrChip) || v.vibCents > 0 ||
-                               buzzerFollows(v) || lfoActive(v) || laneSliding(v) || expressive(v);
+        const bool modulated = ornActive(v) || bankTable(v) || (v.adsrOn && v.adsrChip) || v.vibCents > 0 ||
+                               buzzerFollows(v) || lfoActive(v) || laneSliding(v) || expressive(v) ||
+                               v.sweepSemis != 0 || v.atkNoise > 0 ||  // articulation
+                               v.chipVib.active();                      // chip vibrato
         v.wasMod = false;
         v.vblOn = v.frames != nullptr || (modulated && !isDrum(v.gen));
-        v.vblHz = std::max<uint32_t>(1, global.vblHz);
+        v.vblMilli = vblMilli();
         v.vblStart = c;
         v.vblIndex = 0;
         v.nextVbl = v.vblOn ? c : kNever;
+        v.tick0 = tickNow(c);
+        chipVibFree(v);
+        v.pos16Base = v.pos16Rel = -1;  // the sequencer sets it for the attack of a step
         startTimer(v, c);
         // Digidrum without a sample: silence (the prototype cuts the voice).
         if (v.gen == Generator::Digidrum && v.sampleLen == 0) v.on = false;
         if (v.gen == Generator::Dma && v.pcmStart >= v.pcmFrames) v.on = false;  // empty slot, or offset past End
+        // The 68000's mix played by the YM: its voices A, B, C play the mix alone, chip 1's tracks
+        // A, B, C and Digi stay silent.
+        if (m3 && ymMixOn() && track >= 0 && role(track).chip == 0 && !role(track).dma()) v.on = false;
         // A note whose sound has its echo on schedules its repeats (the repeats themselves have none).
         v.echoId = 0;
         v.echoRep = 0;
@@ -1140,12 +2132,20 @@ struct Engine::Impl {
 
     // Exact duration of a slide step, in cycles.
     double glidePeriod(const Voice& v) const noexcept {
-        return double(clock().num) / (double(clock().den) * std::max<uint32_t>(1, v.glideHz));
+        return double(clock().num) * 1000.0 / (double(clock().den) * std::max<uint32_t>(1, v.glideMilli));
     }
     // Interruption of a slide in progress: the fraction of a step begun is kept for the next one.
+    // A step of the slide due within the host sample is played before it stops: which of the two comes first would
+    // otherwise hang on how the cycles of that sample fall (the replay routine plays the slide's step first).
+    bool glideDueNow(const Voice& v, uint64_t c) const noexcept {
+        return v.glide > 0 && v.nextGlide != kNever && v.nextGlide >= c && v.nextGlide <= c + 8 * tickAtSample(1);
+    }
+    // Ends a Mono legato glide at cycle c (a step due now is played first), keeping in glidePhase how far into its
+    // current step it was, so that a slide taking over starts from there.
     void stopGlide(Voice& v, uint64_t c) noexcept {
+        if (glideDueNow(v, c)) glideStep(v, c);
         if (v.glide > 0 && v.nextGlide != kNever) {
-            const uint64_t last = v.glideStart + periodCycles(v.glideIndex, v.glideHz);
+            const uint64_t last = v.glideStart + periodCyclesMilli(v.glideIndex, v.glideMilli);
             v.glidePhase = c > last ? std::min(1.0, double(c - last) / glidePeriod(v)) : 0.0;
         }
         v.glide = 0;
@@ -1175,8 +2175,8 @@ struct Engine::Impl {
         v.fCur *= k;
         v.fTarget *= k;
         if (v.glide > 0) {
-            v.tp = tonePeriodFor(slideHz(v, PitchTarget::Square), clock());
-            if (pitchedTimer(v.gen)) v.timerHz = slideHz(v, PitchTarget::Timer) * timerRate(v);
+            v.tp = squareTp(v, slideHz(v, PitchTarget::Square));
+            if (pitchedTimer(v)) v.timerHz = pitchedTimerHz(v, slideHz(v, PitchTarget::Timer));
             else if (v.gen == Generator::Dma) v.pcmStep = slideHz(v, PitchTarget::Timer) / v.pcmRootHz;
             tuneEnv(v, v.fTarget);
         } else {
@@ -1185,6 +2185,7 @@ struct Engine::Impl {
         retuneTimer(v, c);
     }
 
+    // As below, with a fresh seed drawn from the engine's generator.
     void slideTo(Voice& v, int note, double stepSamples, uint64_t c) noexcept {
         slideTo(v, note, stepSamples, c, uint32_t(rng.next() >> 32));
     }
@@ -1195,9 +2196,9 @@ struct Engine::Impl {
         v.note = note;
         v.fine = 0;
         // Slide steps at 16 × VBL in 32-channel mode, at the VBL rate in 3-channel mode; upd: their number.
-        const uint32_t vbl = std::max<uint32_t>(1, global.vblHz);
-        v.glideHz = studio() ? vbl * 16 : vbl;
-        const double upd = std::max(1.0, jsRound(stepSamples * v.glideHz / hostRate()));
+        const uint32_t vbl = vblMilli();
+        v.glideMilli = studio() ? vbl * 16 : vbl;
+        const double upd = std::max(1.0, jsRound(stepSamples * (double(v.glideMilli) / 1000.0) / hostRate()));
         v.f0 = v.fCur;
         v.fTarget = f;
         tuneEnv(v, f);
@@ -1209,10 +2210,10 @@ struct Engine::Impl {
         v.glidePhase = 0;
         v.glideStart = c - std::min(c, carried);
         v.glideIndex = 0;
-        v.nextGlide = std::max(c, v.glideStart + periodCycles(1, v.glideHz));
+        v.nextGlide = std::max(c, v.glideStart + periodCyclesMilli(1, v.glideMilli));
         // The slide starts from the current pitch (the prototype keeps the period of the target note until the
         // first slide step).
-        v.tp = tonePeriodFor(slideHz(v, PitchTarget::Square), clock());
+        v.tp = squareTp(v, slideHz(v, PitchTarget::Square));
     }
 
     // ----------------------------------------------------------------------------------- Internal events
@@ -1224,14 +2225,17 @@ struct Engine::Impl {
         ++v.glideIndex;
         const double t = v.glideN ? 1.0 - double(v.glide) / double(v.glideN) : 1.0;
         const double sh = slideShape(t, v.curve, v.seed, global.slideTable);
-        v.fCur = (v.f0 > 0 && v.fTarget > 0) ? v.f0 * std::pow(v.fTarget / v.f0, sh) : v.f0 + (v.fTarget - v.f0) * sh;
+        if (v.curve == SlideCurve::Period && v.f0 > 0 && v.fTarget > 0)  // linear in the period, 1 / f
+            v.fCur = 1.0 / ((1 - sh) / v.f0 + sh / v.fTarget);
+        else
+            v.fCur = (v.f0 > 0 && v.fTarget > 0) ? v.f0 * std::pow(v.fTarget / v.f0, sh) : v.f0 + (v.fTarget - v.f0) * sh;
         v.fCur = slideQuantize(v.fCur, v.curve, global.scaleMask, global.scaleRoot, a4());
         if (v.glide == 0 && v.curve != SlideCurve::Custom) v.fCur = v.fTarget;
-        v.tp = tonePeriodFor(slideHz(v, PitchTarget::Square), clock());
-        if (pitchedTimer(v.gen)) v.timerHz = slideHz(v, PitchTarget::Timer) * timerRate(v);
+        v.tp = squareTp(v, slideHz(v, PitchTarget::Square));
+        if (pitchedTimer(v)) v.timerHz = pitchedTimerHz(v, slideHz(v, PitchTarget::Timer));
         else if (v.gen == Generator::Dma) v.pcmStep = slideHz(v, PitchTarget::Timer) / v.pcmRootHz;
         retuneTimer(v, c);
-        v.nextGlide = v.glide > 0 ? v.glideStart + periodCycles(v.glideIndex + 1, v.glideHz) : kNever;
+        v.nextGlide = v.glide > 0 ? v.glideStart + periodCyclesMilli(v.glideIndex + 1, v.glideMilli) : kNever;
         if (v.glide == 0) v.glidePhase = 0;
     }
 
@@ -1244,10 +2248,20 @@ struct Engine::Impl {
     void startFrames(Voice& v, uint64_t c) const noexcept {
         if (v.vblOn || v.frames || isDrum(v.gen) || v.track < 0) return;
         v.vblOn = true;
-        v.vblHz = std::max<uint32_t>(1, global.vblHz);
+        v.vblMilli = vblMilli();
         v.vblStart = c;
         v.vblIndex = 0;
         v.nextVbl = c;
+        v.tick0 = tickNow(c);
+        v.pos16Base = v.pos16Rel = -1;
+    }
+    // A chip vibrato on Free run: the step of the cycle the voice's frame 0 plays, from the track's origin. A
+    // note played on the keyboard has no track: the cycle from the Play (its first step when nothing plays).
+    void chipVibFree(Voice& v) const noexcept {
+        if (!v.chipVib.free || v.chipVib.length == 0) return;
+        const int64_t origin = seqVoice(v.tag, v.track) ? lanes[size_t(v.track)].vibOrigin : 0;
+        const int64_t n = v.chipVib.length, r = (int64_t(v.tick0) - origin) % n;
+        v.chipVibStart = uint8_t(r < 0 ? r + n : r);
     }
     // A frame moved by the MIDI expression. Volume: the wheel and the pressure raise the 4-bit volume towards
     // 15; the MPE slide and the bend (its whole Bend range) raise it towards 15 above the middle and lower it towards 0
@@ -1273,9 +2287,33 @@ struct Engine::Impl {
         v.pcmGain = std::clamp(gain, 0.0, 1.0);
     }
 
+    // One replay tick (VBL frame) of a voice at cycle c: schedules the next one, then advances what runs frame by
+    // frame (register drum frames, Modulation table, LFOs, ADSR in Chip mode, slides of the commands...).
     void vblEvent(Voice& v, uint64_t c) noexcept {
+        // A frame put off to its tick reads the ADSR at its own cycle, or where the tick's step set its stage.
+        const uint64_t cAdsr = c == v.vblWait && v.vblNominal < c ? std::clamp(v.aT, v.vblNominal, c) : c;
         ++v.vblIndex;
-        v.nextVbl = v.vblStart + periodCycles(v.vblIndex, v.vblHz);
+        v.nextVbl = v.vblStart + periodCyclesMilli(v.vblIndex, v.vblMilli);
+        // STYMREPL plays a voice's frame k on tick k from its step's, after the steps of that tick: a frame
+        // that would fall in the sample before the sequencer's tick waits for it, so that it reads the step's
+        // commands (Axx, Dxx...). Only on a step's tick, at the sequencer's own rate.
+        if (!studio() && v.pos16Base >= 0 && !(v.pos16Base & 0xffff) && tickAnchorT >= 0 && v.vblMilli == vblMilli()) {
+            const double inc = vblHzD() / double(std::max<uint32_t>(1, hostRate()));
+            const int64_t k = (v.pos16Base >> 16) + int64_t(v.vblIndex) - tickAnchorT;
+            const int64_t at = int64_t(tickAnchorS) + int64_t(std::ceil((double(k) - tickAnchorPh - 1e-9) / inc));
+            // Within a sample of the frame only: after a Locate, a Stop and Play, a Pause or a restart the anchor is
+            // another clock's, and a voice still sounding must not wait for a tick that will not come (review
+            // 27/11/2026).
+            const uint64_t t = at >= 0 ? chips[0].cycleAtSample(uint64_t(at)) : 0;
+            // A sample's length, the next one's at the first sample (review 27/11/2026 11:49, Q1).
+            const uint64_t sampleC = at > 0    ? t - chips[0].cycleAtSample(uint64_t(at - 1))
+                                     : at == 0 ? chips[0].cycleAtSample(1) - t
+                                               : 0;
+            if (t > v.nextVbl && t - v.nextVbl <= sampleC) {
+                v.vblNominal = v.nextVbl;
+                v.nextVbl = v.vblWait = t;
+            }
+        }
         if (v.frames) {  // register drum (3-channel)
             if (v.framePos >= v.frameCount) {
                 v.on = false;
@@ -1287,6 +2325,8 @@ struct Engine::Impl {
             v.noisePeriod = fr.noisePeriod ? fr.noisePeriod : 1;
             // Level and velocity of the hit lower the frame's 4-bit volume like any 3-channel note.
             v.vol4 = v.volBase = v.digiLevel < 1 ? v.digiMap[size_t(fr.volume & 15)] : fr.volume;
+            v.frameVs = 1;
+            v.frameAuthLevel = 0;
             if (fr.tonePeriod)
                 v.tp = v.drumTr != 1 ? uint16_t(std::clamp(jsRound(fr.tonePeriod / v.drumTr), 1.0, 4095.0)) : fr.tonePeriod;
             return;
@@ -1299,37 +2339,106 @@ struct Engine::Impl {
         // State before this frame, which an arpeggio note attacked at the same cycle takes over (grabMod).
         v.ornPrevPos = v.ornPos;
         v.ornPrevFrm = v.ornFrm;
+        v.ornRowPrevPos = v.ornRowPos;
+        v.ornRowPrevFrm = v.ornRowFrm;
         v.vibPrev = v.vibPhase;
-        v.lfoPrev = v.lfoPhase;
-        v.lfoRandPrev = v.lfoRand;
+        for (Voice::Lfo& l : v.lfo) {
+            l.prev = l.phase;
+            l.randPrev = l.rand;
+        }
         const bool wantOrn = ornActive(v), wantVol = wantOrn;
+        const PitchTable* const bank = bankTable(v);  // the pitch table of the bank
+        v.bankPrevPos = v.bankPos;
+        v.bankPrevFrm = v.bankFrm;
         const bool chipEnv = v.adsrOn && v.adsrChip;
+        // Articulation, from the time of this frame since the attack's: the noise of the first ticks, the
+        // sweep's distance left (straight line in semitones), the vibrato's delay.
+        const double since = double(v.vblIndex - 1) / v.vblHz();
+        if (v.atkNoise) v.atkNoiseOn = v.vblIndex <= v.atkNoise;
+        const double sweep = v.sweepSemis != 0 && since < v.sweepSec ? v.sweepSemis * (1 - since / v.sweepSec) : 0.0;
         double semis = 0;
         int delta = 0;  // PER row
         bool fix = false;
         const int op = std::min(v.ornPos, int(v.ornLen) - 1);
+        // ENV row: the envelope period of the step, n semitones higher (shorter) than the sound's.
+        const int envSemis = wantOrn ? v.rows.env[size_t(op)] : 0;
+        v.envRowK = envSemis ? std::pow(2.0, -envSemis / 12.0) : 1.0;
+        v.envRowD = wantOrn ? v.rows.envPer[size_t(op)] : 0;  // EPR
+        v.tmrRow = wantOrn ? v.rows.timer[size_t(op)] : 0;    // TMR
+        v.sdpRow = wantOrn ? v.rows.sidDepth[size_t(op)] : 0; // SDP
+        v.bfmRow = wantOrn ? v.rows.buzzFm[size_t(op)] : 0;   // BFM
         if (wantOrn) {
             semis = v.ornPitch[size_t(op)];
-            v.ornNoiseOn = v.ornNoise[size_t(op)] != 0;
+            v.ornNoiseOn = v.ornNoise[size_t(rowStep(v, 0, op))] != 0;
             if (v.rowsOn || v.genOv || v.mixOv || v.npOv) {
                 rowsAt(v, op, c);
                 delta = v.rows.period[size_t(op)];
                 fix = v.rows.fix[size_t(op)] != 0;
             }
         }
+        if (bank) {  // its ARP, PER and FIX in place of the sound's, at its own step
+            const size_t bp = size_t(std::min<int>(v.bankPos, bank->length - 1));
+            semis = bank->pitch[bp];
+            delta = bank->period[bp];
+            fix = bank->fix[bp] != 0;
+            if (++v.bankFrm >= std::max<int>(bank->rate, 1)) {
+                v.bankFrm = 0;
+                if (++v.bankPos >= bank->length)
+                    v.bankPos = bank->loop ? std::min<int>(bank->loopStart, bank->length - 1) : bank->length - 1;
+            }
+        }
         double vs = 1;  // volume factor of the frame: table volume / 15, times the Chip ADSR
-        if (wantVol) vs = double(std::min<int>(v.ornVol[size_t(op)], 15)) / 15;
+        // The VOL row's step of this frame, read before the rows move on (non-regression review 27/11/2026, N1).
+        const int volStep = wantVol ? std::min<int>(v.ornVol[size_t(rowStep(v, 1, op))], 15) : 15;
+        if (wantVol) vs = double(volStep) / 15;
+        // The release part played to its end, or the table switched off during it: the fade starts.
+        if (v.ornRelFade && (!wantOrn || v.ornRelEnd)) {
+            const int len = v.ornRelFade;
+            v.ornRelFade = 0;
+            startFade(v, len, c);
+        }
         if (wantOrn || wantVol) {  // next step of the table every ornRate frames
             if (++v.ornFrm >= v.ornRate) {
                 v.ornFrm = 0;
-                if (++v.ornPos >= v.ornLen) {
-                    v.chainNext = !v.ornLoop && v.link != 0;  // end of a table in Hold: chained instrument
-                    v.ornPos = v.ornLoop ? 0 : v.ornLen - 1;
+                // Held, the note plays up to the release part, looping from the loop point or holding its
+                // last step; released, the release part to the end, held there, then the voice fades.
+                const int end = !v.ornRel && v.ornRelAt ? v.ornRelAt : v.ornLen;
+                if (++v.ornPos >= end) {
+                    if (v.ornRel) {
+                        v.ornPos = v.ornLen - 1;
+                        v.ornRelEnd = true;  // its last step has just started: the fade comes at the next frame
+                    } else {
+                        v.chainNext = !v.ornLoop && v.link != 0 && !v.ornRelAt;  // end in Hold: chained instrument
+                        v.ornPos = v.ornLoop ? v.ornLoopAt : end - 1;
+                    }
+                }
+            }
+            for (int r = 0; r < 2; ++r) {  // the NSE and VOL rows that run on their own
+                if (!ownRow(v, r)) continue;
+                const size_t u = size_t(r);
+                const int rate = v.ornRowRate[u] ? v.ornRowRate[u] : v.ornRate;
+                const int len = v.ornRowLen[u] ? v.ornRowLen[u] : v.ornLen;
+                if (++v.ornRowFrm[u] >= rate) {
+                    v.ornRowFrm[u] = 0;
+                    if (++v.ornRowPos[u] >= len) v.ornRowPos[u] = v.ornLoop ? 0 : len - 1;
                 }
             }
         }
-        if (chipEnv) vs *= adsrAt(v, c);
-        v.vol4 = (wantVol || chipEnv) ? uint8_t(std::clamp(jsRound(v.volBase * vs), 0.0, 15.0)) : v.volBase;
+        const double adsr = chipEnv ? adsrAt(v, cAdsr) : 1.0;
+        vs *= adsr;
+        v.frameVs = (wantVol || chipEnv) ? vs : 1.0;
+        if (!(wantVol || chipEnv)) {
+            v.vol4 = v.volBase;
+            v.frameAuthLevel = 0;
+        }
+        else if (!studio()) {  // the replay routine's integers
+            v.frameTab = uint8_t(volStep);
+            v.frameAuthLevel = chipEnv ? (v.frameLevel = authenticAdsr(v, cAdsr, adsr)) : 32768u;
+            v.vol4 = authenticVolume(v.volBase, volStep, v.frameAuthLevel);
+        }
+        else
+            v.vol4 = uint8_t(std::clamp(jsRound(v.volBase * vs), 0.0, 15.0));
+        v.vol4 = uint8_t(std::max(0, int(v.vol4) - int(v.volSub)));  // Subtracted volume, after the table
         v.pcmGain = (wantVol || chipEnv) ? std::clamp(vs, 0.0, 1.0) : 1.0;  // DMA voice: gain without 4-bit steps
         const double lfoSemis = lfoFrame(v);  // after the volume of the frame, which it moves
         if (v.slVol != 0) {                   // volume slide of the CMD row
@@ -1337,27 +2446,38 @@ struct Engine::Impl {
             v.pcmGain = std::clamp(v.pcmGain + v.slVol / 15, 0.0, 1.0);
         }
         express(v);  // wheel, pressure and MPE slide
-        const bool lfoPitch = lfoActive(v) && (v.lfo.target == LfoTarget::Pitch || v.lfo.target == LfoTarget::SidRatio);
+        bool lfoPitch = false;
+        for (int j = 0; j < kLfos; ++j) {
+            const LfoTarget t = v.lfo[size_t(j)].set.target;
+            lfoPitch |= lfoOn(v, j) && (t == LfoTarget::Pitch || t == LfoTarget::SidRatio);
+        }
         // Vibrato of the track (unless a V00 of its lane holds it), plus that of the wheel, the pressure or the
         // MPE slide (from the middle up), up to the Wheel depth: the deepest plays (no effect on the drums).
-        const double own = seq.on && lanes[size_t(v.track)].vibOff ? 0.0 : v.vibCents;
+        const double own = laneHolds(v, &LaneState::vibOff) || since < v.vibDelaySec ? 0.0 : v.vibCents;
         const double expr = std::max(expressOf(v, ExpressTarget::Vibrato), slideOf(v, SlideTarget::Vibrato));
         const double cents = own + std::max(0.0, expr) * global.expressCents;
-        double vib = lfoSemis;  // the LFO's pitch goes with the vibrato
+        double vib = lfoSemis + sweep;  // the LFO's pitch and the sweep go with the vibrato
         if (cents > 0) {
-            v.vibPhase = std::fmod(v.vibPhase + v.vibHz / v.vblHz, 1.0);
+            v.vibPhase = std::fmod(v.vibPhase + v.vibHz / v.vblHz(), 1.0);
             vib += std::sin(v.vibPhase * 6.283185307179586) * cents / 100;
         }
-        const bool mod = wantOrn || cents > 0 || lfoPitch;
-        if (mod && (v.matrix != kPitchMatrixDefault || delta != 0 || fix)) {
-            matrixPitch(v, semis, vib, delta, fix, c);
+        // Chip vibrato: the period units of this frame's step of the cycle, counted from the step the note
+        // started on; held by V00 like the vibrato in cents, and not on the drums.
+        int chip = 0;
+        if (v.chipVib.active() && !isDrum(v.gen) && !laneHolds(v, &LaneState::vibOff))
+            chip = v.chipVib.delta[size_t((v.chipVibStart + v.vblIndex - 1) % v.chipVib.length)];
+        const bool mod = wantOrn || bank || cents > 0 || lfoPitch || sweep != 0 || chip != 0;
+        if (mod && (v.matrix != kPitchMatrixDefault || delta != 0 || fix || chip != 0)) {
+            matrixPitch(v, semis, vib, delta, fix, c, chip);
             v.wasMod = true;
         } else {  // no modulation, or the default matrix: the square and the timer move together
             semis += vib;
-            v.tpEff = mod ? uint16_t(std::clamp(jsRound(v.tp * std::pow(2.0, -semis / 12)), 1.0, 4095.0)) : 0;
+            v.tpEff = mod ? uint16_t(std::clamp(studio() ? jsRound(v.tp * std::pow(2.0, -semis / 12)) : framePeriod(v, semis),
+                                                1.0, 4095.0))
+                          : 0;
             if (mod || v.wasMod) {  // the timer follows: buzzer and SID vibrate (and come back when the wheel drops)
                 const double fm = slideHz(v, PitchTarget::Timer) * std::pow(2.0, semis / 12);
-                if (pitchedTimer(v.gen)) v.timerHz = fm * timerRate(v);
+                if (pitchedTimer(v)) v.timerHz = pitchedTimerHz(v, fm);
                 else if (v.gen == Generator::Dma) v.pcmStep = fm / v.pcmRootHz;
                 retuneTimer(v, c);
             }
@@ -1386,7 +2506,13 @@ struct Engine::Impl {
         const LaneState& L = lanes[size_t(v.track)];
         if (L.vg) {
             const double t = std::min(1.0, double(c - std::min(c, L.vgStart)) / double(L.vgLen));
-            setLevel(v, v.track, L.ins, L.vgFrom + (L.vgTo - L.vgFrom) * t);
+            if (L.vgSubFrom != 0 || L.vgSubTo != 0) {
+                // Subtracted: the VOL glides, its level and its steps from the same whole VOL, so that the
+                // track's level stays and the steps fall one by one (bug review 04/12/2026, B4).
+                const int vol = int(std::lround(L.vgVolFrom + (int(L.vgVolTo) - int(L.vgVolFrom)) * t));
+                setLevel(v, v.track, L.ins, seqLevel(v.track, vol), seqSub(v.track, vol));
+            } else
+                setLevel(v, v.track, L.ins, L.vgFrom + (L.vgTo - L.vgFrom) * t, 0);
         }
         if (L.volSpeed) v.slVol = std::clamp(v.slVol + L.volSpeed * kVolSlideUnit, -15.0, 15.0);
         if (L.noiseSpeed) {
@@ -1408,18 +2534,34 @@ struct Engine::Impl {
             const double t = std::clamp(double(int64_t(x) - int64_t(r.start)) / double(r.len), 0.0, 1.0);
             return slideShape(t, SlideCurve(r.curve), r.seed, global.slideTable);
         };
-        return r.total * (at(c + periodCycles(1, std::max<uint32_t>(1, v.vblHz))) - at(c));
+        return r.total * (at(c + periodCyclesMilli(1, v.vblMilli)) - at(c));
     }
 
-    // ------------------------------------------------------------------------------------------ LFO
-    // Active on a voice: on, with a depth; the drums have none.
-    // An L00 of its lane holds it while the sequencer plays (item 142).
-    bool lfoActive(const Voice& v) const noexcept {
-        return v.lfo.on && v.lfo.depth > 0 && !isDrum(v.gen) && !(seq.on && lanes[size_t(v.track)].lfoOff);
+    // A V00, L00 or M00 of the voice's lane holds its vibrato, LFO or table while the sequencer plays; a voice without a
+    // track (preview) has no lane.
+    bool laneHolds(const Voice& v, bool LaneState::*flag) const noexcept {
+        return seq.on && v.track >= 0 && v.track < kTracks && lanes[size_t(v.track)].*flag;
     }
+    // ------------------------------------------------------------------------------------------ LFO
+    // LFO j active on a voice: on, with a depth; the drums have none. An L00 of its lane holds both while the
+    // sequencer plays (item 142).
+    bool lfoOn(const Voice& v, int j) const noexcept {
+        const TrackLfo& l = v.lfo[size_t(j)].set;
+        return l.on && l.depth > 0 && !isDrum(v.gen) && !laneHolds(v, &LaneState::lfoOff);
+    }
+    bool lfoActive(const Voice& v) const noexcept { return lfoOn(v, 0) || lfoOn(v, 1); }
     // Modulation table of a voice: on, with steps, unless an M00 of its lane holds it (item 143).
     bool ornActive(const Voice& v) const noexcept {
-        return v.ornOn && v.ornLen > 0 && !(seq.on && lanes[size_t(v.track)].modOff);
+        return v.ornOn && v.ornLen > 0 && !laneHolds(v, &LaneState::modOff);
+    }
+    // The pitch table of the bank that the note took at its attack (the Mxx of its track, M02 to MFF), whose
+    // ARP, PER and FIX rows play in place of the sound's: none on M01, for a table that is empty or beyond the bank,
+    // for what the sequencer does not play (keyboard, previews) or a drum, and while an M00 of the lane holds the
+    // tables.
+    const PitchTable* bankTable(const Voice& v) const noexcept {
+        if (!v.bankTab || !seqData || isDrum(v.gen) || size_t(v.bankTab) > seqData->pitchTables.size()) return nullptr;
+        const PitchTable& t = seqData->pitchTables[size_t(v.bankTab) - 1];
+        return t.length && !laneHolds(v, &LaneState::modOff) ? &t : nullptr;
     }
     // Uniform draw in [−1, 1) from the top 53 bits of the generator.
     double lfoDraw() noexcept { return double(rng.next() >> 11) * 0x1.0p-53 * 2 - 1; }
@@ -1428,23 +2570,29 @@ struct Engine::Impl {
         return l.sync ? seqBpm() * kLfoPpq / 60 / kLfoDivisionTicks[std::min<size_t>(l.division, kLfoDivisions - 1)]
                       : std::clamp(l.hz, kLfoMinHz, kLfoMaxHz);
     }
-    // At the attack: the settings of the sound, phase 0, the first value of the Random shape (drawn only for it, so
-    // that the other random draws stay the same). Retrig Off: the phase and the value of the free LFO of the
-    // track.
+    // At the attack: the settings of the sound, its start phase, the first value of the Random shape (drawn
+    // only for it, so that the other random draws stay the same). Retrig Off: the phase and the value of the
+    // free LFO of the track, which started at that phase.
     void startLfo(Voice& v, const TrackPatch& p, uint64_t c) noexcept {
-        v.lfo = p.lfo;
+        v.lfo[0].set = p.lfo;
+        v.lfo[1].set = p.lfo2;
         v.lfoNoise = 0;
         v.lfoEnv = v.lfoRatio = 1;
-        v.lfoPan = 0;
-        if (v.lfo.on && !v.lfo.retrig && hasBus(v.track) && !isDrum(v.gen)) {
-            const LfoRun& r = lfoRunAt(v.track, v.lfo, c);
-            v.lfoPhase = v.lfoPrev = r.phase;
-            v.lfoRand = v.lfoRandPrev = r.rand;
-            return;
+        v.lfoPan = v.lfoCut = 0;
+        for (int j = 0; j < kLfos; ++j) {
+            Voice::Lfo& l = v.lfo[size_t(j)];
+            if (l.set.on && !l.set.retrig && hasBus(v.track) && !isDrum(v.gen)) {
+                const LfoRun& r = lfoRunAt(v.track, j, l.set, c);
+                l.phase = l.prev = wrapTurn(r.phase + startPhase(l.set));
+                l.rand = l.randPrev = r.rand;
+                continue;
+            }
+            l.phase = l.prev = startPhase(l.set);
+            l.rand = l.randPrev = l.set.on && l.set.shape == LfoShape::Random ? lfoDraw() : 0;
         }
-        v.lfoPhase = v.lfoPrev = 0;
-        v.lfoRand = v.lfoRandPrev = v.lfo.on && v.lfo.shape == LfoShape::Random ? lfoDraw() : 0;
     }
+    static double wrapTurn(double x) noexcept { return x - std::floor(x); }
+    static double startPhase(const TrackLfo& l) noexcept { return std::isfinite(l.phase) ? wrapTurn(l.phase) : 0; }
     // Free LFO of a track (Retrig Off): brought up to cycle c at its cadence since its last note; synced to
     // the tempo while the host plays in Host sync, on the host's beat grid. A new Random value at each of its cycles.
     // It starts again with the time base and with the sequencer (seqStart), so that a playback sounds the same.
@@ -1454,9 +2602,9 @@ struct Engine::Impl {
         int64_t turn = 0;   // number of the LFO cycle
         bool drawn = false; // rand drawn for the Random shape
     };
-    std::array<LfoRun, kTracks> lfoRuns{};
-    const LfoRun& lfoRunAt(int track, const TrackLfo& l, uint64_t c) noexcept {
-        LfoRun& r = lfoRuns[size_t(track)];
+    std::array<std::array<LfoRun, kLfos>, kTracks> lfoRuns{};
+    const LfoRun& lfoRunAt(int track, int j, const TrackLfo& l, uint64_t c) noexcept {
+        LfoRun& r = lfoRuns[size_t(track)][size_t(j)];
         int64_t turn = r.turn;
         if (l.sync && global.seqClock == SeqClock::Host && host.playing && rOut) {
             const double q =
@@ -1476,8 +2624,10 @@ struct Engine::Impl {
         r.turn = turn;
         return r;
     }
+    // Free-running LFOs (Retrig Off) restart at phase 0 from cycle c (start of playback).
     void restartLfoRuns(uint64_t c) noexcept {
-        for (LfoRun& r : lfoRuns) r = LfoRun{0, 0, c, 0, false};
+        for (auto& t : lfoRuns)
+            for (LfoRun& r : t) r = LfoRun{0, 0, c, 0, false};
     }
     // Position of the host in quarter notes at cycle c of the block being rendered.
     double hostPpqAt(uint64_t c) const noexcept {
@@ -1485,16 +2635,59 @@ struct Engine::Impl {
                             double(rStart - base) / double(hostRate());
         return host.ppq + secs * std::max(1.0, host.bpm) / 60;
     }
-    // Frame of the LFO: its value (-1 to 1) at the phase of the frame, times the depth, put on its target; then the
-    // phase of the next frame, at its rate or at the tempo. Returns the semitones that it adds to the vibrato (Pitch).
+    // Frame of the LFOs: the value of each (-1 to 1) at the phase of the frame, times its depth, put on its target (two
+    // on one target add up); then the phase of the next frame, at its rate or at the tempo. Returns the
+    // semitones that they add to the vibrato (Pitch). LFO 2 on LFO 1 goes first: its value, in percent, moves
+    // the rate and the depth of LFO 1 at this frame (never below 0).
     double lfoFrame(Voice& v) noexcept {
         v.lfoNoise = 0;
         v.lfoEnv = v.lfoRatio = 1;
-        v.lfoPan = 0;
+        v.lfoPan = v.lfoCut = 0;
+        v.lfoFx.fill(0);
         if (!lfoActive(v)) return 0;
-        const double p = v.lfoPhase;
-        double x = v.lfoRand;
-        switch (v.lfo.shape) {
+        double semis = 0, vol = 0, noise = 0, env = 0, ratio = 0;
+        bool volOn = false;
+        double rateK = 1, depthK = 1;  // of LFO 1
+        const LfoTarget second = v.lfo[1].set.target;
+        if (lfoOn(v, 1) && lfoTargetLfo(second))
+            (second == LfoTarget::Lfo1Rate ? rateK : depthK) = std::max(0.0, 1 + lfoValue(v, v.lfo[1]) / 100);
+        for (int j = 0; j < kLfos; ++j) {
+            if (!lfoOn(v, j) || lfoTargetLfo(v.lfo[size_t(j)].set.target)) continue;  // LFO 2 on LFO 1: above
+            const double d = j == 0 ? lfoValue(v, v.lfo[0], rateK, depthK) : lfoValue(v, v.lfo[1]);
+            switch (v.lfo[size_t(j)].set.target) {
+            case LfoTarget::Volume:
+                vol += d;
+                volOn = true;
+                break;
+            case LfoTarget::NoisePeriod: noise += d; break;
+            case LfoTarget::EnvPeriod: env += d; break;
+            case LfoTarget::SidRatio: ratio += d; break;
+            case LfoTarget::Pitch: semis += d / 100; break;
+            case LfoTarget::Pan: v.lfoPan += d / 100; break;
+            case LfoTarget::Cutoff: v.lfoCut += d; break;
+            case LfoTarget::TrackFx:  // the cutoff through its own path, 100 % = 4 octaves; the rest at the mix
+                if (v.lfo[size_t(j)].set.fxParam == kFxModCutoff) v.lfoCut += d * 48;
+                else v.lfoFx[size_t(j)] = d;
+                break;
+            case LfoTarget::Lfo1Rate:
+            case LfoTarget::Lfo1Depth: break;
+            }
+        }
+        if (volOn) {
+            v.vol4 = uint8_t(std::clamp(jsRound(v.vol4 + vol), 0.0, 15.0));
+            v.pcmGain = std::clamp(v.pcmGain + vol / 15, 0.0, 1.0);
+        }
+        v.lfoNoise = int(jsRound(noise));
+        if (env != 0) v.lfoEnv = std::pow(2.0, -env / 1200);
+        if (ratio != 0) v.lfoRatio = std::pow(2.0, ratio / 1200);
+        return semis;
+    }
+    // The offset of one LFO at this frame, in the unit of its target, and its phase moved on to the next frame; rateK
+    // and depthK: its rate and its depth moved by LFO 2 (LFO 1).
+    double lfoValue(const Voice& v, Voice::Lfo& l, double rateK = 1, double depthK = 1) noexcept {
+        const double p = l.phase;
+        double x = l.rand;
+        switch (l.set.shape) {
         case LfoShape::Triangle: x = p < 0.25 ? 4 * p : p < 0.75 ? 2 - 4 * p : 4 * p - 4; break;
         case LfoShape::Sine: x = std::sin(p * 6.283185307179586); break;
         case LfoShape::Square: x = p < 0.5 ? 1 : -1; break;
@@ -1502,26 +2695,16 @@ struct Engine::Impl {
         case LfoShape::SawDown: x = 1 - 2 * p; break;
         case LfoShape::Random: break;
         }
-        v.lfoPhase += lfoHz(v.lfo) / v.vblHz;
-        if (v.lfoPhase >= 1) {
-            v.lfoPhase -= std::floor(v.lfoPhase);
-            if (v.lfo.shape == LfoShape::Random) v.lfoRand = lfoDraw();
+        l.phase += lfoHz(l.set) * rateK / v.vblHz();
+        if (l.phase >= 1) {
+            l.phase -= std::floor(l.phase);
+            if (l.set.shape == LfoShape::Random) l.rand = lfoDraw();
         }
-        // Unit of the offset per target: volume and noise steps, cents (envelope period, SID ratio, pitch), % of pan.
-        const size_t t = std::min<size_t>(size_t(v.lfo.target), kLfoTargets - 1);
-        const double d = x * std::min(v.lfo.depth, double(kLfoDepthMax[t])) * exprLfoAmount(v);
-        switch (LfoTarget(t)) {
-        case LfoTarget::Volume:
-            v.vol4 = uint8_t(std::clamp(jsRound(v.vol4 + d), 0.0, 15.0));
-            v.pcmGain = std::clamp(v.pcmGain + d / 15, 0.0, 1.0);
-            break;
-        case LfoTarget::NoisePeriod: v.lfoNoise = int(jsRound(d)); break;
-        case LfoTarget::EnvPeriod: v.lfoEnv = std::pow(2.0, -d / 1200); break;
-        case LfoTarget::SidRatio: v.lfoRatio = std::pow(2.0, d / 1200); break;
-        case LfoTarget::Pitch: return d / 100;
-        case LfoTarget::Pan: v.lfoPan = d / 100; break;
-        }
-        return 0;
+        // Unit of the offset per target: volume and noise steps, cents (envelope period, SID ratio, pitch, cutoff),
+        // % of pan.
+        const size_t t = std::min<size_t>(size_t(l.set.target), kLfoTargets - 1);
+        // exprLfoAmount: the wheel or pressure when they drive the LFO depth.
+        return x * std::min(l.set.depth, double(kLfoDepthMax[t])) * depthK * exprLfoAmount(v);
     }
 
     // --------------------------------------------------------------------- Instrument sequences
@@ -1529,8 +2712,9 @@ struct Engine::Impl {
     static void loadSequences(Voice& v, const TrackPatch& p) noexcept {
         v.rows = p.rows;
         v.rowsOn = !p.rows.empty();
+        v.chipVib = p.chipVib;
         v.fixedNote = uint8_t(std::min<int>(p.fixedNote, 127));
-        v.link = uint8_t(std::min<int>(p.link, kInstruments));
+        v.link = uint16_t(std::min<int>(p.link, kInstruments));
         v.matrix = uint16_t(p.pitchMatrix & kPitchMatrixAll);
         v.hardSync = p.hardSync;
         v.detune = std::clamp(p.detuneCents, -double(kDetuneMaxCents), double(kDetuneMaxCents)) / 100;
@@ -1543,6 +2727,11 @@ struct Engine::Impl {
         v.sqHigh = uint8_t(std::clamp<int>(p.sidWidth, 1, n - 1));
         v.buzz = p.buzzShapes;
         v.buzzLen = uint8_t(std::min<int>(p.buzzLen, kBuzzSteps));
+        for (size_t i = 0; i < v.buzzSemi.size(); ++i) v.buzzSemi[i] = uint8_t(std::min<int>(p.buzzSemis[i], kFmSemitoneMax));
+        v.syncSq = p.syncSquare;
+        v.timerB = p.buzzB;  // Sync Buzzer's Timer B
+        v.shapeB = uint8_t(p.buzzBShape & 15);
+        v.centsB = std::clamp(double(p.buzzBCents), -kBuzzBCentsMax, kBuzzBCentsMax);
         v.fmSemis = p.fmScale == FmScale::Semitones;  // the wave of its scale
         for (size_t i = 0; i < v.fmWave.size(); ++i)
             v.fmWave[i] = v.fmSemis ? uint8_t(std::min<int>(p.fmSemi[i], kFmSemitoneMax))
@@ -1560,15 +2749,28 @@ struct Engine::Impl {
     // track, which baseEnvPeriod holds.
     void tuneEnv(Voice& v, double hz) const noexcept {
         if (v.envTune <= 0 || v.gen != Generator::SyncBuzzer) return;
-        const uint16_t ep = tunedEnvPeriod(hz * v.envTune * buzzRate(v), v.trackShape, clock());
+        const uint16_t ep = tunedEnvPeriod(hz * v.envTune * buzzRate(v), v.trackShape, clockOf(v));
         if (ep) v.envPeriod = ep;
     }
-    // Envelope period played: the one driven by the pitch (matrix), otherwise that of the voice; moved by the LFO, by
-    // the envelope slide of the CMD row and by the MPE slide.
+    // Envelope period played: the one driven by the pitch (matrix), otherwise that of the voice; moved by the ENV row
+    // of the table, by the LFO, by the envelope slide of the CMD row and by the MPE slide.
+    // The step of a Sync Buzzer then brings it its semitones up.
     static uint16_t envOut(const Voice& v) noexcept {
         const uint16_t ep = v.envEff ? v.envEff : v.envPeriod;
-        const double k = v.lfoEnv * v.slEnvK * v.exprEnvK;
-        return k == 1 ? ep : uint16_t(std::clamp(jsRound(ep * k), 1.0, 65535.0));
+        uint16_t out;
+        if (v.envRowD) {  // EPR: the period of the ENV row, then the offset, then the other factors
+            const double row = std::max(1.0, (v.envRowK == 1 ? double(ep) : jsRound(ep * v.envRowK)) + v.envRowD);
+            const double m = v.lfoEnv * v.slEnvK * v.exprEnvK;
+            out = uint16_t(std::clamp(m == 1 ? row : jsRound(row * m), 1.0, 65535.0));
+        } else {
+            const double k = v.envRowK * v.lfoEnv * v.slEnvK * v.exprEnvK;
+            out = k == 1 ? ep : uint16_t(std::clamp(jsRound(ep * k), 1.0, 65535.0));
+        }
+        // (the step's semitones moved by the BFM row)
+        if (v.envSemi && v.gen == Generator::SyncBuzzer)
+            out = std::max<uint16_t>(
+                1, fmSemitonePeriod(out, v.bfmRow ? std::clamp(v.envSemi + v.bfmRow, 0, kFmSemitoneMax) : v.envSemi));
+        return out;
     }
     // Noise period played: that of the voice, moved by the LFO and by the noise slide of the CMD row (up: shorter).
     static uint8_t noiseOut(const Voice& v) noexcept {
@@ -1590,8 +2792,22 @@ struct Engine::Impl {
     static constexpr bool pitchedTimer(Generator g) noexcept {
         return g == Generator::Sid || g == Generator::SyncBuzzer || g == Generator::Fm;
     }
+    // A Chip Voice with the sync square: its timer follows the note like the SID's, one interrupt per period
+    // of the note at Timer Ratio 1.
+    static bool syncChip(const Voice& v) noexcept { return v.gen == Generator::Chip && v.syncSq; }
+    static bool pitchedTimer(const Voice& v) noexcept { return pitchedTimer(v.gen) || syncChip(v); }
+    // Interrupts per period of the note for the voice's timer generator (its ratio, steps and LFO included).
     static double timerRate(const Voice& v) noexcept {
-        return v.gen == Generator::Sid ? sidRate(v) : v.gen == Generator::Fm ? fmRate(v) : buzzRate(v);
+        return v.gen == Generator::Sid ? sidRate(v)
+               : v.gen == Generator::Fm ? fmRate(v)
+               : syncChip(v)            ? v.sidRatio * v.lfoRatio
+                                        : buzzRate(v);
+    }
+    // Interrupts per second of a pitched timer whose note plays at f Hz; with its own rate, that rate moved
+    // by the TMR row of the table and the LFO's Timer Ratio, whatever the note, the table's pitch, slides and vibrato.
+    static double pitchedTimerHz(const Voice& v, double f) noexcept {
+        if (v.ownHz > 0) return v.ownHz * (v.tmrRow ? std::pow(2.0, v.tmrRow / 1200.0) : 1.0) * v.lfoRatio;
+        return f * timerRate(v);
     }
     // Tone period of an FM step: the note's period divided by the multiple of the step, or brought the step's
     // semitones up as maxYMiser does.
@@ -1600,15 +2816,21 @@ struct Engine::Impl {
         const double k = kFmMultiples[std::min<size_t>(step, kFmMultiples.size() - 1)];
         return uint16_t(std::clamp(jsRound(double(tp) / k), 1.0, 4095.0));
     }
-    // Stepped Sync Buzzer: the restart of the attack writes the first step, each interrupt the next one.
-    static void nextBuzz(Voice& v) noexcept {
+    // Stepped Sync Buzzer: the restart of the attack writes the first step, each interrupt the next one; a
+    // Hold step writes none, false: the envelope runs on.
+    // Its semitones play from that step on, a Hold step's too.
+    static bool nextBuzz(Voice& v) noexcept {
         const uint8_t s = v.buzz[v.buzzPos];
-        v.shape = s ? uint8_t(s & 15) : v.trackShape;
+        v.envSemi = v.buzzSemi[v.buzzPos];
         if (++v.buzzPos >= v.buzzLen) v.buzzPos = 0;
+        if (s == kBuzzHold) return false;
+        v.shape = s ? uint8_t(s & 15) : v.trackShape;
+        return true;
     }
     // Attack: a stepped Sync Buzzer starts again from its first step.
     static void primeBuzz(Voice& v) noexcept {
         v.buzzPos = 0;
+        v.envSemi = 0;
         if (v.gen == Generator::SyncBuzzer && v.buzzLen) nextBuzz(v);
     }
     bool follows(const Voice& v, PitchSource s, PitchTarget t) const noexcept { return (v.matrix & pitchBit(s, t)) != 0; }
@@ -1619,6 +2841,7 @@ struct Engine::Impl {
         return (v.matrix & (pitchBit(PitchSource::Table, PitchTarget::Buzzer) | pitchBit(PitchSource::Slide, PitchTarget::Buzzer) |
                             pitchBit(PitchSource::Vibrato, PitchTarget::Buzzer))) != 0;
     }
+    // Frequency of the FIX steps: the sound's fixed note, detuned like the note.
     double fixedHz(const Voice& v) const noexcept {
         return noteHz(double(v.fixedNote) + v.detune + v.analog, a4());
     }
@@ -1631,26 +2854,45 @@ struct Engine::Impl {
         if (f <= 0 || v.fTarget <= 0) return 0;
         return uint16_t(std::clamp(jsRound(v.envPeriod * v.fTarget / f), 1.0, 65535.0));
     }
+    // Authentic 3ch and Multi-PSG (C1, Indus 26/11/2026 21:56 « Faire C1 partout »): the period of a frame is
+    // that of the pitch it plays, the note's (its slide's) moved by `semis`, as STYMREPL reads it in its table of
+    // periods, not the note's period scaled and rounded again; no move: the note's own period.
+    double framePeriod(const Voice& v, double semis) const noexcept {
+        if (semis == 0) return double(v.tp);
+        return double(squareTp(v, slideHz(v, PitchTarget::Square) * std::pow(2.0, semis / 12)));
+    }
     // Pitch of a frame according to the matrix: square (period), timer (SID, Sync Buzzer), envelope.
-    void matrixPitch(Voice& v, double semis, double vib, int delta, bool fix, uint64_t c) noexcept {
+    // `chip`: the units of the chip vibrato at this frame, on the square whatever the matrix says.
+    void matrixPitch(Voice& v, double semis, double vib, int delta, bool fix, uint64_t c, int chip = 0) noexcept {
         const bool tabSq = follows(v, PitchSource::Table, PitchTarget::Square);
         const double sSq = (tabSq ? semis : 0) + (follows(v, PitchSource::Vibrato, PitchTarget::Square) ? vib : 0);
-        const double tp0 = fix && tabSq ? double(tonePeriodFor(fixedHz(v), clock())) : double(v.tp);
-        double tp = jsRound(tp0 * std::pow(2.0, -sSq / 12));
+        if (chip && v.chipVib.octave) {  // doubled at each octave below C5, by the semitone the frame plays
+            const double hz = (fix && tabSq ? fixedHz(v) : slideHz(v, PitchTarget::Square)) * std::pow(2.0, sSq / 12);
+            if (hz > 0) chip *= chipVibratoUnit(int(std::lround(69 + 12 * std::log2(hz / a4()))));
+        }
+        double tp;
+        if (!studio()) {  // the period of the pitch played, as STYMREPL reads it in its table (C1)
+            tp = fix && tabSq ? double(squareTp(v, fixedHz(v) * std::pow(2.0, sSq / 12)))
+                              : framePeriod(v, sSq);
+        } else {
+            const double tp0 = fix && tabSq ? double(squareTp(v, fixedHz(v))) : double(v.tp);
+            tp = jsRound(tp0 * std::pow(2.0, -sSq / 12));
+        }
         if (tabSq) tp += delta;
+        tp += chip;
         v.tpEff = uint16_t(std::clamp(tp, 1.0, 4095.0));
-        if (pitchedTimer(v.gen) || v.gen == Generator::Dma) {
+        if (pitchedTimer(v) || v.gen == Generator::Dma) {
             const bool tabTm = follows(v, PitchSource::Table, PitchTarget::Timer);
             const double sTm = (tabTm ? semis : 0) + (follows(v, PitchSource::Vibrato, PitchTarget::Timer) ? vib : 0);
             double fm = (fix && tabTm ? fixedHz(v) : slideHz(v, PitchTarget::Timer)) * std::pow(2.0, sTm / 12);
             if (tabTm && delta != 0) {  // period offset turned into a frequency ratio
-                const double t0 = tonePeriodFor(fm, clock());
+                const double t0 = tonePeriodFor(fm, clockOf(v));
                 fm *= t0 / std::clamp(t0 + delta, 1.0, 4095.0);
             }
             if (v.gen == Generator::Dma) {
                 v.pcmStep = fm / v.pcmRootHz;
             } else {
-                v.timerHz = fm * timerRate(v);
+                v.timerHz = pitchedTimerHz(v, fm);
                 retuneTimer(v, c);
             }
         }
@@ -1702,14 +2944,13 @@ struct Engine::Impl {
         v.gen = g;
         v.envPeriod = v.baseEnvPeriod;
         restoreMix(v);
-        if (g == Generator::SyncBuzzer && v.envPeriod > 3200 && v.envTune <= 0) v.envPeriod = 32;
         tuneEnv(v, v.fTarget);
         v.sidHigh = true;
         v.wavePos = 0;
         v.shape = v.trackShape;
         primeBuzz(v);
         const double f = slideHz(v, PitchTarget::Timer);
-        v.timerHz = pitchedTimer(g) ? f * timerRate(v) : 0;
+        v.timerHz = pitchedTimer(v) ? pitchedTimerHz(v, f) : 0;
         startTimer(v, c);
     }
     // Hard sync: square (32-channel) and timer restarted.
@@ -1719,6 +2960,37 @@ struct Engine::Impl {
         v.wavePos = 0;
         startTimer(v, c);
     }
+    // The table of a sound (Modulation window), its positions at the start.
+    static void loadTable(Voice& v, const TrackPatch& p) noexcept {
+        v.ornOn = p.ornamentOn;
+        v.ornLen = std::min<uint8_t>(std::max<uint8_t>(p.ornamentLength, 1), kOrnamentSteps);
+        v.ornLoop = p.ornamentLoop;
+        v.ornRate = p.ornamentRate ? p.ornamentRate : 1;
+        v.ornPitch = p.ornamentPitch;
+        v.ornNoise = p.ornamentNoise;
+        v.ornVol = p.ornamentVolume;
+        v.ornRelAt = p.ornamentRelease < v.ornLen ? p.ornamentRelease : 0;
+        // The loop point lies before the release part (or the end).
+        const int sustainEnd = v.ornRelAt ? v.ornRelAt : v.ornLen;
+        v.ornLoopAt = uint8_t(std::min<int>(p.ornamentLoopStart, sustainEnd - 1));
+        v.ornRowLen = {uint8_t(std::min<int>(p.ornamentNoiseLen, kOrnamentSteps)),
+                       uint8_t(std::min<int>(p.ornamentVolLen, kOrnamentSteps))};
+        v.ornRowRate = {uint8_t(std::min<int>(p.ornamentNoiseRate, 4)), uint8_t(std::min<int>(p.ornamentVolRate, 4))};
+        v.ornNoiseOn = false;
+        v.ornPos = v.ornFrm = 0;
+        v.ornRowPos = v.ornRowFrm = {};
+        v.ornRel = v.ornRelEnd = false;
+        v.ornRelFade = 0;
+    }
+    // A row with a length or a speed of its own.
+    static bool ownRow(const Voice& v, int r) noexcept { return v.ornRowLen[size_t(r)] || v.ornRowRate[size_t(r)]; }
+    // The step of row r (0 NSE, 1 VOL) at this frame, that of the table `op` unless it runs on its own.
+    static int rowStep(const Voice& v, int r, int op) noexcept {
+        if (!ownRow(v, r)) return op;
+        const int len = v.ornRowLen[size_t(r)] ? v.ornRowLen[size_t(r)] : v.ornLen;
+        return std::min(v.ornRowPos[size_t(r)], len - 1);
+    }
+
     // End of a table in Hold: the sound of the chained instrument takes over (table, rows, mixer, melodic
     // generator, noise, envelope, SID, vibrato, LFO, pitch settings); volume, level, ADSR and panning stay those of
     // the note.
@@ -1728,20 +3000,14 @@ struct Engine::Impl {
         v.linked = v.link;
         const TrackPatch& p = x->patch;
         const bool keepGen = isDrum(p.generator) || p.generator == Generator::Dma || v.gen == Generator::Dma;
-        v.ornOn = p.ornamentOn;
-        v.ornLen = std::min<uint8_t>(p.ornamentLength, kOrnamentSteps);
-        v.ornLoop = p.ornamentLoop;
-        v.ornRate = p.ornamentRate ? p.ornamentRate : 1;
-        v.ornPitch = p.ornamentPitch;
-        v.ornNoise = p.ornamentNoise;
-        v.ornVol = p.ornamentVolume;
-        v.ornPos = v.ornFrm = 0;
-        v.ornNoiseOn = false;
+        loadTable(v, p);
         loadSequences(v, p);
         v.vibCents = p.vibratoOn ? p.vibratoCents : 0;
         v.vibHz = p.vibratoHz > 0 ? p.vibratoHz : 6;
-        v.lfo = p.lfo;  // its phase goes on
+        v.lfo[0].set = p.lfo;  // their phases go on
+        v.lfo[1].set = p.lfo2;
         v.sidRatio = p.sidRatio > 0 ? p.sidRatio : 1;
+        v.ownHz = ownTimerHz(p.timerHz);
         v.sidMin = uint8_t(std::min<int>(p.sidMinVolume, 15));
         v.shape = uint8_t(p.envShape & 15);
         v.baseTone = p.toneOn;
@@ -1755,7 +3021,6 @@ struct Engine::Impl {
         if (v.baseGen != v.gen) switchGen(v, v.baseGen, c);
         else {
             v.envPeriod = v.baseEnvPeriod;
-            if (v.gen == Generator::SyncBuzzer && v.envPeriod > 3200 && v.envTune <= 0) v.envPeriod = 32;
             restoreMix(v);
             v.wavePos = 0;
             primeBuzz(v);
@@ -1764,7 +3029,7 @@ struct Engine::Impl {
         tuneEnv(v, v.fTarget);
         if (v.glide == 0) {
             v.fCur = v.fTarget;
-            v.tp = tonePeriodFor(v.fCur, clock());
+            v.tp = squareTp(v, v.fCur);
         }
         v.tpEff = 0;
     }
@@ -1783,8 +3048,11 @@ struct Engine::Impl {
             }
             break;
         case Generator::SyncBuzzer:
-            if (v.buzzLen) nextBuzz(v);
-            v.restart = true;
+            if (!v.buzzLen || nextBuzz(v)) {
+                if (!v.buzzLen && v.timerB) v.shape = v.trackShape;  // (after one of Timer B)
+                v.shapeA = v.shape;
+                v.restart = true;
+            }
             break;
         case Generator::Fm:
             if (++v.wavePos >= v.fmLen) v.wavePos = 0;
@@ -1800,8 +3068,8 @@ struct Engine::Impl {
                 return;
             }
             break;
-        case Generator::Dma:
-        case Generator::Chip: break;
+        case Generator::Chip: v.syncHit = v.syncSq; break;  // the sync square
+        case Generator::Dma: break;
         }
         if (v.timerMode == TimerMode::Mfp) {
             v.mfp.acknowledge();
@@ -1826,6 +3094,7 @@ struct Engine::Impl {
     // fadeLen.
     void fadeEvent(Voice& v, uint64_t c) noexcept {
         (void)c;
+        v.faded = true;
         if (++v.fadeStep >= v.fadeLen) {
             v.on = false;
             return;
@@ -1840,7 +3109,18 @@ struct Engine::Impl {
         if (v.nextGlide == c) glideStep(v, c);
         if (v.nextVbl == c) vblEvent(v, c);
         if (v.on && v.nextIrq == c) timerEvent(v, c);
-        if (v.on && v.stageEnd == c) stageEvent(v, c);
+        if (v.on && v.nextIrqB == c) timerBEvent(v, c);  // Sync Buzzer's Timer B
+        if (v.on && v.stageEnd == c) {
+            // The end of an attack or a decay at or after the frame's own cycle waits for the frame put off to its
+            // tick, which reads the stage as it was there.
+            if ((v.stage == 1 || v.stage == 2) && v.vblWait != kNever && v.vblWait == v.nextVbl && v.nextVbl > c && v.vblNominal <= c) {
+                if (v.stageAt == kNever) v.stageAt = c;  // two frames put off in a row: the first end kept
+                v.stageEnd = v.nextVbl;
+            } else {
+                stageEvent(v, v.stageAt != kNever && v.stageAt < c ? v.stageAt : c);
+                v.stageAt = kNever;
+            }
+        }
         if (v.on && v.nextFade == c) fadeEvent(v, c);
     }
 
@@ -1848,41 +3128,65 @@ struct Engine::Impl {
     // Registers of the voice's channel at this moment, in both modes. A sampled drum plays its current 4-bit value as
     // the volume, tone and noise off; a SID voice the volume of its square or wave step; otherwise the volume of the
     // frame, or the envelope (0x10).
+    // The volume a sampled drum plays: its current 4-bit value, through the level map below Digi Level 1.
+    static uint8_t sampledVolume(const Voice& v) noexcept {
+        int sv = v.dpos < v.sampleLen ? v.sample[v.dpos] : 0;
+        if (v.digiLevel < 1) sv = v.digiMap[size_t(std::clamp(sv, 0, 15))];
+        return uint8_t(std::clamp(sv, 0, 15));
+    }
+    // 3-channel: the fade goes through the 4-bit volume (the envelope volume stays until the end).
+    uint8_t fadedVolume(const Voice& v, uint8_t volume) const noexcept {
+        return !studio() && v.fading() && !(volume & 0x10) ? uint8_t(jsRound(volume * v.fadeAmt)) : volume;
+    }
     Wanted wanted(const Voice& v) const noexcept {
         Wanted w;
         if (!v.on) return w;
-        const bool m3 = !studio();
         w.tone = v.tpEff ? v.tpEff : v.tp;
         w.noise = noiseOut(v);
         w.envPeriod = envOut(v);
         const bool sampled = isDrum(v.gen) && !v.frames;
         if (sampled) {
-            int sv = v.dpos < v.sampleLen ? v.sample[v.dpos] : 0;
-            if (v.digiLevel < 1) sv = v.digiMap[size_t(std::clamp(sv, 0, 15))];
-            w.volume = uint8_t(std::clamp(sv, 0, 15));
+            w.volume = sampledVolume(v);
         } else {
             if (v.gen == Generator::Fm) w.tone = fmPeriod(w.tone, v.fmWave[v.wavePos], v.fmSemis);
             w.toneOn = v.toneOn;
-            w.noiseOn = v.noiseOn || v.ornNoiseOn;
-            if (v.gen == Generator::Sid)  // wave: its step scaled by the volume of the note, rounded
-                w.volume = v.sidWaveLen ? uint8_t((std::min<int>(v.sidWave[v.wavePos], 15) * v.vol4 + 7) / 15)
-                                        : v.sidHigh ? v.vol4 : v.sidMin;
-            else w.volume = v.envVolume ? 0x10 : v.vol4;
+            w.noiseOn = v.noiseOn || v.ornNoiseOn || v.atkNoiseOn;
+            // Wave: its step lowered by what the volume of the note lacks to 15, down to 0, as an Atari routine
+            // plays it (Indus, 04/11/2026 03:24; scaled by the volume until then).
+            // The SDP row moves the steps below 15, and the Base form's low volume, within 0 and the note's.
+            // On the envelope (Mode Envelope, or a MIX step with it), the steps at 15 play the envelope.
+            if (v.gen == Generator::Sid) {
+                // sxx of the track adds to the SDP row.
+                const int sdp = std::clamp(v.sdpRow + v.cmdSdp, -kSidDepthMax, kSidDepthMax);
+                int level = v.sidWaveLen ? std::min<int>(v.sidWave[v.wavePos], 15) : v.sidHigh ? 15 : -1;
+                if (sdp && level >= 0 && level < 15) level = std::clamp(level + sdp, 0, 15);
+                if (level == 15 && v.envVolume) w.volume = 0x10;
+                else if (level >= 0) w.volume = uint8_t(std::max(0, level - (15 - v.vol4)));
+                // The low phase never above the note's volume, SDP or not: a soft note keeps its wave.
+                else w.volume = uint8_t(std::clamp(int(v.sidMin) + sdp, 0, int(v.vol4)));
+            } else {
+                w.volume = v.envVolume ? 0x10 : v.vol4;
+            }
             // YM Pad: under the envelope, the tone at period 0 chops the channel at the pace of the inner loop;
-            // a Sync Buzzer setting.
-            if (v.ymPad && v.gen == Generator::SyncBuzzer && (w.volume & 0x10)) {
+            // a Sync Buzzer setting. A SID Voice's: its wave on a square at period 0, where the tone
+            // is on. A MIX step without the tone turns the Sync Buzzer's pad off (Indus, 10/11/2026).
+            if (v.ymPad && v.gen == Generator::SyncBuzzer && (w.volume & 0x10) && !(v.mixOv && !v.toneOn)) {
                 w.toneOn = true;
+                w.tone = 0;
+            } else if (v.ymPad && v.gen == Generator::Sid && w.toneOn) {
                 w.tone = 0;
             }
         }
-        // 3-channel: the fade goes through the 4-bit volume (the envelope volume stays until the end).
-        if (m3 && v.fading() && !(w.volume & 0x10)) w.volume = uint8_t(jsRound(w.volume * v.fadeAmt));
+        w.volume = fadedVolume(v, w.volume);
         return w;
     }
     // The voice plays the envelope (candidate to drive the shared R11-R13 in 3-channel mode).
     bool usesEnvelope(const Voice& v) const noexcept {
         if (!v.on || (isDrum(v.gen) && !v.frames)) return false;
-        return v.gen == Generator::SyncBuzzer || (v.envVolume && v.gen != Generator::Sid);
+        // A Sync Buzzer whose MIX step leaves the envelope out leaves it to the others (Jedi's Nothing Is More
+        // 4: the buzzer of voice B on the square for four frames, voice A's envelope at period 9 meanwhile); a SID
+        // plays it on the steps at 15 of its wave.
+        return v.envVolume;  // a SID on the envelope too
     }
 
     // --------------------------------------------------------------------------------- 32-channel buses
@@ -1900,6 +3204,13 @@ struct Engine::Impl {
         v.gainBase = gain * lv;
         // The right side of a stereo track: its own fader, mute and solo; liveR is live elsewhere.
         v.gainR = v.track >= 0 ? gain * liveR[size_t(v.track)] : v.gainBase;
+        // Mixed for the YM: the ST is mono, the voices centred. A DMA track in Mono too (Indus, 09/11/2026
+        // 08:26): its sample centred whatever the pan, a side alone no longer heard on one side.
+        if (v.gen == Generator::Dma && (ymMixOn() || (v.track >= 0 && tracks[size_t(v.track)].mix.mono))) {
+            v.kL = v.gainBase * 0.7071067811865476;
+            v.kR = v.gainR * 0.7071067811865476;
+            return;
+        }
         if (v.track >= 0 && (v.lfoPan != 0 || !std::isnan(v.panHeld))) {  // LFO, same law as refreshLive
             const double pan = std::isnan(v.panHeld) ? panNow[size_t(v.track)] : v.panHeld;
             const double ang = (std::clamp(pan + v.lfoPan, -1.0, 1.0) + 1) * 0.7853981633974483;
@@ -1911,14 +3222,67 @@ struct Engine::Impl {
         v.kR = v.gainR * (v.track >= 0 ? panR[size_t(v.track)] : 0.7071067811865476);
     }
     // Left and right levels of the output of the voice: the table of one channel alone, or the frame of a DMA voice.
-    double levelL(const Voice& v) const noexcept { return v.gen == Generator::Dma ? v.pcmL * v.pcmGain : tab1[v.idx]; }
-    double levelR(const Voice& v) const noexcept { return v.gen == Generator::Dma ? v.pcmR * v.pcmGain : tab1[v.idx]; }
+    double levelL(const Voice& v) const noexcept { return v.gen == Generator::Dma ? v.pcmL * v.pcmGain : tabOf(v)[v.idx]; }
+    double levelR(const Voice& v) const noexcept { return v.gen == Generator::Dma ? v.pcmR * v.pcmGain : tabOf(v)[v.idx]; }
+    // Level of each output index of the voice's channel: the table of one channel alone, plus its sub-oscillator's
+    // volume at index bit 5.
+    const double* tabOf(const Voice& v) const noexcept { return v.subOct ? subTab[v.subVol].data() : tab1.data(); }
     // Smooth ADSR ramp in progress (attack, decay, release).
     static bool adsrRamp(const Voice& v) noexcept {
         return v.on && v.smoothAdsr() && (v.stage == 1 || v.stage == 2 || v.stage == 4);
     }
     // Send of the track of the voice to the delay.
-    double sendOf(const Voice& v) const noexcept { return hasBus(v.track) ? sendNow[size_t(v.track)] : 0.0; }
+    // A voice on the bus of its track's effects sends nothing: that bus sends after the effects.
+    double sendOf(const Voice& v) const noexcept {
+        return hasBus(v.track) && v.tap < 0 ? sendNow[size_t(v.track)] : 0.0;
+    }
+    // Effects of track k: those of its FX cell with effects of its own while it plays, else its sound's.
+    const TrackFx& fxOf(int k) const noexcept {
+        const int s = fxSlotNow[size_t(k)];
+        if (s > 0 && seqData && size_t(s) <= seqData->stepFx.size()) return seqData->stepFx[size_t(s - 1)];
+        return tracks[size_t(k)].patch.fx;
+    }
+    // Insert of track k, 0 to 1: that of its sound, or that of the FX row of the step.
+    double insertOf(int k) const noexcept {
+        const double v = std::isnan(stepInsert[size_t(k)]) ? tracks[size_t(k)].patch.fx.mix : stepInsert[size_t(k)];
+        return std::clamp(v, 0.0, 1.0);
+    }
+    // Steps and slopes of a bus: the left and right ones (tap -1), or those of a track's effects.
+    struct BusRef {
+        double *dL, *dR, *sL, *sR;
+    };
+    BusRef busOf(int tap) noexcept {
+        if (tap < 0) return {dL.data(), dR.data(), sL.data(), sR.data()};
+        Tap& p = taps[size_t(tap)];
+        return {p.dL.data(), p.dR.data(), p.sL.data(), p.sR.data()};
+    }
+    // Bus that the voice should be on: that of its track's effects while they are routed.
+    int tapOf(const Voice& v) const noexcept {
+        return hasBus(v.track) && (tapRoute >> v.track & 1u) ? v.track : -1;
+    }
+    // The voice goes onto the bus of tapOf at step t: its contribution there and its slope leave the old bus for the
+    // new one, and its send to the delay follows. Called before cL, cR, sL, sR and busT are updated.
+    void reroute(Voice& v, uint64_t t) noexcept {
+        const int to = tapOf(v);
+        if (to == v.tap) return;
+        const size_t i = size_t(t - genPos);
+        const double dt = double(t - v.busT);
+        const double cl = v.cL + v.sL * dt, cr = v.cR + v.sR * dt;
+        if (cl != 0 || cr != 0 || v.sL != 0 || v.sR != 0) {
+            const BusRef a = busOf(v.tap), b = busOf(to);
+            a.dL[i] -= cl;
+            a.dR[i] -= cr;
+            a.sL[i] -= v.sL;
+            a.sR[i] -= v.sR;
+            b.dL[i] += cl;
+            b.dR[i] += cr;
+            b.sL[i] += v.sL;
+            b.sR[i] += v.sR;
+            if (v.sL != 0 || v.sR != 0) slopeWritten = true;
+        }
+        v.tap = int8_t(to);
+        if (sendLive) sendUpdate(v, i, dt, cl, cr, v.sL, v.sR);
+    }
     // Send buses: the voice goes from its contribution × gS to the new one (cl, cr, slopes sl, sr) × its send. Called
     // before cL, cR, sL, sR and busT are updated.
     void sendUpdate(Voice& v, size_t i, double dt, double cl, double cr, double sl, double sr) noexcept {
@@ -1947,6 +3311,8 @@ struct Engine::Impl {
     // of the voices. The meters, the separate output of the track and the send buses follow.
     void busUpdate(Voice& v, uint64_t t) noexcept {
         const size_t i = size_t(t - genPos);
+        if (v.tap != tapOf(v)) reroute(v, t);  // a voice that changes track
+        const BusRef b = busOf(v.tap);
         // DMA voice: the smooth ADSR is taken at each frame, in steps without slope, as the software mixing of an
         // STE player would do; runPcm therefore updates the voice at each frame of a ramp.
         const bool sloped = v.gen != Generator::Dma && adsrRamp(v);
@@ -1967,6 +3333,7 @@ struct Engine::Impl {
                 cr = lr * v.kR;
             }
             meterUpdate(v, t, lv, ld);
+            focusUpdate(v, i, lv);
             if (trackMask) monoUpdate(v, i, t, lv, 0);
             if (sendLive) {
                 const double g = sendOf(v);
@@ -1974,8 +3341,8 @@ struct Engine::Impl {
                 dSR[i] += cr * g - v.cR * v.gS;
                 v.gS = g;
             }
-            dL[i] += cl - v.cL;
-            dR[i] += cr - v.cR;
+            b.dL[i] += cl - v.cL;
+            b.dR[i] += cr - v.cR;
             v.cL = cl;
             v.cR = cr;
             v.busT = t;
@@ -2007,13 +3374,14 @@ struct Engine::Impl {
             }
         }
         meterUpdate(v, t, cm, dm);
+        focusUpdate(v, i, cm);
         if (trackMask) monoUpdate(v, i, t, cm, sm);
         const double dt = double(t - v.busT);
         if (sendLive) sendUpdate(v, i, dt, cl, cr, sl, sr);
-        dL[i] += cl - (v.cL + v.sL * dt);
-        dR[i] += cr - (v.cR + v.sR * dt);
-        sL[i] += sl - v.sL;
-        sR[i] += sr - v.sR;
+        b.dL[i] += cl - (v.cL + v.sL * dt);
+        b.dR[i] += cr - (v.cR + v.sR * dt);
+        b.sL[i] += sl - v.sL;
+        b.sR[i] += sr - v.sR;
         v.cL = cl;
         v.cR = cr;
         v.sL = sl;
@@ -2054,7 +3422,9 @@ struct Engine::Impl {
         if (v.on && v.gen == Generator::Dma) {
             ch.invalidate();  // DMA voice: the current frame (runPcm), without a virtual channel
         } else if (v.on && sampledVoice(v)) {
-            v.idx = uint8_t((wanted(v).volume << 1) | 1);
+            // Its volume alone, not the whole of wanted(): one call per timer interrupt of the drum, several kHz
+            // (optimisation review 27/11/2026, OA4).
+            v.idx = uint8_t((fadedVolume(v, sampledVolume(v)) << 1) | 1);
             ch.invalidate();  // the channel will take its index again at the next voice that uses it
         } else if (v.on) {
             const Wanted w = wanted(v);
@@ -2065,11 +3435,12 @@ struct Engine::Impl {
             ch.setEnvPeriod(w.envPeriod);
             if (v.restart || v.envRetrig) ch.writeShape(v.shape);
             if (v.toneRestart) ch.restartTone();
+            else if (v.syncHit) ch.syncTone();  // sync square: the timer restarted the tone
         } else {
             ch.invalidate();
             v.idx = 0;
         }
-        v.restart = v.toneRestart = v.envRetrig = false;
+        v.restart = v.toneRestart = v.envRetrig = v.syncHit = false;
         refreshGain(v);
         busUpdate(v, t);
     }
@@ -2116,7 +3487,8 @@ struct Engine::Impl {
     // (no slope left), one step per change; during a ramp, the step and the slope of busUpdate. The two levels
     // of a channel are equal, (l + l) / 2 is l: the result is that of busUpdate to the bit.
     bool chipFast(const Voice& v) const noexcept {
-        if (trackMask || !hasBus(v.track) || v.meterTrack != v.track || !sendSteady(v)) return false;
+        if (trackMask || !hasBus(v.track) || v.meterTrack != v.track || !sendSteady(v) || v.tap != tapOf(v))
+            return false;
         return adsrRamp(v) || (v.sL == 0 && v.sR == 0 && v.sM == 0);
     }
     // The send of the voice to the delay does not change: the fast paths add its steps × gS.
@@ -2124,10 +3496,11 @@ struct Engine::Impl {
     // The fast path announced above chipFast.
     void runChipFast(Voice& v, VirtualChannel& ch, uint64_t a, uint64_t b) noexcept {
         const size_t o = size_t(v.track);
-        double* const dl = dL.data();
-        double* const dr = dR.data();
+        const BusRef bus = busOf(v.tap);  // the left and right buses, or its track's effects
+        double* const dl = bus.dL;
+        double* const dr = bus.dR;
         double* const md = meterD[o].data();
-        const double* const tab = tab1.data();
+        const double* const tab = tabOf(v);  // with the sub-oscillator
         const uint64_t at0 = a - genPos;
         const double kL = v.kL, kR = v.kR, gb = v.gainBase;
         // Send buses, with the steps of the voice × g.
@@ -2140,6 +3513,8 @@ struct Engine::Impl {
         uint8_t last = v.idx;
         const uint64_t* const bs = bucketStart.data();
         size_t bucket = 0;
+        // The focused track's bus: a voice on it, or leaving it.
+        const bool focus = (int(o) == focusTrack && focusTrack >= 0) || v.cF != 0;
         auto meter = [&](uint64_t t, double cm) {
             peak = std::max(peak, float(cm));
             while (t >= bs[bucket + 1]) ++bucket;  // meterBucket(t)
@@ -2147,6 +3522,7 @@ struct Engine::Impl {
                 md[bucket] += cm - cMeter;
                 cMeter = cm;
             }
+            if (focus) focusUpdate(v, size_t(t - genPos), cm);
         };
         if (!adsrRamp(v)) {
             const double env = v.smoothAdsr() ? v.aRef : 1.0;  // adsrAt outside the ramps
@@ -2168,8 +3544,8 @@ struct Engine::Impl {
                 busT = t;
             });
         } else {
-            double* const sl = sL.data();
-            double* const sr = sR.data();
+            double* const sl = bus.sL;
+            double* const sr = bus.sR;
             double* const ssl = sSL.data();
             double* const ssr = sSR.data();
             const uint8_t stage = v.stage;
@@ -2226,7 +3602,8 @@ struct Engine::Impl {
     // ceil(x) < b is equivalent to x ≤ b − 1, and ceilTick computes it by truncation.
     void runPcm(Voice& v, uint64_t a, uint64_t b) noexcept {
         const double last = double(b - 1);
-        const bool fast = !trackMask && hasBus(v.track) && v.meterTrack == v.track && sendSteady(v);
+        const bool fast =
+            !trackMask && hasBus(v.track) && v.meterTrack == v.track && sendSteady(v) && v.tap == tapOf(v);
         while (v.on && v.pcmNext <= last) {
             if (fast && v.sL == 0 && v.sR == 0 && v.sM == 0) {
                 runPcmFast(v, a, last);
@@ -2243,8 +3620,9 @@ struct Engine::Impl {
     // [a, b): its ends are events of the voice (renderStudioVoice).
     void runPcmFast(Voice& v, uint64_t a, double last) noexcept {
         const size_t o = size_t(v.track);
-        double* const dl = dL.data();
-        double* const dr = dR.data();
+        const BusRef bus = busOf(v.tap);  // the main buses, or its track's effects bus
+        double* const dl = bus.dL;
+        double* const dr = bus.dR;
         double* const md = meterD[o].data();
         double* const mdd = meterDD[o].data();
         const uint64_t g0 = genPos;
@@ -2253,8 +3631,9 @@ struct Engine::Impl {
         const int8_t* const pcm = v.pcm;
         const double frames = double(v.pcmFrames), period = v.pcmPeriod, step = v.pcmStep;
         const uint32_t lastFrame = v.pcmFrames == 0 ? 0 : v.pcmFrames - 1;
-        const bool loop = v.pcmLoop && v.pcmFrames > 0;
-        const double from = double(v.pcmStart), span = frames - from;  // the loop resumes at the start read (Oxx)
+        const bool loop = v.pcmLoop && v.pcmFrames > 0 && v.pcmLoopTo > v.pcmLoopFrom;
+        // The loop: from the start read (Oxx) to End, or the slot's own.
+        const double from = double(v.pcmLoopFrom), to = loop ? double(v.pcmLoopTo) : frames, span = to - from;
         constexpr double kScale = DmaBank::kScale / 128.0;
         const double gain = v.pcmGain, kL = v.kL, kR = v.kR, gb = v.gainBase, gr = v.gainR;
         const double g = sendLive ? v.gS : 0.0;  // send of the delay
@@ -2276,6 +3655,7 @@ struct Engine::Impl {
         // Sides: a stereo sample, or a track whose right side has its own level; sum: a stereo sample
         // on a track in Mono, its channels mixed.
         const bool sum = pcmSum(v), sides = (v.pcmStereo && !sum) || gb != gr;
+        const bool focus = (int(o) == focusTrack && focusTrack >= 0) || v.cF != 0;
         // A mono sample after a stereo one: the half difference of the stereo one leaves the track.
         if (!sides && cMeterD != 0) {
             mdd[meterBucket(a)] -= cMeterD;
@@ -2291,7 +3671,7 @@ struct Engine::Impl {
             while (next <= last) {
                 t = std::max(a, ceilTick(next));
                 next += period;
-                if (pos >= frames) {
+                if (pos >= to) {
                     if (!loop) {
                         ended = true;
                         break;
@@ -2315,6 +3695,7 @@ struct Engine::Impl {
                 while (t >= bs[bucket + 1]) ++bucket;  // meterBucket(t)
                 md[bucket] += cm - cMeter;
                 cMeter = cm;
+                if (focus) focusUpdate(v, size_t(t - g0), cm);
                 if constexpr (kSides) {  // each side its peak, their half difference around the mean
                     peakL = std::max(peakL, float(ll * gb));
                     peakR = std::max(peakR, float(lr * gr));
@@ -2381,15 +3762,18 @@ struct Engine::Impl {
     bool pcmSum(const Voice& v) const noexcept {
         return v.pcmStereo && v.track >= 0 && tracks[size_t(v.track)].mix.mono;
     }
+    // Reads the frame at the DMA voice's position into pcmL / pcmR (both sides averaged when `sum`), wrapping into
+    // its loop or ending the voice at the end of the part.
     static void pcmFrame(Voice& v, bool sum) noexcept {
-        if (v.pcmPos >= double(v.pcmFrames)) {
-            if (!v.pcmLoop || v.pcmFrames <= v.pcmStart) {
+        const bool loop = v.pcmLoop && v.pcmLoopTo > v.pcmLoopFrom;
+        if (v.pcmPos >= double(loop ? v.pcmLoopTo : v.pcmFrames)) {
+            if (!loop || v.pcmFrames <= v.pcmStart) {
                 v.on = false;
                 v.pcmL = v.pcmR = 0;
                 return;
             }
-            const double from = double(v.pcmStart);
-            v.pcmPos = from + std::fmod(v.pcmPos - from, double(v.pcmFrames) - from);
+            const double from = double(v.pcmLoopFrom);
+            v.pcmPos = from + std::fmod(v.pcmPos - from, double(v.pcmLoopTo) - from);
         }
         const uint32_t k = std::min(uint32_t(v.pcmPos), v.pcmFrames - 1);
         const int a = v.pcmStereo ? v.pcm[2 * k] : v.pcm[k];
@@ -2404,22 +3788,22 @@ struct Engine::Impl {
     // Register write to chip k at a master cycle, mirrored into regs (recorder), into the copies of the separate
     // outputs (the volume of another track's channel held at 0) and into the write log.
     void chipWrite(int k, uint64_t cycle, uint8_t reg, uint8_t value) noexcept {
-        chips[size_t(k)].write(cycle, reg, value);
+        chips[size_t(k)].write(chipCycle(k, cycle), reg, value);
         if (reg < 14) {
             regs[size_t(k)][reg] = value;
             if (reg == 13) r13Written[size_t(k)] = true;
         }
         for (int j = 0; j < 4; ++j) {  // copies for the separate outputs of the tracks of this chip
-            const int tr = 4 * k + j;
+            const int tr = chipTrack(global.mode, global.ste, k, j);
             if (!trackOut(tr)) continue;
             if (reg >= 8 && reg <= 10) {
                 const int ch = reg - 8;
                 const uint8_t own = chipVoice(k, ch).track == tr ? value : 0;
                 if (own == shadowVol[size_t(tr)][size_t(ch)]) continue;
                 shadowVol[size_t(tr)][size_t(ch)] = own;
-                shadow[size_t(tr)].write(cycle, reg, own);
+                shadow[size_t(tr)].write(chipCycle(k, cycle), reg, own);
             } else {
-                shadow[size_t(tr)].write(cycle, reg, value);
+                shadow[size_t(tr)].write(chipCycle(k, cycle), reg, value);
             }
         }
         if (log && log->size() < log->capacity()) log->push_back({uint8_t(k), cycle, reg, value});
@@ -2455,6 +3839,9 @@ struct Engine::Impl {
             chipWrite(k, c, uint8_t(2 * ch + 1), uint8_t(w.tone >> 8));
             cc.tone[ch] = w.tone;
         }
+        // The sync square's interrupt: the tone edge turned over, its count started again, as the Atari's
+        // square-sync does.
+        if (v.syncHit && v.on) chipWrite(k, c, uint8_t(ymcore::Ym2149::kToneEdgeReset), uint8_t(ch));
         // Noise: R6 follows the voice that switched its noise on last; when it switches it off, it goes back to the
         // most recent of the channels whose noise stays on.
         const bool noiseStarted = w.noiseOn && (!cc.noiseOn[ch] || v.restart);
@@ -2505,7 +3892,7 @@ struct Engine::Impl {
         } else {
             cc.envOwner = -1;
         }
-        v.restart = v.toneRestart = v.envRetrig = false;
+        v.restart = v.toneRestart = v.envRetrig = v.syncHit = false;
     }
 
     // Runs the internal events of the three voices of chip k that fall before `end`, earliest first, and writes the
@@ -2523,13 +3910,58 @@ struct Engine::Impl {
                     best = ch;
                 }
             }
+            // A tick of the ST trackers' mix, on chip 1, after the voice events of its cycle.
+            if (k == 0 && ymMixOn()) {
+                const uint64_t tick = periodCycles(ymMixK, global.ymMixHz);
+                if (tick < when) {
+                    if (k == cap.chip) captureUntil(tick);
+                    ymMixTick(tick);
+                    continue;
+                }
+            }
             if (best < 0) return;
             if (k == cap.chip) captureUntil(when);  // frames before these events, on the state before them
             Voice& v = chipVoice(k, best);
             const bool wasOn = v.on;
             processDue(v, when);
+            if (wasOn && !v.on && heldOn[size_t(k * 3 + best)]) {
+                // The hit is over: the note it took the channel from plays on where its table has got to.
+                v = held[size_t(k * 3 + best)];
+                heldOn[size_t(k * 3 + best)] = false;
+                while (v.on && v.nextEvent() < when) processDue(v, v.nextEvent());
+                touch(k * 3 + best, when);
+                updateMutes(when);  // its track's mute and solo on the channel again (bug review 26/11/2026)
+            }
             applyChip(k, best, when);
             if (wasOn && !v.on) applyEnvAfterEnd(k, when);
+        }
+    }
+    // A tick of the ST trackers' replay at cycle c: the mix of the DMA tracks at that instant (their buses,
+    // the voices centred: refreshGain), as a level around 0, each channel adding its byte × 64 / ymMix at full volume
+    // as in WizzCat's Replay ST (MVOL); then the volumes of the three channels that play it in the table chosen
+    // (ymTableVolumes, clipped at its ends), the tone and the noise off.
+    void ymMixTick(uint64_t c) noexcept {
+        ++ymMixK;
+        ChipCache& cc = cache[0];
+        if (!ymMixR7 || (cc.r7 & 0x3f) != 0x3f) {
+            cc.r7 = uint8_t(cc.r7 | 0x3f);
+            chipWrite(0, c, 7, cc.r7);
+            ymMixR7 = true;
+        }
+        double mix = 0;
+        if (genPos > bufBase) {
+            const uint64_t t = std::clamp<uint64_t>(c >> 3, bufBase, genPos - 1);
+            const size_t w = size_t(t - bufBase);
+            mix = (double(bufL[w]) + double(bufR[w])) * 0.5;
+        }
+        // One channel at full scale: a byte at ±128 is ±kScale on each side, centred (× √½).
+        constexpr double kFull = DmaBank::kScale * 0.7071067811865476;
+        const double x = mix / kFull * 128.0 * 64.0 / double(global.ymMix);  // the bytes' sum, scaled
+        const std::array<uint8_t, 3> v = ymTableVolumes(global.ymTable, x);  // through the chosen ST table
+        for (int ch = 0; ch < 3; ++ch) {
+            if (v[size_t(ch)] == cc.volume[ch]) continue;
+            chipWrite(0, c, uint8_t(8 + ch), v[size_t(ch)]);
+            cc.volume[ch] = v[size_t(ch)];
         }
     }
     // A voice has fallen silent: R11-R13 go to the remaining envelope voice.
@@ -2547,7 +3979,10 @@ struct Engine::Impl {
     // Frames whose cycle comes before c. A write dated at the cycle of a frame is included in it: frames only go out
     // once time has moved past them (a later voice event, end of a render slice).
     void captureUntil(uint64_t c) noexcept {
-        while (cap.chip >= 0 && cap.next < c) captureFrame();
+        // A frame goes out once time has moved a sample past it: a step whose tick falls between two samples plays at
+        // the sample after it, a fraction of a sample after its frame, and belongs to it (49 Hz at 48 kHz,
+        // Argarak's vombot, notes a frame late).
+        while (cap.chip >= 0 && cap.next + cap.slack < c) captureFrame();
     }
     // Records the next frame: the registers of the recorded chip, a muted channel at volume 0, the timer effect of
     // each channel, whether R13 was written since the previous frame (on the first frame: whether a channel uses the
@@ -2559,10 +3994,13 @@ struct Engine::Impl {
         const uint32_t mute = cache[k].mute;
         bool env = false;
         for (int ch = 0; ch < 3; ++ch) {
-            const bool muted = ((mute >> ch) & 1u) != 0;
+            Voice& v = chipVoice(cap.chip, ch);
+            // A voice cut at this frame (CUT, Cxx: 8 steps of 1 / 48 000 s) is silent in it, as a replay
+            // that writes volume 0 at that frame.
+            const bool cut = v.on && v.fading() && v.fadeLen <= 8 && !softCut();
+            const bool muted = ((mute >> ch) & 1u) != 0 || cut;
             if (muted) f.reg[size_t(8 + ch)] = 0;
             env = env || (f.reg[size_t(8 + ch)] & 0x10) != 0;
-            Voice& v = chipVoice(cap.chip, ch);
             f.fx[size_t(ch)] = muted ? RegisterFrame::Effect{} : captureEffect(v);
             if (f.fx[size_t(ch)].gen == Generator::Fm) {  // the note's period, the steps divide it
                 const uint16_t tp = uint16_t(std::clamp<int>(v.tpEff ? v.tpEff : v.tp, 1, 4095));
@@ -2576,21 +4014,59 @@ struct Engine::Impl {
         r13Written[k] = false;
         f.sync = cap.sync;
         cap.sync = -1;
+        const bool steTone = chainOf(studio() ? 0 : int(k)) == ymcore::BoardChain::STE;  // the STE chain
+        f.bass = int8_t(steTone ? ymcore::lmc1992Step(toneBass[size_t(studio() ? 0 : k)]) : 0);
+        f.treble = int8_t(steTone ? ymcore::lmc1992Step(toneTreble[size_t(studio() ? 0 : k)]) : 0);
+        if (lmcOn(int(k))) {  // the machine plays the LMC1992's volumes and mix: record them
+            const Lmc& c = lmc[size_t(k)];
+            f.lmcMaster = uint8_t(c.master);
+            f.lmcLeft = uint8_t(c.left);
+            f.lmcRight = uint8_t(c.right);
+            f.lmcMix = uint8_t(c.mix);
+        }
         if (cap.dma) cap.dma[cap.count] = captureDma();
+        if (cap.dmaTracks) cap.dmaTracks[cap.count] = captureDmaTracks();
         ++cap.count;
-        cap.next = cap.start + periodCycles(cap.count, cap.hz);
+        cap.next = cap.start + periodCyclesMilli(cap.count, cap.milli);
         if (cap.count >= cap.capacity) cap.chip = -1;  // full: the take stops
+    }
+    // The DMA voices of the captured chip's STE, track by track: those heard, as captureDma() counts them.
+    DmaTracksFrame captureDmaTracks() noexcept {
+        DmaTracksFrame f;
+        // (the sample tracks of the chip: its DMA track, or the eight of Sample Mix, on an ST too)
+        if (studio() || chipDmaTracks(global.mode, global.ste, cap.chip) == 0) return f;
+        const bool anySolo = soloed();
+        const int v0 = dmaVoice0() + chipFirstDma(global.mode, global.ste, cap.chip);
+        for (int i = 0; i < chipDmaTracks(global.mode, global.ste, cap.chip); ++i) {
+            const Voice& v = voices[size_t(v0 + i)];
+            if (!v.on || v.gen != Generator::Dma) continue;
+            if (v.track >= 0 && !heard(v.track, false, anySolo) && !(v.pcmStereo && heard(v.track, true, anySolo)))
+                continue;
+            DmaFrame& d = f.track[size_t(i)];
+            d.on = true;
+            d.voices = 1;
+            d.restart = v.dmaSerial != cap.trackSerial[size_t(i)];
+            cap.trackSerial[size_t(i)] = v.dmaSerial;
+            d.slot = v.slot;
+            d.start = v.pcmStart;
+            d.step = float(v.pcmStep);
+            d.gain = float(v.pcmGain);
+            d.level = float(v.accent * v.fadeAmt);
+        }
+        return f;
     }
     // Only one DMA channel: the DMA voice started most recently takes it at its attack and keeps it until
     // its end, the older voices still playing do not come back to it. Voices of muted tracks (or outside solo):
     // silenced.
     DmaFrame captureDma() noexcept {
         DmaFrame d;
-        if (!global.ste || studio()) return d;
+        // The STE of the captured chip: its eight DMA voices; a chip without one has no DMA sound.
+        if (studio() || !chipIsSte(global.mode, global.ste, cap.chip)) return d;
         const bool anySolo = soloed();
         const Voice* newest = nullptr;
         const Voice* owner = nullptr;
-        for (int i = kDma3Voice; i < kDma3Voice + kDmaTracks; ++i) {
+        const int v0 = dmaVoice0() + chipFirstDma(global.mode, global.ste, cap.chip);
+        for (int i = v0; i < v0 + chipDmaTracks(global.mode, global.ste, cap.chip); ++i) {
             const Voice& v = voices[size_t(i)];
             if (!v.on || v.gen != Generator::Dma) continue;
             // A stereo sample is heard while one of its sides is.
@@ -2614,13 +4090,15 @@ struct Engine::Impl {
         d.gain = float(owner->pcmGain);
         return d;
     }
+    // The timer effect of a chip voice for a recorder frame (RegisterFrame::fx): what the register exports replay.
     RegisterFrame::Effect captureEffect(const Voice& v) const noexcept {
         RegisterFrame::Effect e;
-        if (!v.on || !v.timerOn) return e;
+        if (!v.on || !v.timerOn || v.gen == Generator::Chip) return e;  // the sync square: not in the exports
         e.on = true;
         e.gen = v.gen;
-        e.value = v.gen == Generator::Sid          ? v.vol4
-                  : v.gen == Generator::SyncBuzzer ? uint8_t(v.shape & 15)
+        // A SID on the envelope plays it on its high steps: the exports' interrupt writes $10 there.
+        e.value = v.gen == Generator::Sid          ? (v.envVolume ? uint8_t(0x10) : v.vol4)
+                  : v.gen == Generator::SyncBuzzer ? uint8_t((v.timerB ? v.shapeA : v.shape) & 15)
                   : v.gen == Generator::Fm         ? v.fmLen
                                                    : v.slot;
         if (v.gen == Generator::Fm) {
@@ -2631,6 +4109,10 @@ struct Engine::Impl {
         // menu gives the timer of the square at the same pitch, not its own, which is sidSteps() / 2 times faster.
         const double steps = v.gen == Generator::Sid ? sidSteps(v) / 2 : 1.0;
         e.timer = v.timerMode == TimerMode::Mfp && steps == 1 ? v.mfpSet : mfpQuantize(timerActualHz(v) / steps);
+        if (v.freePeriodB > 0) {  // the Sync Buzzer's Timer B runs: its shape and rate
+            e.shapeB = v.shapeB;
+            e.hzB = clock().hz() / v.freePeriodB;
+        }
         return e;
     }
 
@@ -2638,13 +4120,14 @@ struct Engine::Impl {
     // with its own output, the copy chip that plays it.
     void updateMutes(uint64_t c) noexcept {
         const bool anySolo = soloed();
-        for (int k = 0; k < 2; ++k) {
-            uint32_t mask = 0;
+        for (int k = 0; k < chipCount(); ++k) {
+            // The Player view's cuts: the chip's channels, whatever track plays them.
+            uint32_t mask = extraMute | uint32_t(k < 21 ? playerChannels >> (3 * k) & 7u : 0u);
             for (int ch = 0; ch < 3; ++ch) {
                 const Voice& v = chipVoice(k, ch);
                 if (v.track < 0) continue;
                 const TrackMix& m = tracks[size_t(v.track)].mix;
-                if (m.mute || (anySolo && !m.solo)) mask |= 1u << ch;
+                if (m.mute || (anySolo && !m.solo) || playerOut(v.track)) mask |= 1u << ch;
             }
             if (mask != cache[size_t(k)].mute) {
                 chips[size_t(k)].chip().setVoiceMute(mask);
@@ -2653,17 +4136,17 @@ struct Engine::Impl {
             // Copy of a track: a channel that moves to another track is set to volume 0 in it; the muted track (or
             // outside solo) is cut entirely.
             for (int j = 0; j < 4; ++j) {
-                const int tr = 4 * k + j;
+                const int tr = chipTrack(global.mode, global.ste, k, j);
                 if (!trackOut(tr)) continue;
                 for (int ch = 0; ch < 3; ++ch) {
                     const uint8_t want = chipVoice(k, ch).track == tr ? cache[size_t(k)].volume[ch] : 0;
                     if (want != shadowVol[size_t(tr)][size_t(ch)]) {
                         shadowVol[size_t(tr)][size_t(ch)] = want;
-                        shadow[size_t(tr)].write(c, uint8_t(8 + ch), want);
+                        shadow[size_t(tr)].write(chipCycle(k, c), uint8_t(8 + ch), want);
                     }
                 }
                 const TrackMix& m = tracks[size_t(tr)].mix;
-                const uint32_t own = (m.mute || (anySolo && !m.solo)) ? 7u : 0u;
+                const uint32_t own = (m.mute || (anySolo && !m.solo) || playerOut(tr)) ? 7u : 0u;
                 if (own != shadowMute[size_t(tr)]) {
                     shadow[size_t(tr)].chip().setVoiceMute(own);
                     shadowMute[size_t(tr)] = own;
@@ -2708,6 +4191,7 @@ struct Engine::Impl {
     // A side of the track is heard: not muted, and in the solo if there is one. `right`: the right side of a stereo
     // track apart, the left side (or both) elsewhere.
     bool heard(int track, bool right, bool anySolo) const noexcept {
+        if (playerOut(track)) return false;  // cut by the Player view
         const TrackMix& m = tracks[size_t(track)].mix;
         if (right && sidesApart(track)) return !m.muteR && (!anySolo || m.soloR);
         return !m.mute && (!anySolo || m.solo);
@@ -2727,7 +4211,11 @@ struct Engine::Impl {
             const double ang = (panNow[size_t(i)] + 1) * 0.7853981633974483;
             panL[size_t(i)] = std::cos(ang);
             panR[size_t(i)] = std::sin(ang);
-            sendNow[size_t(i)] = std::clamp(m.send, 0.0, 1.0);
+            sendNow[size_t(i)] = std::clamp(std::isnan(stepSend[size_t(i)]) ? m.send : stepSend[size_t(i)], 0.0, 1.0);
+            // Before the fader: the voices' contributions hold the level, which the send divides out (down
+            // to 1 %, its contributions being nothing at 0).
+            if (m.sendPre)
+                sendNow[size_t(i)] = live[size_t(i)] > 0 ? sendNow[size_t(i)] / std::max(live[size_t(i)], 0.01) : 0.0;
         }
     }
     // The mixer changed at cycle c: the voices that sound take their new level and panning (3 channels: the mutes of
@@ -2738,7 +4226,7 @@ struct Engine::Impl {
                 if (voices[size_t(i)].on) touch(i, c);
         } else {
             updateMutes(c);
-            for (int i = kDma3Voice; i < kDma3Voice + kDmaTracks; ++i)
+            for (int i = dmaVoice0(); i < dmaVoice0() + dmaTracks(); ++i)
                 if (voices[size_t(i)].on) touch(i, c);
         }
     }
@@ -2787,6 +4275,7 @@ struct Engine::Impl {
     }
     // Instrument of a step (INS row): nullptr for the sound of the track (0, empty slot, no table).
     const Instrument* instrument(int ins) const noexcept {
+        if (ins == kAuditionIns) return audition && audition->used ? audition : nullptr;
         if (ins <= 0 || ins > kInstruments || !instruments) return nullptr;
         const Instrument& x = (*instruments)[size_t(ins - 1)];
         return x.used ? &x : nullptr;
@@ -2814,10 +4303,45 @@ struct Engine::Impl {
     // carries A, B, C then the Digidrum track, which takes the designated channel, like any track set to Digidrum.
     int laneVoice(int track) const noexcept {
         if (studio()) return track;
-        if (dmaTrack(track)) return kDma3Voice + (track - dmaFirst());  // DMA track
-        const int k = chipOfTrack(track), rank = track & 3;
-        const bool digi = rank == 3 || tracks[size_t(track)].patch.generator == Generator::Digidrum;
-        return k * 3 + (digi ? std::min(2, int(global.digidrumChannel[size_t(k)])) : std::min(2, rank));
+        const TrackRole r = role(track);
+        // A sample track: the DMA voices follow the chips' voices, chip by chip.
+        if (r.dma()) return dmaVoice0() + chipFirstDma(global.mode, global.ste, r.chip) + r.dmaRank();
+        const int k = chipOfTrack(track), rank = r.slot;
+        if (!laneDigi(track)) return k * 3 + std::min(2, rank);
+        const int own = laneDigiCh[size_t(track)];
+        return k * 3 + (own >= 0 ? own : digiTrackChannel(k));
+    }
+    // The track plays Digidrum samples on the chip: the chip's Digidrum track, or any track set to Digidrum.
+    bool laneDigi(int track) const noexcept {
+        return role(track).digi() || tracks[size_t(track)].patch.generator == Generator::Digidrum;
+    }
+    // ST channel of the Digidrum track of chip k: that of its control line (Hxx), or of the settings.
+    int digiTrackChannel(int k) const noexcept {
+        const size_t c = size_t(std::clamp(k, 0, kMaxChips - 1));
+        const int cmd = digiCmd[c];
+        return cmd >= 0 ? std::min(2, cmd) : std::min(2, int(global.digidrumChannel[c]));
+    }
+    // ST channel of a Digidrum note of chip k that plays sample `slot`: the sample's own, or the track's.
+    int digiChannelOf(int k, int slot) const noexcept {
+        const int own = digiSlots[size_t(std::clamp(slot, 0, kDigidrumSlotsMax - 1))].channel;
+        return own < kDigidrumChannelTrack ? own : digiTrackChannel(k);
+    }
+    // Sample a Digidrum note plays (as setupVoice picks it): the pad given, the key's pad on the keyboard, the pitch
+    // class of the note folded onto the eight pads (`pads`: src's, or those of the step's instrument) for the
+    // sequencer.
+    static int digiSlotOf(const TrackPatch& src, double note, int givenPad, bool seqHit,
+                          const std::array<uint8_t, kDigidrumPads>* pads = nullptr) noexcept {
+        const int n = int(std::floor(note));
+        const int pad = givenPad >= 0 ? givenPad : !seqHit ? (src.digidrumSlot & 7) : (n % 12 + 12) % 12 % 8;
+        return std::min<int>((pads ? *pads : src.digiPads)[size_t(pad & 7)], kDigidrumSlotsMax - 1);
+    }
+    // The pads a Digidrum note plays: those of the Digidrum instrument named by the INS row of a sequencer hit on a
+    // Digidrum track (LaneState::digiKit), otherwise src's.
+    const std::array<uint8_t, kDigidrumPads>& digiPadsOf(const TrackPatch& src, VoiceTag tag, int track) const noexcept {
+        if (seqVoice(tag, track))
+            if (const Instrument* x = instrument(lanes[size_t(track)].digiKit))
+                if (x->patch.generator == Generator::Digidrum) return x->patch.digiPads;
+        return src.digiPads;
     }
     // Voice reserved for the sequencer during playback: that of an active track (allocVoice of the prototype; in
     // dual chip, each channel is related to the tracks of its chip).
@@ -2825,8 +4349,10 @@ struct Engine::Impl {
         if (!seq.on) return false;
         if (studio()) return index < trackCount() && tracks[size_t(index)].mix.enabled;
         const int k = index / 3;
-        for (int t = 4 * k; t < 4 * k + 4 && t < trackCount(); ++t)
-            if (tracks[size_t(t)].mix.enabled && laneVoice(t) == index) return true;
+        for (int j = 0; j < 4 && k < chipCount(); ++j)
+            if (const int t = chipTrack(global.mode, global.ste, k, j);
+                tracks[size_t(t)].mix.enabled && laneVoice(t) == index)
+                return true;
         return false;
     }
 
@@ -2889,7 +4415,10 @@ struct Engine::Impl {
             if ((nl = kept) == 0) return;
         }
 
-        // 3-channel, or monophonic track: the previous notes of the track are released (legato in 32-channel mode).
+        // 3-channel, or monophonic track: the previous notes of the track are released, and the new one glides from the
+        // held one (Glide). In the 3-channel modes every melodic YM track is monophonic and glides (Indus,
+        // 03/11/2026 21:33-21:34): the chip's tone period slides at the VBL rate, as the SLD row does; the
+        // percussion and DMA tracks start each note again.
         std::array<int, kTracks> glideFrom{};
         glideFrom.fill(-1);
         for (int l = 0; l < nl; ++l) {
@@ -2904,7 +4433,12 @@ struct Engine::Impl {
                 relVoice(v, 64, c);
                 touch(i, c);
             }
-            if (prev >= 0 && mono && studio()) glideFrom[size_t(l)] = prev;
+            // 3-channel modes: the keys and the MIDI notes glide, unless Glide is 0 (each note starting again as
+            // before); the keyboard arpeggio steps from note to note.
+            const bool glides = studio() ? mono
+                                         : tag == VoiceTag::Manual && lanePatch(ci, liveIns(ci)).glideMs > 0 &&
+                                               !isDrum(liveGenerator(ci)) && !dmaTrack(ci);
+            if (prev >= 0 && glides) glideFrom[size_t(l)] = prev;
         }
         for (int l = 0; l < nl; ++l) {
             const int ci = layers[size_t(l)];
@@ -2922,7 +4456,8 @@ struct Engine::Impl {
                 index = laneVoice(ci);  // DMA track: its voice
             } else if (!studio() && g == Generator::Digidrum) {
                 const int k = chipOfTrack(ci);
-                index = k * 3 + std::min(2, int(global.digidrumChannel[size_t(k)]));
+                index = k * 3 + digiChannelOf(k, digiSlotOf(src, note, padSlot,
+                                                                    tag == VoiceTag::Sequencer || tag == VoiceTag::Chord));
             } else {
                 index = allocVoice(ci);
             }
@@ -2941,14 +4476,21 @@ struct Engine::Impl {
                 vol = attenuated(vol, velLvl);
                 level = 1;
             }
-            setupVoice(v, note, vol, tag, ci, level, c, gen, 1, x ? &x->patch : nullptr);
+            // Legato: the pitch the held note had reached, read first, the new note taking its voice in the 3-channel
+            // modes.
             const int from = glideFrom[size_t(l)];
-            if (from >= 0 && from != index && voices[size_t(from)].on) {
-                Voice& f = voices[size_t(from)];
-                f.on = false;  // legato: the held note stops, the new one starts from its pitch
-                touch(from, c);
-                if (f.fCur > 0) v.fCur = f.fCur;
-                slideTo(v, note, std::max(1.0, std::floor(hostRate() * kLegatoSeconds)), c);
+            const bool held = from >= 0 && voices[size_t(from)].on;
+            const double fromHz = held ? voices[size_t(from)].fCur : 0.0;
+            setupVoice(v, note, vol, tag, ci, level, c, gen, 1, x ? &x->patch : nullptr);
+            v.ins = uint16_t(x ? ins : 0);
+            if (held) {
+                if (from != index) {  // the held note stops, the new one starts from its pitch
+                    Voice& f = voices[size_t(from)];
+                    f.on = false;
+                    touch(from, c);
+                }
+                if (fromHz > 0) v.fCur = fromHz;
+                slideTo(v, note, std::max(1.0, std::floor(hostRate() * src.glideMs / 1000.0)), c);  // Glide
             }
             touch(index, c);
         }
@@ -2973,7 +4515,7 @@ struct Engine::Impl {
     // drum transposition of the note, at the level of `k × drop` steps of the 4-bit volume lower, on the target track.
     // 3 channels: the repeat takes the channel of the note (that of the target track if there is one) only if it plays
     // no note of its own (off, an earlier repeat, or a note being released); otherwise it is skipped, and a new note
-    // always takes a channel back from a repeat. 16 and 32 channels: a free voice of the pool, otherwise the oldest
+    // always takes a channel back from a repeat. 16 to 64 channels: a free voice of the pool, otherwise the oldest
     // repeat.
     uint64_t hostNow() const noexcept { return rOut ? rStart + rI : samples; }
     // Host sample of repeat k: k periods after `from` (the attack or the release of the note), rounded up.
@@ -3006,11 +4548,20 @@ struct Engine::Impl {
         e->id = echoSerial;
         e->src = track;
         e->dst = x.target >= 0 && x.target < trackCount() ? int(x.target) : track;
-        if (patch && instruments)  // instrument of the note: its sound is looked up again at each repeat
-            for (int k = 0; k < kInstruments; ++k)
-                if (&(*instruments)[size_t(k)].patch == patch) e->ins = k + 1;
+        if (patch && instruments) {  // instrument of the note: its sound is looked up again at each repeat
+            // Its place in the bank from the address, checked, instead of a walk over the 4096 instruments on the
+            // audio thread.
+            const auto first = reinterpret_cast<uintptr_t>(&(*instruments)[0].patch);
+            const auto at = reinterpret_cast<uintptr_t>(patch);
+            if (at >= first) {
+                const uintptr_t k = (at - first) / sizeof(Instrument);
+                if (k < uintptr_t(kInstruments) && &(*instruments)[size_t(k)].patch == patch) e->ins = int(k) + 1;
+            }
+        }
         e->gen = gen;
         e->slot = padSlot;
+        e->tab = v.bankTab;
+        e->sub = v.volSub;
         e->vol = vol;
         e->voice = int(&v - voices.data());
         e->note = note;
@@ -3050,9 +4601,10 @@ struct Engine::Impl {
         } else {
             // The channel of the note (keyboard: the one it was given), or that of the target track.
             const int chip = chipOfTrack(e.dst);
-            if (e.dst == e.src && e.voice < kDma3Voice + kDmaTracks) vi = e.voice;
+            if (e.dst == e.src && e.voice < dmaVoice0() + dmaTracks()) vi = e.voice;
             else if (!dmaTrack(e.dst) && g == Generator::Digidrum)
-                vi = chip * 3 + std::min(2, int(global.digidrumChannel[size_t(chip)]));
+                vi = chip * 3 + digiChannelOf(chip, digiSlotOf(x ? x->patch : tracks[size_t(e.dst)].patch, e.note, e.slot,
+                                                               false));
             else vi = laneVoice(e.dst);
             const Voice& v = voices[size_t(vi)];
             if (v.on && v.tag != VoiceTag::Echo && !v.fading() && v.stage != 4) return;  // a note of its own
@@ -3064,9 +4616,14 @@ struct Engine::Impl {
         }
         const double down = tab1[size_t(2 * (15 - k * e.drop) + 1)] / tab1[31];
         padSlot = e.slot;
+        echoTab = e.tab;
+        echoSub = e.sub;
         setupVoice(v, e.note, e.vol, VoiceTag::Echo, e.dst, e.level * down, c, e.gen, e.drumTr,
                    x ? &x->patch : nullptr);
+        v.ins = uint16_t(x ? e.ins : 0);
         padSlot = -1;
+        echoTab = 0;
+        echoSub = 0;
         v.echoId = e.id;
         v.echoRep = uint8_t(k);
         touch(vi, c);
@@ -3086,6 +4643,7 @@ struct Engine::Impl {
         for (int k = e.nextOff; k < e.nextOn; ++k) echoStop(e, k, c);
         e.id = 0;
     }
+    // Forgets every pending echo (panic, YM Player start, reset); the voices already sounding are left alone.
     void echoClear() noexcept {
         echoes.fill(EchoNote{});
         echoDue = kNever;
@@ -3132,10 +4690,14 @@ struct Engine::Impl {
     struct ModCarry {
         bool on = false, chain = false;
         int track = -1, pos = 0, frm = 0;
-        double vib = 0, lfo = 0, lfoRand = 0;
-        uint64_t vblStart = 0, vblIndex = 0;
-        uint32_t vblHz = 50;
-        uint8_t linked = 0;
+        std::array<int, 2> rowPos{}, rowFrm{};  // NSE and VOL rows running on their own: step and frame
+        uint8_t bankTab = 0;  // the pitch table of the bank and where it is
+        int bankPos = 0, bankFrm = 0;
+        double vib = 0;
+        std::array<double, kLfos> lfo{}, lfoRand{};
+        uint64_t vblStart = 0, vblIndex = 0, tick0 = 0;
+        uint32_t vblMilli = 50000;
+        uint16_t linked = 0;
     };
     // Modulation of the outgoing note at cycle c; none (on = false) for a note released or fading, without VBL
     // frames, or a drum.
@@ -3147,14 +4709,22 @@ struct Engine::Impl {
         m.on = true;
         m.track = v.track;
         m.vblStart = v.vblStart;
-        m.vblHz = v.vblHz;
+        m.tick0 = v.tick0;
+        m.vblMilli = v.vblMilli;
         m.linked = v.linked;
         m.chain = due && v.chainNext;
         m.pos = due ? v.ornPos : v.ornPrevPos;  // otherwise the new note plays the last frame again
         m.frm = due ? v.ornFrm : v.ornPrevFrm;
+        m.rowPos = due ? v.ornRowPos : v.ornRowPrevPos;
+        m.rowFrm = due ? v.ornRowFrm : v.ornRowPrevFrm;
+        m.bankTab = v.bankTab;
+        m.bankPos = due ? v.bankPos : v.bankPrevPos;
+        m.bankFrm = due ? v.bankFrm : v.bankPrevFrm;
         m.vib = due ? v.vibPhase : v.vibPrev;
-        m.lfo = due ? v.lfoPhase : v.lfoPrev;
-        m.lfoRand = due ? v.lfoRand : v.lfoRandPrev;
+        for (size_t j = 0; j < size_t(kLfos); ++j) {
+            m.lfo[j] = due ? v.lfo[j].phase : v.lfo[j].prev;
+            m.lfoRand[j] = due ? v.lfo[j].rand : v.lfo[j].randPrev;
+        }
         m.vblIndex = due ? v.vblIndex : v.vblIndex - 1;
         return m;
     }
@@ -3167,14 +4737,24 @@ struct Engine::Impl {
         }
         v.ornPos = m.pos;
         v.ornFrm = m.frm;
+        v.ornRowPos = m.rowPos;
+        v.ornRowFrm = m.rowFrm;
+        if (v.bankTab == m.bankTab) {  // the same table of the bank: where it is
+            v.bankPos = m.bankPos;
+            v.bankFrm = m.bankFrm;
+        }
         v.vibPhase = m.vib;
-        v.lfoPhase = m.lfo;
-        v.lfoRand = m.lfoRand;
+        for (size_t j = 0; j < size_t(kLfos); ++j) {
+            v.lfo[j].phase = m.lfo[j];
+            v.lfo[j].rand = m.lfoRand[j];
+        }
         v.chainNext = m.chain;
-        v.vblHz = m.vblHz;
+        v.vblMilli = m.vblMilli;
         v.vblStart = m.vblStart;
         v.vblIndex = m.vblIndex;
         v.nextVbl = c;
+        v.tick0 = m.tick0;  // its frames are the outgoing note's: a cycle on Free run where they are
+        chipVibFree(v);
         return true;
     }
 
@@ -3188,6 +4768,7 @@ struct Engine::Impl {
         const int f = std::clamp(global.focusTrack, 0, kTracks - 1);
         return laneArp(f, liveIns(f));
     }
+    // A keyboard arpeggio note is still in its ADSR release (not yet fading out).
     bool arpReleasing() const noexcept {
         for (const Voice& v : voices)
             if (v.on && v.tag == VoiceTag::Arp && v.stage == 4 && !v.fading()) return true;
@@ -3195,7 +4776,7 @@ struct Engine::Impl {
     }
     // Polyphonic arpeggio (24/10/2026): the arpeggio is one note per key pressed (or MIDI note), not one per
     // step (Indus, 20:33): its envelope runs on from step to step (the prototype's grabEnv / putEnv), and each key
-    // pressed starts a note of its own from the attack. In 16 and 32 channels, on a track whose Voicing is Polyphonic,
+    // pressed starts a note of its own from the attack. In 16 to 64 channels, on a track whose Voicing is Polyphonic,
     // the note before then goes on to its release while the new one plays; keys up, the last note walks on through the
     // arpeggio during its release (19:32), the notes before it ending theirs at their pitch. Otherwise (Monophonic,
     // 3-channel modes) the note before is cut.
@@ -3216,14 +4797,24 @@ struct Engine::Impl {
         return seqBpm() * 48 / 60 / std::max<int>(1, global.arpDivision);
     }
     // One step of the keyboard arpeggio at cycle c. Table: the last held note plus the offset of the next step.
-    // Other modes: the held notes (sorted by pitch, except Order) over 1 to 3 octaves, walked up, down, up and down
-    // without repeating the ends, or at random. Keys up and the last note in its release: the step only retunes it
-    // (in a polyphonic arpeggio, arpPoly, the newest note only).
+    // Other modes: the held notes (sorted by pitch, except Order) over 1 to 4 octaves (above, below or around them),
+    // walked in the order of the mode (arpOrder). Keys up and the last note in its release: the step only
+    // retunes it (in a polyphonic arpeggio, arpPoly, the newest note only). Otherwise the step is set out (arpSched:
+    // its swing, ratchet, gate and volume) and its first note played when the step begins.
     void arpTick(uint64_t c) noexcept {
         const TrackArp& a = arpSettings();
-        const bool poly = arpPoly();
+        if (!a.latch && arp.latched) {  // Latch off: the notes without their key leave
+            int w = 0;
+            for (int i = 0; i < heldCount; ++i)
+                if (arp.down[heldList[size_t(i)]]) heldList[size_t(w++)] = heldList[size_t(i)];
+            heldCount = w;
+            arp.latched = false;
+            if (heldCount == 0) {
+                killTag(VoiceTag::Arp, false, c);
+                arp.sched.active = false;
+            }
+        }
         const bool rel = heldCount == 0 && arpReleasing();
-        const bool fresh = std::exchange(arp.fresh, false);
         std::array<int, 128> held{};
         int nh = 0;
         if (heldCount > 0)
@@ -3231,9 +4822,11 @@ struct Engine::Impl {
         else if (rel && arp.lastSrc >= 0)
             held[size_t(nh++)] = arp.lastSrc;
         if (nh == 0) return;
+        if (arp.idx < 0) arp.steps = -1;  // the arpeggio starts again
+        ++arp.steps;
+        const int len = std::clamp<int>(a.length, 1, kArpSteps);
         int n = 0, srcNote = 0;
         if (a.mode == ArpMode::Table) {
-            const int len = std::clamp<int>(a.length, 1, kArpSteps);
             arp.idx = (arp.idx + 1) % len;
             arp.cur = arp.idx;
             srcNote = held[size_t(nh - 1)];
@@ -3248,39 +4841,17 @@ struct Engine::Impl {
                     for (; j > 0 && sorted[size_t(j - 1)] > x; --j) sorted[size_t(j)] = sorted[size_t(j - 1)];
                     sorted[size_t(j)] = x;
                 }
-            const int oct = std::clamp<int>(a.octaves, 1, 3);
-            const int len = nh * oct;
-            int k = 0;
-            if (a.mode == ArpMode::Random) {
-                k = int(std::floor(arpRng.next() * len));
-            } else if (a.mode == ArpMode::Down) {
-                arp.idx = (arp.idx + 1) % len;
-                k = len - 1 - arp.idx;
-            } else if (a.mode == ArpMode::UpDown) {
-                if (len < 2) arp.idx = 0;
-                else {
-                    arp.idx += arp.dir;
-                    if (arp.idx >= len) {
-                        arp.idx = len - 2;
-                        arp.dir = -1;
-                    }
-                    if (arp.idx < 0) {
-                        arp.idx = 1;
-                        arp.dir = 1;
-                    }
-                }
-                k = std::min(arp.idx, len - 1);
-            } else {
-                arp.idx = (arp.idx + 1) % len;
-                k = arp.idx;
-            }
-            n = sorted[size_t(k % nh)] + 12 * (k / nh);
+            const int oct = std::clamp<int>(a.octaves, 1, kArpOctavesMax);
+            const int k = arpOrder(a.mode, nh * oct, arp.idx, arp.dir, [this] { return arpRng.next(); });
+            n = sorted[size_t(k % nh)] + 12 * arpOctaveShift(a.octDir, oct, k / nh);
             srcNote = sorted[size_t(k % nh)];
+            arp.cur = arp.steps % len;
         }
         arp.lastSrc = srcNote;
         if (rel) {  // release: only the pitch changes
+            arp.sched.active = false;
             uint64_t last = 0;  // polyphonic: the newest note, the others keep their pitch
-            if (poly)
+            if (arpPoly())
                 for (const Voice& v : voices)
                     if (v.on && v.tag == VoiceTag::Arp && v.stage == 4 && !v.fading()) last = std::max(last, v.age);
             for (int i = 0; i < kVoices; ++i) {
@@ -3292,15 +4863,71 @@ struct Engine::Impl {
             }
             return;
         }
-        // The envelope continues from one step of the arpeggio to the next (grabEnv / putEnv), the modulation too,
-        // until a key is pressed: a new note, from the attack. The step before is cut (a fade of 8
-        // steps); in a polyphonic arpeggio, the notes before in their release end it, and the note of the keys
-        // pressed before goes on to its release when a key is pressed.
+        const int step = arp.cur;
+        const int vel = heldVel[size_t(std::clamp(srcNote, 0, 127))];
+        ArpSched& sc = arp.sched;
+        // The step before ends where this one starts: a note still before its gate is let go on time.
+        if (sc.active && sc.open) arpGateOff(c);
+        sc.active = true;
+        sc.open = false;
+        sc.next = 0;
+        sc.count = std::clamp<int>(a.ratchet[size_t(step)], 1, kArpRatchetMax);
+        sc.gate = std::clamp<int>(a.gate[size_t(step)], kArpGateMin, 100) / 100.0;
+        sc.start = arpSwing(a, arp.steps);
+        sc.note = n;
+        const int vol = std::min<int>(a.vol[size_t(step)], 15);
+        sc.vel = vol == 0 ? 0 : std::max(1, (vel > 0 ? vel : 100) * vol / 15);
+    }
+
+    // Swing of step `steps`: the odd steps (the 2nd, the 4th...) start `swing` % of a step late, while the
+    // arpeggio follows the tempo or the MIDI clock.
+    double arpSwing(const TrackArp& a, int steps) const noexcept {
+        if (global.arpClock == ArpClock::Hz || steps % 2 == 0) return 0;
+        return std::min<int>(a.swing, kArpSwingMax) / 100.0;
+    }
+
+    // The keyboard arpeggio's notes still before their gate are let go.
+    void arpGateOff(uint64_t c) noexcept {
+        arp.sched.open = false;
+        for (int i = 0; i < kVoices; ++i) {
+            Voice& v = voices[size_t(i)];
+            if (!v.on || v.tag != VoiceTag::Arp || v.fading() || v.stage == 4) continue;
+            relVoice(v, 32, c);
+            touch(i, c);
+        }
+    }
+
+    // The events of the keyboard arpeggio's step due at `phase` (0 to 1 of the step): its notes (the first
+    // carries the envelope of the step before, as before; a ratchet note starts from the attack) and their gates.
+    void arpRun(double phase, uint64_t c) noexcept {
+        ArpSched& sc = arp.sched;
+        while (sc.active) {
+            if (sc.open && sc.gate < 1 && sc.next > 0 && sc.offAt(sc.next - 1) <= phase + 1e-9) {
+                arpGateOff(c);
+                continue;
+            }
+            if (sc.next >= sc.count || sc.at(sc.next) > phase + 1e-9) break;
+            arpNoteOn(sc.next++ == 0, c);
+            sc.open = sc.vel > 0;
+            if (sc.next >= sc.count && (sc.gate >= 1 || sc.vel == 0)) sc.active = false;
+        }
+        if (sc.active && sc.next >= sc.count && !sc.open) sc.active = false;
+    }
+
+    // A note of the keyboard arpeggio's step (arpSched): the first of the step (`first`) carries the envelope and the
+    // modulation of the note before (grabEnv / putEnv) until a key is pressed: a new note, from the attack.
+    // The note before is cut (a fade of 8 steps); in a polyphonic arpeggio, the notes before in their
+    // release end it, and the note of the keys pressed before goes on to its release when a key is pressed. Volume 0:
+    // the step is silent.
+    void arpNoteOn(bool first, uint64_t c) noexcept {
+        const ArpSched& sc = arp.sched;
+        const bool poly = arpPoly();
+        const bool fresh = first && std::exchange(arp.fresh, false);
         bool haveEnv = false;
         uint8_t envStage = 0;
         double envVal = 0;
         ModCarry mod;
-        if (!fresh)
+        if (first && !fresh)
             for (const Voice& v : voices)
                 if (v.on && v.tag == VoiceTag::Arp && !v.fading() && v.stage != 4) {
                     if (v.adsrOn) {
@@ -3320,9 +4947,9 @@ struct Engine::Impl {
                 touch(i, c);
             }
         else killTag(VoiceTag::Arp, true, c);
-        const int vel = heldVel[size_t(std::clamp(srcNote, 0, 127))];
+        if (sc.vel == 0) return;
         const uint64_t born = stamp;  // the voices of this step: those attacked from now on
-        trigger(n, vel > 0 ? vel : 100, VoiceTag::Arp, c, arp.track);
+        trigger(int(sc.note), sc.vel, VoiceTag::Arp, c, arp.track);
         if (haveEnv || mod.on)
             for (int i = 0; i < kVoices; ++i) {
                 Voice& v = voices[size_t(i)];
@@ -3354,6 +4981,13 @@ struct Engine::Impl {
                 mpeNoteCh = 0;
                 break;
             }
+            // Latch: the first key pressed while none is down starts a new chord.
+            if (arpEnabled() && arpSettings().latch && arp.latched &&
+                std::none_of(arp.down.begin(), arp.down.end(), [](bool d) { return d; })) {
+                heldCount = 0;
+                arp.latched = false;
+            }
+            arp.down[size_t(note)] = true;
             bool already = false;
             for (int i = 0; i < heldCount; ++i) already |= heldList[size_t(i)] == note;
             heldVel[size_t(note)] = vel;
@@ -3362,7 +4996,9 @@ struct Engine::Impl {
             if (arpEnabled()) {
                 mpeNoteCh = 0;        // the arpeggio's notes have no MPE channel
                 if (already) return;  // already held: the arpeggio does not change
-                arp.idx = -1;         // the arpeggio restarts from the beginning when a note is added
+                // The arpeggio restarts from the beginning when a note is added; without Key sync, it keeps
+                // its place (and its first note when nothing was held).
+                if (arpSettings().keySync || heldCount == 0) arp.idx = -1;
                 arp.fresh = true;     // a note of its own, from the attack
             } else {
                 trigger(note, vel, VoiceTag::Manual, c, only);  // MIDI: a note already held is played again
@@ -3375,12 +5011,18 @@ struct Engine::Impl {
             const int note = e.a, only = e.track, ch = int(e.value);  // ch: MPE member channel, its note only
             // The key leaves the arpeggio when the channel that holds it releases it, even if another track has been
             // focused since (otherwise it would stay held for good).
-            if (only < 0 || only == heldSrc[size_t(note)]) {
+            if (only < 0 || only == heldSrc[size_t(note)]) arp.down[size_t(note)] = false;
+            if (arpEnabled() && arpSettings().latch && (only < 0 || only == heldSrc[size_t(note)])) {
+                arp.latched = true;  // Latch: the note stays in the arpeggio
+            } else if (only < 0 || only == heldSrc[size_t(note)]) {
                 int w = 0;
                 for (int i = 0; i < heldCount; ++i)
                     if (heldList[size_t(i)] != note) heldList[size_t(w++)] = heldList[size_t(i)];
                 heldCount = w;
-                if (arpEnabled() && heldCount == 0) killTag(VoiceTag::Arp, false, c);
+                if (arpEnabled() && heldCount == 0) {
+                    killTag(VoiceTag::Arp, false, c);
+                    arp.sched.active = false;
+                }
             }
             for (int i = 0; i < kVoices; ++i) {
                 Voice& v = voices[size_t(i)];
@@ -3395,7 +5037,7 @@ struct Engine::Impl {
             }
             break;
         }
-        case EventType::DrumPad: {
+        case EventType::DrumPad: {  // a drum pad of a MIDI controller
             const int k = e.a % kDrumSlots;
             padGen = int(e.a < kDrumSlots ? Generator::Chipdrum : Generator::Digidrum);
             padSlot = k;
@@ -3475,6 +5117,8 @@ struct Engine::Impl {
         }
         case EventType::AllOff:
             heldCount = 0;  // panic: no held note any more (the arpeggio stops)
+            arp.down.fill(false);
+            arp.latched = arp.sched.active = false;
             dmaBank.stopPreview();
             digiPreviewSlot = -1;
             for (int i = 0; i < kVoices; ++i) {
@@ -3489,6 +5133,8 @@ struct Engine::Impl {
         // arpeggio, the manual voices go on to their release, a Digidrum's sustain loop stops.
         case EventType::KeysOff:
             heldCount = 0;
+            arp.down.fill(false);
+            arp.latched = arp.sched.active = false;
             if (arpEnabled()) killTag(VoiceTag::Arp, false, c);
             for (int i = 0; i < kVoices; ++i) {
                 Voice& v = voices[size_t(i)];
@@ -3556,15 +5202,59 @@ struct Engine::Impl {
             break;
         case EventType::MidiSongPosition: seqSongPosition(e.a); break;
         case EventType::SeqPlay:  // Host sync: the host transport decides
-            if (global.seqClock != SeqClock::Host) seqStart(c);
+            if (seq.on && seq.paused) {  // Play during a pause takes the playback up where it was
+                seq.paused = false;
+                break;
+            }
+            if (global.seqClock != SeqClock::Host) {
+                const bool was = seq.on;
+                seqStart(c, -1, e.a, (e.b & 1) != 0);
+                // A count-in of e.b >> 1 bars before the first step, the internal clock only.
+                if (!was && seq.on && global.seqClock == SeqClock::Internal) countInStart(std::clamp(e.b >> 1, 0, 2));
+            }
             break;
         case EventType::SeqStop:
             if (global.seqClock != SeqClock::Host) seqHalt(c);
             break;
+        case EventType::ListenTable: listenTab[size_t(std::clamp<int>(e.a, 0, kTracks - 1))] = uint8_t(e.b); break;
+        case EventType::SeqPause:  // the internal clock only: an external one decides alone
+            if (e.a == 0) {
+                seq.paused = false;
+            } else if (seq.on && !seq.paused && global.seqClock == SeqClock::Internal) {
+                lanesCatchUp();
+                seq.paused = true;
+                heldOn.fill(false);
+                killTag(VoiceTag::Sequencer, false, c);
+                killTag(VoiceTag::Chord, false, c);
+                clearLanes(true);
+            }
+            break;
+        case EventType::SeqLoopSteps:
+            seq.loopFrom = e.a >= 0 && e.b >= e.a ? e.a : -1;
+            seq.loopTo = e.b;
+            break;
         case EventType::SeqQueue: selectPattern(e.a); break;
+        case EventType::SessionLaunch: sessionLaunch(e.track, e.a, c, e.b != 0); break;
+        case EventType::SessionOff: sessionOff(); break;
         case EventType::SeqSongJump: songJump(e.a); break;
+        case EventType::SeqLocate: songLocate(uint16_t(e.a), int(e.value), c, e.b); break;  // entry on 16 bits
+        case EventType::SeqPlayFrom:  // a restart, not a stop: the halt is not logged
+            // From the Session view too: the Song takes the playback back.
+            if (global.seqClock != SeqClock::Host && seq.session && global.songMode) sessionOff();
+            if (global.seqClock != SeqClock::Host && songActive()) {
+                seqHalt(c, false);
+                seqStart(c, e.a);
+            }
+            break;
         case EventType::SeqPreview:
-            if (e.track >= 0 && e.track < trackCount()) laneTrigger(e.track, e.a, seqLevel(e.track, e.value * 15), -1, 1, 0, c);
+            if (e.track >= 0 && e.track < trackCount()) {
+                // its own steps, the lane's left to the notes the sequencer plays (bug review 04/12/2026)
+                previewSub = seqSub(e.track, e.value * 15);
+                laneTrigger(e.track, e.a, seqLevel(e.track, e.value * 15), -1, 1, e.b, c);
+                previewSub = -1;
+                previewPending = true;
+                previewLeft[size_t(e.track)] = std::max<int64_t>(1, int64_t(hostRate()) * kPreviewMs / 1000);
+            }
             break;
         case EventType::DigiPreview: {
             const int k = std::clamp<int>(e.a, 0, kDigidrumSlotsMax - 1);
@@ -3574,7 +5264,37 @@ struct Engine::Impl {
             digiPreviewSlot = part.size() ? k : -1;
             digiPreviewPos = part.start;
             digiPreviewLooping = d.loop;
+            digiPreviewSource = e.b != 0;
             digiPreviewInc = d.rateHz * std::pow(2.0, d.cents / 1200) / double(hostRate());
+            digiRanged = false;
+            break;
+        }
+        case EventType::SamplePreview: {  // frames [from, to) of a slot, once or in a loop
+            const auto packed = uint64_t(e.value);
+            const auto from = uint32_t(packed & ((uint64_t(1) << 26) - 1)), to = uint32_t(packed >> 26);
+            const bool loop = (e.b & 2) != 0;
+            // The joint (bit 3): it starts this long before `to`, then loops from `from`.
+            const double jointSec = (e.b & 8) ? kJointMs / 1000 : 0;
+            if (e.b & 1) {
+                dmaBank.setPreviewTone(false, 0, 0, double(hostRate()));
+                const int k = std::clamp<int>(e.a, 0, kDmaSlotsMax - 1);
+                dmaBank.previewRange(k, from, to, loop, uint32_t(std::lround(jointSec * dmaBank.previewRate(k))));
+                break;
+            }
+            const int k = std::clamp<int>(e.a, 0, kDigidrumSlotsMax - 1);
+            const DigidrumSlot& d = digiSlots[size_t(k)];
+            const auto n = uint32_t(user[size_t(k)].size());
+            const uint32_t end = std::min(to, n);  // the joint from the clamped end, as DmaBank::previewRange (R36)
+            if (from >= end) break;
+            digiPreviewSlot = k;
+            const auto back = uint32_t(std::lround(jointSec * d.rateHz));
+            digiPreviewPos = back ? std::max(from, end > back ? end - back : 0) : from;
+            digiPreviewLooping = false;
+            digiPreviewSource = (e.b & 4) != 0;
+            digiPreviewInc = d.rateHz * std::pow(2.0, d.cents / 1200) / double(hostRate());
+            digiRanged = true;
+            digiRangeLoop = loop;
+            digiRange = {from, end};
             break;
         }
         case EventType::DrumPreview:
@@ -3583,7 +5303,13 @@ struct Engine::Impl {
             break;
         case EventType::DigiStop: digiPreviewSlot = -1; break;
         case EventType::DmaStop: dmaBank.stopPreview(); break;
-        case EventType::DmaPreview: dmaBank.preview(e.a); break;
+        case EventType::DmaPreview: {
+            // At a note of the keyboard: its distance to the root note; the Microwire's shelves.
+            const double ratio = e.b >= 0 ? std::pow(2.0, (e.b - int(dmaBank.slot(e.a).root)) / 12.0) : 1.0;
+            dmaBank.setPreviewTone(e.value > 0, toneBass[0], toneTreble[0], double(hostRate()));
+            dmaBank.preview(e.a, ratio);
+            break;
+        }
         case EventType::Mix: {
             const int t = std::clamp<int>(e.a, 0, kTracks - 1);
             const bool off = tracks[size_t(t)].mix.enabled && !e.mix.enabled;
@@ -3593,6 +5319,16 @@ struct Engine::Impl {
             remix(c);
             break;
         }
+        case EventType::MuteExtra:
+            extraMute = uint32_t(e.a) & 7u;
+            remix(c);
+            break;
+        case EventType::PlayerMutes:
+            playerTracks = playerTracksAsk;
+            playerChannels = playerChannelsAsk;
+            refreshLive();
+            remix(c);
+            break;
         }
     }
 
@@ -3629,6 +5365,33 @@ struct Engine::Impl {
             for (uint32_t i = 0; i < n; ++i) x[i] = float(double(x[i]) * g);
     }
 
+    // The SeqPreview's notes let go at their end, unless the sequencer started meanwhile (its steps then
+    // rule the track); `dt` samples elapsed. Each track its own countdown. The voices are rendered up to the
+    // current sample (at()) only when a note is let go: at() at every sample of the countdown rendered them one sample
+    // at a time, four to six times the CPU for 240 ms after each preview (optimisation review).
+    void previewRun(int64_t dt) noexcept {
+        if (!previewPending) return;
+        bool pending = false;
+        for (int i = 0; i < kTracks; ++i) {
+            int64_t& left = previewLeft[size_t(i)];
+            if (left <= 0) continue;
+            if ((left -= dt) > 0) {
+                pending = true;
+                continue;
+            }
+            left = 0;
+            if (seq.on && !seq.paused) continue;  // a Pause lets the preview go (review 22/11/2026, R2)
+            // Rendered up to this sample before the voice is read: a sound ending meanwhile is seen ended.
+            const uint64_t c = at();
+            const int vi = laneVoice(i);
+            Voice& v = voices[size_t(vi)];
+            if (!v.on || v.tag != VoiceTag::Sequencer || v.track != i || v.fading() || v.stage == 4) continue;
+            relVoice(v, 64, c);
+            touch(vi, c);
+        }
+        if (!pending) previewPending = false;
+    }
+
     // Preview of the kit (dprev of the worklet): the 4-bit sample of the instrument (32-channel render, 7 800 Hz),
     // read without interpolation, added to the mix before the output law, (s - 7.5) / 7.5 × 0.55, without panning,
     // in both modes. scale: unit of the mix it enters (1 in 32-channel mode; in 3-channel mode, √2 / gain3, because
@@ -3661,25 +5424,38 @@ struct Engine::Impl {
         if (digiPreviewSlot < 0) return;
         const size_t slot = size_t(digiPreviewSlot);
         const DigidrumSlot& d = digiSlots[slot];
-        if (d.loop) digiPreviewLooping = true;
+        if (digiRanged) {
+            digiRange.end = std::min(digiRange.end, uint32_t(user[slot].size()));  // shortened meanwhile
+            if (digiRange.start >= digiRange.end) {
+                digiPreviewSlot = -1;
+                return;
+            }
+        } else if (d.loop) digiPreviewLooping = true;
         else if (digiPreviewLooping) {
             digiPreviewSlot = -1;
             return;
         }
         const uint8_t* s = user[slot].data();
-        const SampleSpan part = sampleSpan(d.start, d.end, uint32_t(user[slot].size()));
+        // The 8-bit source, when asked and as long as the values it gave.
+        const int8_t* src =
+            digiPreviewSource && userSource[slot].size() == user[slot].size() ? userSource[slot].data() : nullptr;
+        const SampleSpan part = digiRanged ? digiRange : sampleSpan(d.start, d.end, uint32_t(user[slot].size()));
+        // The slot's own loop, or the editor's frames.
+        const SampleSpan lp = digiRanged ? digiRange : loopSpan(part, d.loopStart, d.loopEnd);
+        const bool loops = digiRanged ? digiRangeLoop : d.loop;
         const double half = (tab1[31] - tab1[1]) / 2, mid = tab1[size_t(2 * std::min<int>(d.rest, 15) + 1)];
         for (uint32_t i = 0; i < n; ++i) {
             auto k = uint32_t(digiPreviewPos);
-            if (k >= part.end && d.loop && part.size()) {
-                digiPreviewPos = part.start + std::fmod(digiPreviewPos - part.end, double(part.size()));
+            if (k >= lp.end && loops && lp.size()) {
+                digiPreviewPos = lp.start + std::fmod(digiPreviewPos - lp.end, double(lp.size()));
                 k = uint32_t(digiPreviewPos);
             }
             if (k >= part.end) {
                 digiPreviewSlot = -1;
                 return;
             }
-            const float v = float((tab1[size_t(2 * std::min<int>(s[k], 15) + 1)] - mid) / half * 0.55 * scale);
+            const float v = src ? float(src[k] / 128.0 * 0.55 * scale)
+                                : float((tab1[size_t(2 * std::min<int>(s[k], 15) + 1)] - mid) / half * 0.55 * scale);
             left[i] += v;
             if (right) right[i] += v;
             digiPreviewPos += digiPreviewInc;
@@ -3701,35 +5477,64 @@ struct Engine::Impl {
                 if (voices[size_t(i)].on) renderStudioVoice(i, genPos, target);
             const size_t w = size_t(genPos - bufBase);
             bool any = false;
-            uint32_t onTracks = 0;
+            uint64_t onTracks = 0;
             for (const Voice& v : voices) {
                 any |= v.on;
-                if (v.on && v.track >= 0) onTracks |= 1u << v.track;
+                if (v.on && v.track >= 0) onTracks |= uint64_t(1) << v.track;
             }
             if (trackMask) integrateTracks(w, count, onTracks);
+            integrateFocus(w, count, onTracks);
             meterStudio(count, onTracks);
             if (sendLive) integrateSend(w, count, any);
+            if (tapMask) integrateTaps(w, count);
             integrateBus(w, count, any);
             genPos = target;
         }
         outL.render(bufL.data(), bufBase, left, n);
         outR.render(bufR.data(), bufBase, right, n);
-        if (sendLive) {  // echoes of the sends, before the Master like the rest of the mix
+        if (sendLive) {
             outSL.render(bufSL.data(), bufBase, sendL.data(), n);
             outSR.render(bufSR.data(), bufBase, sendR.data(), n);
-            setDelay();
-            delay.process(sendL.data(), sendR.data(), left, right, n);
         }
+        if (busBLive) {  // Send B, from the buses of the tracks
+            std::fill(sendBL.begin(), sendBL.begin() + n, 0.0f);
+            std::fill(sendBR.begin(), sendBR.begin() + n, 0.0f);
+        }
+        if (tapMask) mixTaps(left, right, n);  // the effects of the tracks, their sends after them
+        if (sendLive || busBLive) {  // the returns gathered, then joined to the mix
+            std::fill(retL.begin(), retL.begin() + n, 0.0f);
+            std::fill(retR.begin(), retR.begin() + n, 0.0f);
+        }
+        // Sound not kept (setOutputMuted): the send buses, the delay and the returns are not run (O1).
+        if (sendLive && !outputMuted) {  // the send bus, then the echoes of the sends, before the Master like the mix
+            sendFx.setBpm(seqBpm());  // the Sync of the Chorus
+            sendFx.setPreDelay(global.strip.preDelayMs);  // the Reverb's pre-delay
+            sendFx.processSends(sendL.data(), sendR.data(), retL.data(), retR.data(), n, busL.data(), busR.data());
+            if (delayLive) {
+                setDelay();
+                delay.process(sendL.data(), sendR.data(), retL.data(), retR.data(), n);
+            }
+        }
+        if (busBLive && !outputMuted) {
+            sendFxB.setPreDelay(global.strip.reverbBPreMs);
+            sendFxB.processSends(sendBL.data(), sendBR.data(), retL.data(), retR.data(), n, busL.data(), busR.data());
+        }
+        if ((sendLive || busBLive) && !outputMuted) returnMix(left, right, n);
         mixDrumPreview(left, right, n, 1.0);
         mixDigiPreview(left, right, n, 1.0);
         dmaBank.mixPreview(left, right, n, double(hostRate()), 1.0);
-        // Output of the prototype: tanh(mix × volume × 1.2 × √2), panning included; a level per side.
+        // Output of the prototype: tanh(mix × volume × 1.2 × √2), panning included; a level per side:
+        // Master on the left, the second Master on the right.
         const double g = 1.2 * 1.4142135623730951;
         monoOut(left, right, n);
         output(left, n, masterLeft() * g);
         output(right, n, masterRight() * g);
         // Separate outputs: same law, centred (cos π/4 × √2 = 1).
         for (int tr = 0; tr < kTracks; ++tr) renderTrackOut(out, a, n, tr);
+        if (focusTrack >= 0) {  // the focused track
+            outF.render(bufF.data(), bufBase, focusHost.data(), n);
+            focusKeep(n);
+        }
         for (float* c : out.chip)
             if (c) std::fill(c + a, c + a + n, 0.0f);
         dropConsumed();
@@ -3757,6 +5562,33 @@ struct Engine::Impl {
             }
         }
         if (!any) vSL = vSR = sigSL = sigSR = 0;
+    }
+    // Buses of the tracks' effects: the same integration, each from an exact zero once none of its voices
+    // plays. Before integrateBus, which clears slopeWritten.
+    void integrateTaps(size_t w, uint64_t count) noexcept {
+        uint64_t on = 0;
+        for (const Voice& v : voices)
+            if (v.on && v.tap >= 0) on |= uint64_t(1) << v.tap;
+        for (int k = 0; k < kTracks; ++k) {
+            if (!(tapMask >> k & 1u)) continue;
+            Tap& p = taps[size_t(k)];
+            double* const dl = p.dL.data();
+            double* const dr = p.dR.data();
+            double* const sl = p.sL.data();
+            double* const sr = p.sR.data();
+            float* const bl = p.bufL.data() + w;
+            float* const br = p.bufR.data() + w;
+            for (size_t i = 0; i < count; ++i) {
+                p.vL += p.sigL + dl[i];
+                p.sigL += sl[i];
+                p.vR += p.sigR + dr[i];
+                p.sigR += sr[i];
+                bl[i] = float(p.vL);
+                br[i] = float(p.vR);
+                dl[i] = dr[i] = sl[i] = sr[i] = 0;
+            }
+            if (!(on >> k & 1u)) p.vL = p.vR = p.sigL = p.sigR = 0;
+        }
     }
     // Left and right buses: integration of the steps and slopes of steps [genPos, genPos + count), written at w.
     void integrateBus(size_t w, uint64_t count, bool any) noexcept {
@@ -3805,17 +5637,27 @@ struct Engine::Impl {
                 std::copy(bufSR.begin() + std::ptrdiff_t(drop), bufSR.begin() + std::ptrdiff_t(drop + keep),
                           bufSR.begin());
             }
+            for (int r = 1; r < dmaBuses(); ++r)  // the other STE machines' DMA buses, likewise
+                for (auto* b : {&steBus[size_t(r - 1)].bufL, &steBus[size_t(r - 1)].bufR})
+                    std::copy(b->begin() + std::ptrdiff_t(drop), b->begin() + std::ptrdiff_t(drop + keep), b->begin());
+            if (focusTrack >= 0)
+                std::copy(bufF.begin() + std::ptrdiff_t(drop), bufF.begin() + std::ptrdiff_t(drop + keep), bufF.begin());
             for (int tr = 0; tr < kTracks; ++tr)
                 if (trackOut(tr)) {
                     auto& b = bufT[size_t(tr)];
                     std::copy(b.begin() + std::ptrdiff_t(drop), b.begin() + std::ptrdiff_t(drop + keep), b.begin());
                 }
+            for (int k = 0; k < kTracks; ++k)
+                if (tapMask >> k & 1u)
+                    for (auto* b : {&taps[size_t(k)].bufL, &taps[size_t(k)].bufR})
+                        std::copy(b->begin() + std::ptrdiff_t(drop), b->begin() + std::ptrdiff_t(drop + keep),
+                                  b->begin());
             bufBase = consumed;
         }
     }
 
     // Buses of the separate outputs (32-channel): integration of the steps and slopes, like the left and right buses.
-    void integrateTracks(size_t w, uint64_t count, uint32_t onTracks) noexcept {
+    void integrateTracks(size_t w, uint64_t count, uint64_t onTracks) noexcept {
         for (int tr = 0; tr < kTracks; ++tr) {
             if (!trackOut(tr)) continue;
             const size_t t = size_t(tr);
@@ -3902,9 +5744,12 @@ struct Engine::Impl {
     }
     // 32-channel, after computing steps [genPos, genPos + count): oscilloscope points of these steps, following
     // buckets moved to the head.
-    void meterStudio(uint64_t count, uint32_t onTracks) noexcept {
+    void meterStudio(uint64_t count, uint64_t onTracks) noexcept {
         const size_t points = std::min(meterPointsBefore(genPos + count, meterTickStep()), meterD[0].size() - 1);
-        for (int tr = 0; tr < kTracks; ++tr) meterTrackPoints(tr, points, ((onTracks >> tr) & 1u) != 0);
+        // The tracks of the mode only: those beyond play nothing, and a change of mode clears every meter
+        // (restartTimeline).
+        const int n = trackCount();
+        for (int tr = 0; tr < n; ++tr) meterTrackPoints(tr, points, ((onTracks >> tr) & 1u) != 0);
         meterIndex += points;
         meterPos = uint32_t((meterPos + points) % kScopePoints);
     }
@@ -3914,6 +5759,7 @@ struct Engine::Impl {
         const size_t t = size_t(tr);
         auto& d = meterD[t];
         auto& scope = meterScope[t];
+        if (points) scopeWritten(tr);
         double level = meterLevel[t];
         for (size_t j = 0; j < points; ++j) {
             level += d[j];
@@ -3945,63 +5791,153 @@ struct Engine::Impl {
         }
         meterLevelD[t] = ld;
     }
-    // 3-channel, STE machine: voices of the DMA tracks on the buses up to the end of the n samples, rendered
-    // into pcmHostL and pcmHostR (unit of the buses of the 32-channel mode), with the points of their oscilloscopes
-    // (those of the chip) and their separate outputs.
-    void flushPcm3(const Outputs& out, uint32_t a, uint32_t n, size_t points) noexcept {
+    // 3-channel, STE machine: voices of the DMA tracks on the buses up to the end of the n samples (and the
+    // steps the output chain asks ahead); the tracks whose voice sounds.
+    uint64_t renderPcm3(uint32_t n) noexcept {
         const uint64_t endTick = tickAtSample(samples - base + n);
         const uint64_t target = std::max({endTick, outL.ticksNeeded(n), genPos});
         const uint64_t count = target - genPos;
-        uint32_t onTracks = 0;
+        uint64_t onTracks = 0;
         if (count > 0) {
-            bool any = false;
             buildBuckets();
-            for (int i = kDma3Voice; i < kDma3Voice + kDmaTracks; ++i) {
-                if (voices[size_t(i)].on) renderStudioVoice(i, genPos, target);
-                const Voice& v = voices[size_t(i)];
-                any |= v.on;
-                if (v.on && v.track >= 0) onTracks |= 1u << v.track;
-            }
             const size_t w = size_t(genPos - bufBase);
+            // Each STE on its own buses.
+            for (int r = 0; r < dmaBuses(); ++r) {
+                if (r) swapBus(steBus[size_t(r - 1)]);
+                bool any = false;
+                for (int i = dmaBusVoice0(r); i < dmaBusVoice0(r) + dmaBusVoices(r); ++i) {
+                    if (voices[size_t(i)].on) renderStudioVoice(i, genPos, target);
+                    const Voice& v = voices[size_t(i)];
+                    any |= v.on;
+                    if (v.on && v.track >= 0) onTracks |= uint64_t(1) << v.track;
+                }
+                integrateBus(w, count, any);
+                if (r) swapBus(steBus[size_t(r - 1)]);
+            }
             if (trackMask) integrateTracks(w, count, onTracks);
-            integrateBus(w, count, any);
+            integrateFocus(w, count, onTracks);
             genPos = target;
         }
-        for (int tr = dmaFirst(); tr < dmaFirst() + kDmaTracks; ++tr)
-            meterTrackPoints(tr, points, ((onTracks >> tr) & 1u) != 0);
+        return onTracks;
+    }
+    // Their buses rendered into pcmHostL and pcmHostR (unit of the buses of the 32-channel mode), with the points of
+    // their oscilloscopes (those of the chip) and their separate outputs.
+    void flushPcm3(const Outputs& out, uint32_t a, uint32_t n, size_t points, uint64_t onTracks) noexcept {
+        for (int tr = 0; tr < trackCount(); ++tr)
+            if (dmaTrack(tr)) meterTrackPoints(tr, points, ((onTracks >> tr) & 1u) != 0);
         outL.render(bufL.data(), bufBase, pcmHostL.data(), n);
         outR.render(bufR.data(), bufBase, pcmHostR.data(), n);
-        for (int tr = dmaFirst(); tr < dmaFirst() + kDmaTracks; ++tr) renderTrackOut(out, a, n, tr);
+        for (int r = 1; r < dmaBuses(); ++r) {  // the DMA buses of the other STE machines
+            SteBus& b = steBus[size_t(r - 1)];
+            b.outL.render(b.bufL.data(), bufBase, b.hostL.data(), n);
+            b.outR.render(b.bufR.data(), bufBase, b.hostR.data(), n);
+        }
+        for (int tr = 0; tr < trackCount(); ++tr)
+            if (dmaTrack(tr)) renderTrackOut(out, a, n, tr);
+        // A DMA track focused: its bus added to the chip channels' levels that flushChips put there.
+        if (focusTrack >= 0) {
+            outF.render(bufF.data(), bufBase, scratchF.data(), n);
+            for (uint32_t i = 0; i < n; ++i) focusHost[i] += scratchF[i];
+        }
         dropConsumed();
     }
 
     // Meters in 3-channel mode: level of each channel of the rendered chip (table of one channel alone), carried by
     // the track of the last note of the channel; oscilloscope: sum of the channels of the track.
     void meterChip(int k, size_t points) noexcept {
+        // The chip's levels to its sample detector, which flags its channels playing a Digidrum for the meters
+        // (every chip).
+        // A note's fade (its release, a cut) steps its volume down within a millisecond: its channel is spared
+        // (Jade Lancer showed Digidrums, Indus 03/12/2026).
+        uint8_t faded = 0;
         for (int ch = 0; ch < 3; ++ch) {
+            Voice& v = chipVoice(k, ch);
+            if (v.faded) faded |= uint8_t(1u << ch);
+            v.faded = false;
+        }
+        if (chipLevelCount > 0 && k < kMaxChips && (k == 0 || chipDigiAll))
+            chipDigi[size_t(k)].feed(chipLevels.data(), chipLevelCount, faded);
+        for (int ch = 0; ch < 3; ++ch) {
+            const unsigned shift = unsigned(5 * ch);
+            unsigned top = 0, low = 31;
+            for (uint32_t i = 0; i < chipLevelCount; ++i) {
+                const unsigned l = (chipLevels[i] >> shift) & 31u;
+                top = std::max(top, l);
+                low = std::min(low, l);
+            }
+            const size_t c = size_t(3 * k + ch);
+            if (chipLevelCount > 0 && c < chanTop.size()) {
+                chanTop[c] = std::max(chanTop[c], uint8_t(top));
+                chanLow[c] = std::min(chanLow[c], uint8_t(low));
+            }
             const int tr = chipVoice(k, ch).track;
             if (!hasBus(tr)) continue;
-            const unsigned shift = unsigned(5 * ch);
-            unsigned top = 0;
-            for (uint32_t i = 0; i < chipLevelCount; ++i) top = std::max(top, (chipLevels[i] >> shift) & 31u);
             meterPeak[size_t(tr)] = std::max(meterPeak[size_t(tr)], float(tab1[top]));
             meterPeakR[size_t(tr)] = meterPeak[size_t(tr)];
             auto& scope = meterScope[size_t(tr)];
+            if (points) scopeWritten(tr);
             for (size_t j = 0; j < points; ++j)
                 scope[(meterPos + j) % kScopePoints] += float(tab1[(chipLevels[meterAt[j]] >> shift) & 31u]);
         }
     }
 
+    // The focused track's chip channels of chip k at the host rate, before its render: the chip brings their
+    // levels to the host rate as its output (ChipRenderer::setFocus), into scratchF; focusChip adds them.
+    void focusChipBefore(int k) noexcept {
+        uint8_t mask = 0;
+        if (focusTrack >= 0)
+            for (int ch = 0; ch < 3; ++ch)
+                if (chipVoice(k, ch).track == focusTrack) mask |= uint8_t(1u << ch);
+        chips[size_t(k)].setFocus(mask);
+        chips[size_t(k)].setFocusOut(mask ? scratchF.data() : nullptr);
+    }
+    // ... and after it, added to focusHost in the unit of tab1.
+    void focusChip(int k, uint32_t n) noexcept {
+        ymcore::ChipRenderer& c = chips[size_t(k)];
+        c.setFocusOut(nullptr);
+        if (!c.focusOn()) return;
+        const float g = float(gain3);
+        for (uint32_t i = 0; i < n; ++i) focusHost[i] += scratchF[i] * g;
+    }
+
     // ------------------------------------------------------------------------------------- Delay
-    // Live in 16 and 32 channels while it is on; the 3-channel modes have the echo of the notes instead.
+    // Live in 16 to 64 channels while it is on; the 3-channel modes have the echo of the notes instead.
     bool delayWanted() const noexcept { return global.delay.on && studio(); }
-    // At the start of a render: the send buses join the left and right ones in silence when the delay goes live.
+    // At the start of a render: the send buses join the left and right ones in silence when the delay or an effect of
+    // the send bus goes live, until the delay is off and the Chorus and the Reverb have faded out.
     void updateSendLive() noexcept {
-        const bool want = delayWanted();
+        // Outside the studio modes, once both buses are cleared and off, every call below leaves them as they are
+        // (two MasterFxParams built and scanned at each render; optimisation review 27/11/2026, OA7).
+        if (!studio() && sendsCleared && !delayLive && !sendLive && !busBLive) return;
+        const bool d = delayWanted();
+        if (d != delayLive) {
+            delayLive = d;
+            delay.reset();
+        }
+        sendFx.set(studio() ? sendBus() : MasterFxParams{});
+        // The second send bus: live while its Reverb is on or fading out.
+        sendFxB.set(studio() ? busBParams() : MasterFxParams{});
+        // Outside the studio modes, both buses silent, cleared once: nothing plays them until a studio mode is back
+        // (they were cleared at every render, 10 % of a song's render in Authentic 3ch; optimisation review,
+        // Indus 17/11/2026).
+        if (studio()) {
+            sendsCleared = false;
+        } else if (!sendsCleared) {
+            sendFx.clearAll();
+            sendFxB.clearAll();
+            sendsCleared = true;
+        }
+        if (const bool b = sendFxB.live(); b != busBLive) {
+            busBLive = b;
+            if (!b) sendFxB.clearAll();
+        }
+        const bool want = d || sendFx.live();
         if (want == sendLive) return;
         sendLive = want;
-        delay.reset();
-        if (!want) return;
+        if (!want) {
+            sendFx.clearAll();
+            return;
+        }
         std::fill(dSL.begin(), dSL.end(), 0.0);
         std::fill(dSR.begin(), dSR.end(), 0.0);
         std::fill(sSL.begin(), sSL.end(), 0.0);
@@ -4013,12 +5949,295 @@ struct Engine::Impl {
         outSR.joinSilent(outR);
         for (Voice& v : voices) sendJoin(v);
     }
+    // ------------------------------------------------------------------------- Effects of the tracks
+    // At the start of a render: the buses of the tracks whose effects are on (or still fading out) join in silence;
+    // the voices go onto the bus of their track, or back to the left and right buses once its effects are off.
+    void updateTaps() noexcept {
+        if (!studio()) {
+            if (tapMask) dropTaps();
+            return;
+        }
+        uint64_t route = 0, keys = 0;
+        for (int k = 0; k < kTracks; ++k) {
+            detail::FxChain& f = trackFx[size_t(k)];
+            const FxParams& fp = fxOf(k).fx;
+            // A track sending to the second bus on a bus of its own too, its chain idle or not.
+            const bool toB = busBLive && tracks[size_t(k)].mix.sendB > 0;
+            // A chain found silent with these very settings: set() would change nothing and it is silent still
+            // (about 750 instructions a track at each render otherwise; optimisation review 27/11/2026, OA9).
+            if (!toB && f.quietWith(fp)) continue;
+            f.set(fp);
+            const bool playing = f.live();
+            if (!playing) {
+                f.markQuiet();
+                // Silent: its lent lines go back to their pools now, not at the next dropTaps (review 27/11/2026, Q6).
+                returnDelay(k);
+                returnLines(k);
+            }
+            if (!playing && !toB) continue;
+            route |= uint64_t(1) << k;
+            // A compressor keyed by another track: that track's sound on a bus of its own too.
+            if (f.live() && fp.comp && fp.sideChain >= 0 && fp.sideChain < kTracks && fp.sideChain != k)
+                keys |= uint64_t(1) << fp.sideChain;
+            lendDelay(k, fp);
+            lendLines(k, fp);
+        }
+        keySources = keys;
+        route |= keys;
+        for (int k = 0; k < kTracks; ++k) {
+            if (!((route & ~tapMask) >> k & 1u)) continue;
+            Tap& p = taps[size_t(k)];
+            for (auto* d : {&p.dL, &p.dR, &p.sL, &p.sR}) std::fill(d->begin(), d->end(), 0.0);
+            for (auto* b : {&p.bufL, &p.bufR}) std::fill(b->begin(), b->end(), 0.0f);
+            p.vL = p.vR = p.sigL = p.sigR = 0;
+            p.outL.joinSilent(outL);
+            p.outR.joinSilent(outR);
+            tapMod[size_t(k)].last = tapCutoff(k, 0);
+            tapMod[size_t(k)].ins = insertOf(k);
+        }
+        tapMask |= route;
+        if (route == tapRoute) return;
+        tapRoute = route;
+        for (Voice& v : voices)
+            if (v.tap != tapOf(v)) reroute(v, std::max(genPos, v.busT));
+    }
+    // Silence at once: no bus of the tracks' effects, every voice on the left and right buses (reset, change of mode).
+    void dropTaps() noexcept {
+        for (int k = 0; k < kTracks; ++k) {
+            Tap& p = taps[size_t(k)];
+            if (tapMask >> k & 1u)
+                for (auto* d : {&p.dL, &p.dR, &p.sL, &p.sR}) std::fill(d->begin(), d->end(), 0.0);
+            p.vL = p.vR = p.sigL = p.sigR = 0;
+            trackFx[size_t(k)].clearAll();
+            returnDelay(k);
+            returnLines(k);
+            tapMod[size_t(k)] = TapMod{};
+        }
+        for (Voice& v : voices) v.tap = -1;
+        tapMask = tapRoute = keySources = 0;
+    }
+    // A pair of delay lines for track k's Delay block when it plays and has none (none free: it lets the sound
+    // through until one is); its pair back once the block has faded out.
+    void lendDelay(int k, const FxParams& fp) noexcept {
+        detail::FxChain& f = trackFx[size_t(k)];
+        if (f.hasDelayLines()) {
+            if (!fxBlockHeard(fp, FxBlock::Delay) && f.delayIdle()) returnDelay(k);
+            return;
+        }
+        if (!fxBlockHeard(fp, FxBlock::Delay) || delayRing == 0) return;
+        for (int j = 0; j < kDelayPool; ++j) {
+            if (delayUsed >> j & 1u) continue;
+            delayUsed |= 1u << j;
+            delaySlot[size_t(k)] = int8_t(j);
+            float* l = delayPool.data() + size_t(2 * j) * delayRing;
+            std::fill(l, l + 2 * size_t(delayRing), 0.0f);
+            f.setDelayLines(l, l + delayRing, delayRing - 1);
+            return;
+        }
+    }
+    // A set of lines for each of track k's Flanger, Tape, Chorus and Reverb that plays and has none (linePools); a set
+    // back once its block has faded out (OA15).
+    void lendLines(int k, const FxParams& fp) noexcept {
+        detail::FxChain& f = trackFx[size_t(k)];
+        for (size_t i = 0; i < linePools.size(); ++i) {
+            const int b = detail::FxChain::kLentBlocks[i];
+            LinePool& pool = linePools[i];
+            const bool heard = fxBlockHeard(fp, FxBlock(b));
+            if (f.hasLines(b)) {
+                if (!heard && f.linesIdle(b)) returnLines(k, i);
+                continue;
+            }
+            if (!heard || !pool.mem || ~pool.used == 0) continue;
+            const int j = std::countr_zero(~pool.used);
+            pool.used |= uint64_t(1) << j;
+            pool.slot[size_t(k)] = int8_t(j);
+            float* m = pool.mem.get() + size_t(j) * pool.size;
+            std::fill(m, m + pool.size, 0.0f);
+            f.setLines(b, m);
+        }
+    }
+    // Gives track k's set of lines of block kLentBlocks[i] back to its pool.
+    void returnLines(int k, size_t i) noexcept {
+        LinePool& pool = linePools[i];
+        const int j = pool.slot[size_t(k)];
+        if (j < 0) return;
+        trackFx[size_t(k)].setLines(detail::FxChain::kLentBlocks[i], nullptr);
+        pool.used &= ~(uint64_t(1) << j);
+        pool.slot[size_t(k)] = -1;
+    }
+    void returnLines(int k) noexcept {
+        for (size_t i = 0; i < linePools.size(); ++i) returnLines(k, i);
+    }
+    // Gives track k's delay lines back to the shared pool (delayPool) once its Delay block is off and silent.
+    void returnDelay(int k) noexcept {
+        const int j = delaySlot[size_t(k)];
+        if (j < 0) return;
+        trackFx[size_t(k)].setDelayLines(nullptr, nullptr, 0);
+        delayUsed &= ~(1u << j);
+        delaySlot[size_t(k)] = -1;
+    }
+    // The settings of track k's effects for this render: its own, moved by the LFOs of its last note that target
+    // Track FX; back to its own when none does.
+    void modulateFx(int k) noexcept {
+        TapMod& tm = tapMod[size_t(k)];
+        bool any = false;
+        if (tm.voice >= 0) {
+            const Voice& v = voices[size_t(tm.voice)];
+            if (v.on && v.track == k)
+                for (int j = 0; j < kLfos; ++j) any |= v.lfoFx[size_t(j)] != 0;
+            if (any) {
+                FxParams f = fxOf(k).fx;
+                for (int j = 0; j < kLfos; ++j)
+                    if (v.lfoFx[size_t(j)] != 0) applyFxMod(f, v.lfo[size_t(j)].set.fxParam, v.lfoFx[size_t(j)]);
+                trackFx[size_t(k)].set(f);
+            }
+        }
+        // No longer moved: its own settings at once (otherwise they come at the start of each render, as before).
+        if (!any && tm.fxMoved) trackFx[size_t(k)].set(fxOf(k).fx);
+        tm.fxMoved = any;
+    }
+    // Octaves added to the cutoff of track k's filter after n more samples: its envelope, brought forward
+    // by n samples, times its amount, the note of its last attack (key tracking around C4) and the LFO of that note
+    // (Cutoff target).
+    double tapCutoff(int k, uint32_t n) noexcept {
+        TapMod& tm = tapMod[size_t(k)];
+        const TrackFx& f = fxOf(k);
+        bool held = false;
+        for (const Voice& v : voices)
+            if (v.on && v.track == k && !v.fading() && v.stage != 4) {
+                held = true;
+                break;
+            }
+        if (tm.stage != 0 && tm.stage != 3 && !held) tm.stage = 3;
+        double dt = double(n) / double(hostRate());
+        auto rate = [](double ms) { return 1000.0 / std::clamp(ms, 1.0, double(kFxEnvMsMax)); };
+        const double sus = std::clamp(f.envSustain, 0.0, 1.0);
+        while (dt > 0 && tm.stage != 0) {
+            if (tm.stage == 1) {  // attack: up to 1 in Attack ms
+                const double need = (1 - tm.env) / rate(f.envAttackMs);
+                if (dt < need) {
+                    tm.env += dt * rate(f.envAttackMs);
+                    dt = 0;
+                } else {
+                    tm.env = 1;
+                    dt -= need;
+                    tm.stage = 2;
+                }
+            } else if (tm.stage == 2) {  // decay: down to the sustain in Decay ms (from 1), then held
+                const double r = rate(f.envDecayMs) * (1 - sus);
+                tm.env = r > 0 ? std::max(sus, tm.env - dt * r) : sus;
+                dt = 0;
+            } else {  // release: down to 0 in Release ms (from 1)
+                tm.env = std::max(0.0, tm.env - dt * rate(f.envReleaseMs));
+                if (tm.env == 0) tm.stage = 0;
+                dt = 0;
+            }
+        }
+        double oct = std::clamp(f.envOct, -kFxEnvOctMax, kFxEnvOctMax) * tm.env;
+        oct += std::clamp(f.keyTrack, 0.0, 1.0) * (tm.note - 60) / 12;
+        if (tm.voice >= 0) {
+            const Voice& v = voices[size_t(tm.voice)];
+            if (v.on && v.track == k) oct += v.lfoCut / 1200;
+        }
+        return oct;
+    }
+    // The buses of the tracks' effects rendered, through the effects of their track, into the mix and the sends of
+    // the delay (after the effects); a drained bus stops once its tail has died out. The Insert mixes the bus
+    // before and after its effects, moved in a straight line over the render when it changes.
+    void mixTaps(float* left, float* right, uint32_t n) noexcept {
+        // The tracks that key a compressor first, their sound before its effects kept as peaks.
+        keyReady = 0;
+        const uint64_t first = tapMask & keySources;
+        for (int k = 0; k < kTracks; ++k)
+            if (first >> k & 1u) mixTap(k, left, right, n);
+        for (int k = 0; k < kTracks; ++k)
+            if ((tapMask & ~first) >> k & 1u) mixTap(k, left, right, n);
+    }
+    // One track's effects bus for n host samples: resampled, through its chain, mixed by its Insert into the mix
+    // and the sends (see mixTaps).
+    void mixTap(int k, float* left, float* right, uint32_t n) noexcept {
+        float* const l = tapL.data();
+        float* const r = tapR.data();
+        {
+            Tap& p = taps[size_t(k)];
+            p.outL.render(p.bufL.data(), bufBase, l, n);
+            p.outR.render(p.bufR.data(), bufBase, r, n);
+            if (keySources >> k & 1u) {
+                float* key = keyBuf.data() + size_t(k) * kChunk;
+                for (uint32_t i = 0; i < n; ++i) key[i] = std::max(std::fabs(l[i]), std::fabs(r[i]));
+                keyReady |= uint64_t(1) << k;
+            }
+            if (outputMuted) {
+                // Sound not kept (setOutputMuted): the bus gives silence, its effects are not run, only its drain
+                // follows as below (a silent bus no longer routed stops) (optimisation review 22/11/2026, O1).
+                const bool idle = p.vL == 0 && p.vR == 0 && p.sigL == 0 && p.sigR == 0;
+                if (!(tapRoute >> k & 1u) && idle) {
+                    tapMask &= ~(uint64_t(1) << k);
+                    trackFx[size_t(k)].clearAll();
+                    returnDelay(k);
+                    returnLines(k);
+                }
+                return;
+            }
+            const int8_t sc = fxOf(k).fx.sideChain;
+            if (sc >= 0 && sc < kTracks && sc != k)
+                trackFx[size_t(k)].setKey(keyReady >> sc & 1u ? keyBuf.data() + size_t(sc) * kChunk : nullptr);
+            TapMod& tm = tapMod[size_t(k)];
+            const double from = tm.last;
+            tm.last = tapCutoff(k, n);
+            const double ins = insertOf(k);
+            const bool dry = ins < 1 || tm.ins < 1;
+            if (dry) {
+                std::copy(l, l + n, dryL.data());
+                std::copy(r, r + n, dryR.data());
+            }
+            trackFx[size_t(k)].setBpm(seqBpm());  // the Sync of the Phaser, the Flanger and the Chorus
+            modulateFx(k);
+            trackFx[size_t(k)].process(l, r, n, from, tm.last);
+            if (dry) {
+                const double step = (ins - tm.ins) / double(n);
+                for (uint32_t i = 0; i < n; ++i) {
+                    const float w = float(tm.ins + step * double(i + 1));
+                    l[i] = dryL[i] + (l[i] - dryL[i]) * w;
+                    r[i] = dryR[i] + (r[i] - dryR[i]) * w;
+                }
+            }
+            tm.ins = ins;
+            const float s = sendLive ? float(sendNow[size_t(k)]) : 0.0f;
+            float peak = 0;
+            for (uint32_t i = 0; i < n; ++i) {
+                left[i] += l[i];
+                right[i] += r[i];
+                peak = std::max({peak, std::fabs(l[i]), std::fabs(r[i])});
+            }
+            if (s != 0)
+                for (uint32_t i = 0; i < n; ++i) {
+                    sendL[i] += l[i] * s;
+                    sendR[i] += r[i] * s;
+                }
+            if (busBLive)  // Send B
+                if (const auto b = float(std::clamp(tracks[size_t(k)].mix.sendB, 0.0, 1.0)); b != 0)
+                    for (uint32_t i = 0; i < n; ++i) {
+                        sendBL[i] += l[i] * b;
+                        sendBR[i] += r[i] * b;
+                    }
+            const bool idle = p.vL == 0 && p.vR == 0 && p.sigL == 0 && p.sigR == 0;
+            if (!(tapRoute >> k & 1u) && idle && peak < 1e-7f) {
+                tapMask &= ~(uint64_t(1) << k);
+                trackFx[size_t(k)].clearAll();
+                returnDelay(k);
+                returnLines(k);
+            }
+        }
+    }
+
     // Time of the echoes in ms: a division of the tempo (that of the host in Host sync), or the time set.
     double delayMs() const noexcept {
         const DelayParams& d = global.delay;
         if (!d.sync) return d.timeMs;
         return 60000.0 / seqBpm() * kDelayDivisionBeats[std::min<size_t>(d.division, kDelayDivisions - 1)];
     }
+    // Passes the current delay settings (time from the tempo or in ms) to the stereo delay.
     void setDelay() noexcept {
         const DelayParams& d = global.delay;
         delay.set(delayMs(), d.feedback, d.hiCutHz, d.level, d.pingPong);
@@ -4030,15 +6249,19 @@ struct Engine::Impl {
         float* right = out.right + a;
         const uint64_t end = chips[0].cycleAtSample(samples - base + n);
         const int nc = chipCount();
+        // Mixed for the YM: the DMA tracks on their buses first, the mix of each tick read from them.
+        const bool mixYm = ymMixOn();
+        const uint64_t pcmTracks = mixYm ? renderPcm3(n) : 0;
         for (int k = 0; k < nc; ++k) advanceChip(k, end);
         captureUntil(end);
-        // Mono output of the prototype in 3-channel mode: voices centred (cos π/4 × √2 = 1). Levels: in 3
-        // channels, the whole mix at Master (with the STE, Master on the left and Master 2 on the right); in 2x3
-        // channels, each chip at its own Master (Master, Master 2), the rest (DMA sound, previews) at Master and the
-        // output at full scale. A chip's or a track's own output takes its chip's Master.
-        const bool perChip = nc == 2;
-        const std::array<double, 2> chipLevel{global.master, perChip ? global.master2 : global.master};
-        const double restLevel = perChip ? global.master : 1.0;
+        if (outputMuted) {
+            flushChipsMuted(out, a, n, mixYm, pcmTracks);
+            return;
+        }
+        // Mono output of the prototype in 3-channel mode: voices centred (cos π/4 × √2 = 1). Levels: the whole
+        // mix at Master (with the STE, Master on the left and Master 2 on the right), whatever the number of chips:
+        // Multi-PSG has no Master per chip, 2 PSG included (Indus, 08/11/2026 13:20). A chip's or a track's own
+        // output takes Master.
         const double g = gain3 * global.master * 1.2;
         std::fill(left, left + n, 0.0f);
         // Meters: oscilloscope points in these samples, reset before the sum of the channels.
@@ -4048,62 +6271,150 @@ struct Engine::Impl {
         for (size_t j = 0; j < points; ++j)
             meterAt[j] = uint32_t(std::ceil(double(meterIndex + j) * step) - double(from));
         chipLevelCount = n;
-        for (auto* scopes : {&meterScope, &meterScopeD})
-            for (auto& scope : *scopes)
-                for (size_t j = 0; j < points; ++j) scope[(meterPos + j) % kScopePoints] = 0;
-        for (int k = 0; k < 2; ++k) {
+        clearScopes(points);
+        if (focusTrack >= 0) std::fill(focusHost.begin(), focusHost.begin() + std::ptrdiff_t(n), 0.0f);
+        bool sided = false;  // a PSG strip whose right side differs from its left
+        const bool ymStereoAny = global.ymStereoAny();
+        for (int k = 0; k < kMaxChips; ++k) {
             float* o = out.chip[size_t(k)] ? out.chip[size_t(k)] + a : nullptr;
             if (k >= nc) {
                 if (o) std::fill(o, o + n, 0.0f);
                 continue;
             }
+            focusChipBefore(k);
+            // The YM voices in stereo: ABC or ACB, their side (−1 right to 1 left) rendered with the chip.
+            const bool ymStereo = global.ymStereo[size_t(k)] != 0;  // this PSG's own setting
+            const float w = ymStereo ? float(std::min<int>(global.ymWidth[size_t(k)], 100)) / 100.0f : 0.0f;
+            chips[size_t(k)].setPan(global.ymStereo[size_t(k)] == 2 ? std::array<float, 3>{w, -w, 0.0f}
+                                                         : std::array<float, 3>{w, 0.0f, -w});
+            chips[size_t(k)].setSideOut(ymStereo ? chipSide.data() : nullptr);
             chips[size_t(k)].render(chipBuf.data(), n, chipLevels.data());
+            chips[size_t(k)].setSideOut(nullptr);
             meterChip(k, points);
-            if (perChip) {
-                const double w = chipLevel[size_t(k)];
-                for (uint32_t i = 0; i < n; ++i) left[i] += float(chipBuf[i] * w);
-            } else {
-                for (uint32_t i = 0; i < n; ++i) left[i] += chipBuf[i];
+            focusChip(k, n);
+            // Its PSG strip, on the mix (each side its own with stereo outputs) and on its own output; then
+            // its machine's LMC1992.
+            const auto [ll, lr] = lmcGains(k, true);
+            const bool stereoOut = global.ste && !mixYm;
+            const float cg = global.chipGain[size_t(k)] * (stereoOut ? ll : 0.5f * (ll + lr)),
+                        cr = global.chipGainR[size_t(k)] * (stereoOut ? lr : 0.5f * (ll + lr));
+            // Multi-PSG plays on a stereo Master, each PSG on the side its strip sends it to. With the YM
+            // voices in stereo, left = cg × (mono + side), right = cr × (mono − side).
+            if (ymStereo) {
+                if (!sided) std::fill(ymSide.begin(), ymSide.begin() + std::ptrdiff_t(n), 0.0f);
+                sided = true;
+                for (uint32_t i = 0; i < n; ++i) ymSide[i] += chipBuf[i] * (cr - cg) - (cr + cg) * chipSide[i];
+            } else if (cr != cg && (stereoOut || nc > 1)) {
+                if (!sided) std::fill(ymSide.begin(), ymSide.begin() + std::ptrdiff_t(n), 0.0f);
+                sided = true;
+                for (uint32_t i = 0; i < n; ++i) ymSide[i] += chipBuf[i] * (cr - cg);
             }
+            if (cg != 1.0f)
+                for (uint32_t i = 0; i < n; ++i) chipBuf[i] *= cg;
+            for (uint32_t i = 0; i < n; ++i) left[i] += chipBuf[i];
+            if (ymStereo)
+                for (uint32_t i = 0; i < n; ++i) left[i] += cg * chipSide[i];
             if (o) {
                 std::copy(chipBuf.begin(), chipBuf.begin() + std::ptrdiff_t(n), o);
-                output(o, n, gain3 * chipLevel[size_t(k)] * 1.2);
+                output(o, n, gain3 * global.master * 1.2);
             }
         }
         for (int tr = 0; tr < kTracks; ++tr) {
             float* o = out.track[size_t(tr)] ? out.track[size_t(tr)] + a : nullptr;
-            if (tr >= 4 * nc || !trackOut(tr)) {
+            if (!role(tr).ym() || !trackOut(tr)) {
                 if (o) std::fill(o, o + n, 0.0f);
                 continue;
             }
             shadow[size_t(tr)].render(o ? o : scratch.data(), n);
-            if (o) output(o, n, gain3 * chipLevel[size_t(tr / 4)] * 1.2);
+            if (o) output(o, n, gain3 * global.master * 1.2);
         }
-        // STE machine: the buses of the DMA tracks are added to the chip, the output becomes stereo.
-        const bool pcmOut = global.ste;
-        if (pcmOut) flushPcm3(out, a, n, points);
+        // STE machine: the buses of the DMA tracks are added to the chip, the output becomes stereo; mixed for
+        // the YM, the chip has played them and the output stays mono.
+        const bool pcmOut = global.ste && !mixYm;
+        if (global.ste) flushPcm3(out, a, n, points, mixYm ? pcmTracks : renderPcm3(n));
+        if (focusTrack >= 0) focusKeep(n);
+        const bool stereoMaster = pcmOut || nc > 1 || ymStereoAny;  // Multi-PSG: always stereo
         meterIndex += points;
         meterPos = uint32_t((meterPos + points) % kScopePoints);
-        // Unit of the buses (32-channel) in that of the chips, at the level of the rest.
-        const double chipUnit = std::sqrt(2.0) / gain3 * restLevel;
+        // Unit of the buses (32-channel) in that of the chips.
+        const double chipUnit = std::sqrt(2.0) / gain3;
         mixDrumPreview(left, nullptr, n, chipUnit);
         mixDigiPreview(left, nullptr, n, chipUnit);
-        if (pcmOut) {
+        if (stereoMaster) {
             std::copy(left, left + n, right);
-            for (uint32_t i = 0; i < n; ++i) {
-                left[i] += float(pcmHostL[i] * chipUnit);
-                right[i] += float(pcmHostR[i] * chipUnit);
+            if (sided)
+                for (uint32_t i = 0; i < n; ++i) right[i] += ymSide[i];
+            if (pcmOut) {
+                filterDma(n);
+                for (uint32_t i = 0; i < n; ++i) {
+                    left[i] += float(pcmHostL[i] * chipUnit);
+                    right[i] += float(pcmHostR[i] * chipUnit);
+                }
             }
             dmaBank.mixPreview(left, right, n, double(hostRate()), chipUnit);
-            // Stereo: a level per side in 3 channels; in 2x3 channels, the levels are in the mix.
+            // Stereo: a level per side.
             monoOut(left, right, n);
-            output(left, n, gain3 * (perChip ? 1.0 : masterLeft()) * 1.2);
-            output(right, n, gain3 * (perChip ? 1.0 : masterRight()) * 1.2);
+            output(left, n, gain3 * masterLeft() * 1.2);
+            output(right, n, gain3 * masterRight() * 1.2);
         } else {
             dmaBank.mixPreview(left, nullptr, n, double(hostRate()), chipUnit);
-            output(left, n, perChip ? gain3 * 1.2 : g);
+            output(left, n, g);
             std::copy(left, left + n, right);
         }
+    }
+
+    // Oscilloscope points [meterPos, meterPos + points) set to 0 before the sum of the channels, in the rows that may
+    // hold something (scopeDirty, OA6): the others are 0 already.
+    void clearScopes(size_t points) noexcept {
+        for (uint64_t m = scopeDirty; m; m &= m - 1) {
+            const int t = std::countr_zero(m);
+            for (auto* scopes : {&meterScope, &meterScopeD}) {
+                auto& scope = (*scopes)[size_t(t)];
+                for (size_t j = 0; j < points; ++j) scope[(meterPos + j) % kScopePoints] = 0;
+            }
+            uint32_t& cleared = scopeCleared[size_t(t)];
+            cleared = uint32_t(std::min<size_t>(cleared + points, kScopePoints));
+            if (cleared >= kScopePoints) scopeDirty &= ~(uint64_t(1) << t);
+        }
+    }
+    // flushChips while the sound is not kept (setOutputMuted): the chips, the track shadows, the DMA buses and the
+    // previews move on as they would, their sound being silence, and the outputs are 0. No meter, no mix, no
+    // filterDma (the STE low-pass on zeros) and no output law (optimisation review 27/11/2026, OA3). The meters' time
+    // base moves on, their points cleared; the low-passes of the DMA sound start again from silence when the sound is
+    // kept again (Engine::setOutputMuted), as the other filters do.
+    void flushChipsMuted(const Outputs& out, uint32_t a, uint32_t n, bool mixYm, uint64_t pcmTracks) noexcept {
+        float* left = out.left + a;
+        float* right = out.right + a;
+        const int nc = chipCount();
+        for (int k = 0; k < kMaxChips; ++k) {
+            float* o = out.chip[size_t(k)] ? out.chip[size_t(k)] + a : nullptr;
+            if (k < nc) {
+                // No focus while nothing is heard: it starts again in time with the output at the next render that
+                // asks for it (setFocus), instead of being resampled for nothing (optimisation review 04/12/2026).
+                chips[size_t(k)].setFocus(0);
+                chips[size_t(k)].render(chipBuf.data(), n, nullptr);
+            }
+            if (o) std::fill(o, o + n, 0.0f);
+        }
+        for (int tr = 0; tr < kTracks; ++tr) {
+            float* o = out.track[size_t(tr)] ? out.track[size_t(tr)] + a : nullptr;
+            if (role(tr).ym() && trackOut(tr)) shadow[size_t(tr)].render(o ? o : scratch.data(), n);
+            if (o) std::fill(o, o + n, 0.0f);
+        }
+        const uint64_t from = samples - base;
+        const size_t points = std::min(meterPointsBefore(from + n, meterSampleStep()), meterAt.size());
+        // The DMA meters' buckets moved on with the time base, then every scope point cleared (review 27/11/2026, Q5).
+        if (global.ste) flushPcm3(out, a, n, points, mixYm ? pcmTracks : renderPcm3(n));
+        clearScopes(points);
+        meterIndex += points;
+        meterPos = uint32_t((meterPos + points) % kScopePoints);
+        // The previews keep their place (their sound dropped with the rest: they only add, the outputs cleared after).
+        const double chipUnit = std::sqrt(2.0) / gain3;
+        mixDrumPreview(left, nullptr, n, chipUnit);
+        mixDigiPreview(left, nullptr, n, chipUnit);
+        dmaBank.mixPreview(left, right, n, double(hostRate()), chipUnit);
+        std::fill(left, left + n, 0.0f);
+        std::fill(right, right + n, 0.0f);
     }
 
     // Renders samples [a, b) of the block in the current mode and adds them to the sample count.
@@ -4111,17 +6422,40 @@ struct Engine::Impl {
         if (b <= a) return;
         if (studio()) flushStudio(out, a, b - a);
         else flushChips(out, a, b - a);
+        // Master effects on the main output, then Master Mono again: the phaser and the flanger spread it.
+        // None in 3ch and 2x3ch, which a real ST can play (Indus, 03/11/2026): their settings stay, off. The
+        // Chorus and the Reverb play on the send bus.
+        fx.set(studio() ? masterInserts() : MasterFxParams{});
+        strip.set(studio() ? global.strip : MasterStripParams{});  // the mastering stage, studio modes only
+        if (!studio()) {
+            cmpAmt = 0;
+            cmpGain = 1;
+        }
+        if (outputMuted) {
+            // Sound not kept (setOutputMuted): no MASTER FX, no meters (optimisation review 22/11/2026, O1).
+        } else if ((fx.live() || strip.live() || (studio() && (global.strip.compare || cmpAmt > 0))) && out.left &&
+            out.right) {
+            fx.setBpm(seqBpm());  // the Sync of the Phaser and the Flanger
+            masterOut(out.left + a, out.right + a, b - a);
+        } else if (out.left && out.right) {
+            float pk = 0;
+            for (uint32_t i = a; i < b; ++i) pk = std::max({pk, std::fabs(out.left[i]), std::fabs(out.right[i])});
+            masterInPeak = std::max(masterInPeak, pk);
+            masterOutPeak = std::max(masterOutPeak, pk);
+        }
         samples += b - a;
     }
 
     // Silence at once, without a fade (reset, change of mode): the voices, the buses and their slopes, the meters,
-    // the previews and the echoes. The chips and the time base are restarted separately (restartTimeline).
+    // the previews and the echoes. The chips and the time base are restarted separately (restartTimeline), always
+    // right after it.
     void killAll() noexcept {
         for (int i = 0; i < kVoices; ++i) {
             Voice& v = voices[size_t(i)];
             v = Voice{};
             vch[size_t(i)].invalidate();
         }
+        heldOn.fill(false);  // the notes a Digidrum hit keeps go too: they would come back alone
         vL = vR = sigL = sigR = 0;
         digiPreviewSlot = -1;
         slopeWritten = false;
@@ -4129,6 +6463,11 @@ struct Engine::Impl {
         std::fill(dR.begin(), dR.end(), 0.0);
         std::fill(sL.begin(), sL.end(), 0.0);
         std::fill(sR.begin(), sR.end(), 0.0);
+        for (SteBus& b : steBus) {  // the DMA bus of each STE machine
+            b.vL = b.vR = b.sigL = b.sigR = 0;
+            b.slopeWritten = false;
+            for (auto* d : {&b.dL, &b.dR, &b.sL, &b.sR}) std::fill(d->begin(), d->end(), 0.0);
+        }
         vSL = vSR = sigSL = sigSR = 0;
         std::fill(dSL.begin(), dSL.end(), 0.0);
         std::fill(dSR.begin(), dSR.end(), 0.0);
@@ -4144,37 +6483,59 @@ struct Engine::Impl {
         meterPeakR.fill(0);
         for (auto& scope : meterScope) scope.fill(0);
         for (auto& scope : meterScopeD) scope.fill(0);
+        scopeDirty = 0;
+        std::fill(dF.begin(), dF.end(), 0.0);
+        vF = 0;
+        wroteF = false;
         dmaBank.stopPreview();
-        for (auto& d : meterD) std::fill(d.begin(), d.end(), 0.0);
-        for (auto& d : meterDD) std::fill(d.begin(), d.end(), 0.0);
-        meterLevel.fill(0);
-        meterLevelD.fill(0);
-        meterSide.fill(false);
         echoClear();
+        // The buckets and levels of the meters, the master effects and the tracks' buses: restartTimeline, which
+        // always follows (Engine::reset, a change of mode), clears them; they were cleared twice (optimisation review
+        // 27/11/2026, OA13).
     }
 
     // New time base: chips, buses and outputs start again from zero (reset, change of mode or machine).
     void restartTimeline() noexcept {
-        for (int k = 0; k < 2; ++k) {
+        for (int k = 0; k < kMaxChips; ++k) {
             chips[size_t(k)].reset();
             cache[size_t(k)] = ChipCache{};
             regs[size_t(k)].fill(0);
+            regs[size_t(k)][7] = 0x3f;  // as the chip after its reset (Ym2149::reset): every tone and noise off
             r13Written[size_t(k)] = false;
         }
         cap.chip = -1;  // a take stops with the time base
+        digiCmd = filledDigiCmd();
+        laneDigiCh = filledLaneDigiCh();
         outL.reset();
         outR.reset();
+        for (SteBus& b : steBus) {  // the DMA bus of each STE machine
+            b.outL.reset();
+            b.outR.reset();
+            b.lpL.reset();
+            b.lpR.reset();
+        }
         for (int t = 0; t < kTracks; ++t)
             if (trackOut(t)) outT[size_t(t)].reset();
+        outF.reset();
         for (int t = 0; t < kShadows; ++t)
             if (trackOut(t)) shadow[size_t(t)].reset();
         shadowMute.fill(0);
         for (auto& sv : shadowVol) sv.fill(0);
         // The delay starts again at the next render (updateSendLive), without its echoes.
-        sendLive = false;
+        sendLive = delayLive = false;
         delay.reset();
+        fx.reset();  // without their tails
+        sendFx.clearAll();  // the send bus too
+        sendFxB.clearAll();  // and the second send bus, Send B
+        busBLive = false;
+        strip.reset();
+        for (detail::MasterBiquad& f : retF) f.clear();
+        duckEnv = 0;
+        dropTaps();  // the effects of the tracks too
         genPos = bufBase = 0;
         base = samples;
+        ymMixK = 0;  // the ST replay's tick count restarts with the time base
+        ymMixR7 = false;
         restartLfoRuns(0);  // the cycles start again
         meterIndex = 0;
         for (auto& d : meterD) std::fill(d.begin(), d.end(), 0.0);
@@ -4189,27 +6550,100 @@ struct Engine::Impl {
     void seqLogPush(char op, int voice, int a = 0, int b = 0, double x = 0, double y = 0, double z = 0, int track = -1,
                     double bpm = 0, int entry = -1) noexcept;
     const SeqLane& seqLane(int track) const noexcept;
+    const SeqLane& nextSeqLane(int track, const SeqLane& l) const noexcept;
     int patternSteps(int pattern) const noexcept;
     int trackLen(int track) const noexcept;
     int trackStep(int track) const noexcept;
+    int64_t trackBase(int track) const noexcept;
+    int clipStart(int track) const noexcept;
+    // Session view: a clip launched on a track (-1: all of them, a scene; pattern -1: stopped), the clips
+    // queued applied at the start of the pattern played, the arrangement back.
+    void sessionLaunch(int track, int pattern, uint64_t c, bool flip = false) noexcept;
+    void sessionApply(uint64_t c) noexcept;
+    void sessionStep(uint64_t c, bool wrap) noexcept;  // each step of the session: quantization, follow actions
+    void sessionSet(int track, int pattern, bool legato, uint64_t c, bool flip = false) noexcept;
+    int sessionFollow(int track, int from) noexcept;
+    void sessionOff() noexcept;
+    int64_t sessionEntryFrom(int track) const noexcept;  // where a track's clip clock starts as the session begins
+    // The division of the track's steps: a step of the track lasts p / q steps of the Song; false when it
+    // has none (the Song's).
+    bool trackDiv(int track, int& p, int& q) const noexcept;
+    void rowOf(int i, double stepSamp, uint64_t c) noexcept;     // the step of a track: switches, commands, notes
+    void divRow(int i, double stepSamp, uint64_t c) noexcept;    // the steps of a divided track in the Song's step
     double seqNote(const SeqLane& l, int track, int voice, int s) const noexcept;
     double seqBpm() const noexcept;
     double stepsPerBeat() const noexcept;
     int halfPulsesPerStep() const noexcept;
     // Ticks: cadence in ticks, duration of row `step` in ticks, and in half MIDI pulses.
     bool ticksTiming() const noexcept;
+    uint64_t tickNow(uint64_t c) const noexcept;
+    // The routine's clock: the start of the step that rowOf plays in 16.16 ticks (-1: not the Ticks timing
+    // of the internal clock at its own speed), and the release's position while a gate releases its voice.
+    int64_t stepPos16 = -1, relPos16 = -1;
+    int lateTicks = 0;  // the ticks of a step played late by Dxx (0: the row's)
+    // The sample of the last row's tick (render samples, as cycleAtSample counts them), its tick and the phase past it
+    // there (-1: none, not the Ticks timing of the internal clock at its own speed): from it, the sample of any tick
+    // at the same rate.
+    int64_t tickAnchorT = -1;
+    uint64_t tickAnchorS = 0;
+    double tickAnchorPh = 0;
+    // Frames played: the routine that plays framesPlayed of every framesOf VBL frames holds the others. The
+    // engine holds its replay too: once a tick followed by frames not played is played, the tracks' countdowns, the
+    // sequencer's clock and the frames of the voices wait as many frames (the render goes on: the chip, its timers
+    // and the samples sound on), which dates every tick at the VBL frame the routine plays it in.
+    // phase, low: the frame gone by since the frames of the tick in progress (a compensated sum, as the sequencer's);
+    // tick: that tick since the Play; done: its hold looked at; c0: the cycle of tick 0 (kNever: the next sample
+    // counted); heldC: the cycles held since; left: samples of the hold in progress; frozen: the sequencer waits too
+    // (internal clock; the host's and the MIDI clock's rows keep their time); from: the sample after the last one
+    // counted; held: frames held since the engine started (their samples and cycles: no drift); live: counting
+    // since the render before.
+    struct FrameClock {
+        double phase = 0, low = 0;
+        uint64_t tick = 0, left = 0, from = 0, held = 0, c0 = kNever, heldC = 0;
+        bool done = false, frozen = false, live = false;
+    } frameClk;
+    bool framesHeld() const noexcept { return global.timing == SeqTiming::Ticks && global.framesOn(); }
+    void frameClockRun(uint64_t g) noexcept;
+    void frameHold(uint64_t frames) noexcept;
+    // The routine's gate time (gateTime of ReplayModel): the step's d (16.16 ticks) times the gate (1/32768), less a
+    // sample of the capture (48 kHz) in 16.16 ticks.
+    int32_t sample16() const noexcept { return int32_t(std::lround(65536.0 * double(vblMilli()) / 1000 / 48000)); }
+    int64_t gatePos16(double gate, int ticks) const noexcept {
+        const uint32_t g15 = uint32_t(std::clamp<long>(std::lround(gate * 32768), 0, 65535));
+        const uint32_t d = uint32_t(ticks) << 16, hi = d >> 16, lo = d & 0xffff;
+        const int32_t s16 = sample16();
+        int32_t x = int32_t(((hi * g15) << 1) + ((lo * g15) >> 15));
+        if (x < s16) x = s16;
+        return x - s16;
+    }
     int lineTicks(int step) const noexcept;
     int lineHalves(int step) const noexcept;
     double swingFactor(int step) const noexcept;
+    // The Player's Speed in the internal clock (tempoScale; 1 otherwise), and xx ticks in samples at that speed.
+    double rowScale() const noexcept { return global.seqClock == SeqClock::Internal ? tempoScale : 1.0; }
+    double tickSamples(int xx) const noexcept;
     double swingAmount() const noexcept;
     double stepPpq(int64_t k) const noexcept;
     int64_t stepAt(double ppq) const noexcept;
     uint32_t seqHash(int64_t stepAbs, int a, uint32_t salt) const noexcept;
     bool cndPass(int cv, int64_t cycle, int track) const noexcept;
+    int64_t cndCycle(int track, int len) const noexcept;
+    void lateRowNow(int i, uint64_t c) noexcept;
     double seqLevel(int track, double vol) const noexcept;
+    // Subtracted volume: the steps a VOL takes off the notes of the track (0 where VOL stays scaled).
+    uint8_t seqSub(int track, double vol) const noexcept;
+    bool volSubtracts(int track) const noexcept;
+    // A level that holds VOL (track level x VOL / 15) without it, when `sub` steps of VOL are taken off.
+    static double subLevel(double level, uint8_t sub) noexcept {
+        if (sub == 0) return level;
+        if (sub >= 15) return 1;  // VOL 0: every step taken off
+        const double l = level * 15.0 / (15 - sub);
+        return std::fabs(l - std::round(l * 1e9) / 1e9) < 1e-12 ? std::round(l * 1e9) / 1e9 : l;
+    }
     void resetSeq() noexcept;
-    void seqStart(uint64_t c) noexcept;
-    void seqHalt(uint64_t c) noexcept;
+    // from: Song entry where playback starts (-1: the first); logged: the stop is logged ('!').
+    void seqStart(uint64_t c, int from = -1, int fromStep = 0, bool resume = false) noexcept;
+    void seqHalt(uint64_t c, bool logged = true) noexcept;
     void clearLanes(bool full) noexcept;
     void laneOff(int i, uint64_t c) noexcept;
     void selectPattern(int pattern) noexcept;
@@ -4222,15 +6656,22 @@ struct Engine::Impl {
     int songEntryPattern(int entry) const noexcept;
     int songEntrySteps(int entry) const noexcept;
     int songLoopTarget(int entry) const noexcept;
+    int songPassOf(int entry) const noexcept;
     int songNext(int from, bool& wrapped) noexcept;
     void songQueueNext(int from) noexcept;
     void songLoopReset() noexcept;
+    int songTempoAt(int entry, int step) const noexcept;
     int restFallback() const noexcept;
     void songNoteOff(uint64_t c) noexcept;
     void songOnWrap() noexcept;
     void songJump(int entry) noexcept;
+    void songLocate(int entry, int step, uint64_t c, int pass = 0) noexcept;  // pass
+    void songResumeLoop(int entry, int pass) noexcept;
     void seqTick(uint64_t c) noexcept;
     void seqSample(uint32_t dt) noexcept;
+    void countInStart(int bars) noexcept;
+    void countInSample(uint32_t dt) noexcept;
+    double countBeatSamples() const noexcept;
     void hostClock(uint32_t dt) noexcept;
     void hostLocate(int64_t k, double ppq, double pps) noexcept;
     bool locateTo(int64_t last) noexcept;
@@ -4239,14 +6680,17 @@ struct Engine::Impl {
     void laneStep(int i, double stepSamp, uint64_t c) noexcept;
     void heldStep(int i, const SeqLane& l, size_t s, double level, double stepSamp, bool arpOn, uint64_t c) noexcept;
     void relevel(int vi, int track, int ins, double level, uint64_t c) noexcept;
-    void setLevel(Voice& v, int track, int ins, double level) noexcept;
+    // sub: the steps of a Subtracted VOL; -1: those of the track's lane.
+    void setLevel(Voice& v, int track, int ins, double level, int sub = -1) noexcept;
     // Commands of the row (CMD row): Sxx before the duration of the row, Rxx after its notes.
     uint16_t lineCmd(int i, SeqCmd k) const noexcept;
-    void laneSwitches(int i) noexcept;
+    void laneSwitches(int i, uint64_t at) noexcept;
     void seqSpeedCmd() noexcept;
     void seqTempoCmd() noexcept;
     void laneCmd(int i, double stepSamp, uint64_t c) noexcept;
-    void laneLineCmds(int i, double stepSamp, uint64_t c) noexcept;
+    void laneLineCmds(int i, double stepSamp, uint64_t c, bool late = false) noexcept;
+    void bendFine(int i, uint64_t c) noexcept;  // the notes of track i that sound take its fine tune (Fxx)
+    void applyShape(int i, uint64_t c) noexcept;  // the notes of track i that sound take its shape (Exx)
     void armSlideCurve(int i, SeqCmd kind, double perFrame, double stepSamp, uint64_t c) noexcept;
     void cutLine(int i, uint64_t c) noexcept;
     void wakeVbl(Voice& v, uint64_t c) const noexcept;
@@ -4255,9 +6699,12 @@ struct Engine::Impl {
     void laneSample(int i, uint32_t dt) noexcept;
     void laneCount(int i, uint32_t dt) noexcept;
     void lanesCatchUp() noexcept;
-    int64_t lanesDue() const noexcept;
+    int64_t lanesDue(uint64_t& arps) const noexcept;  // arps: the tracks that run at each sample
     void laneTrigger(int i, double note, double level, int gen, double drumTr, int ins, uint64_t c) noexcept;
     void killLane(int vi, bool hard, uint64_t c, bool cut = false) noexcept;
+    void laneArpGateOff(int i, uint64_t c) noexcept;            // track arpeggio's note let go at its gate
+    void laneArpRun(int i, double phase, uint64_t c) noexcept;
+    void laneArpNote(int i, bool first, uint64_t c) noexcept;
     bool laneTail(int i, uint64_t c) noexcept;
     void applyMix(int vi, int m, uint64_t c) noexcept;
     void applyMixDef(int vi, int track, int ins, int m, uint64_t c) noexcept;
@@ -4267,6 +6714,8 @@ struct Engine::Impl {
     void polyTrigger(int i, const SeqLane& l, int st, double level, int mix, int64_t gateHold, double drumTr, int ins,
                      uint64_t c) noexcept;
     void hardPoly(int i, uint64_t c, bool cut = false) noexcept;
+    void polyStart(int i, int k, double note, double level, int mix, int64_t gateHold, double drumTr, int ins, int dur,
+                   uint64_t c) noexcept;
     int slideTarget(int i, const SeqLane& l, int st, int& k) const noexcept;
     void armSlide(int vi, int i, const SeqLane& l, int st, double stepSamp, uint64_t c) noexcept;
     void armArpSlide(int i, const SeqLane& l, int st, double stepSamp) noexcept;
@@ -4274,6 +6723,7 @@ struct Engine::Impl {
     void holdGlide(int vi, bool snap, uint64_t c) noexcept;
     void laneArpTick(int i, uint64_t c) noexcept;
     void setStepPan(int i, double pan, uint64_t c) noexcept;
+    void setStepMix(int i, double insert, double send, uint64_t c) noexcept;
     void dropStepPans(uint64_t c) noexcept;
     void arpPulse(uint64_t c, int64_t pulse = kNoPulse, bool lanesToo = true, int weight = 1) noexcept;
     // Half pulses that the clock delivers: all of them for an odd division (1/64), whole clocks otherwise.

@@ -1,3 +1,7 @@
 *.sh text eol=lf
 *.iss text eol=crlf
 *.patch -text
+src/ymio/replay/STYMREPL.BIN binary
+third_party/sc68/Replay/*.bin binary
+third_party/sc68/Players/** -text
+src/plugincore/demos/*.stym binary

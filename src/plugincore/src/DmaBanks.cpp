@@ -1,6 +1,8 @@
 // STYM2149 — plugincore: named DMA banks
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of DmaBanks.h: banks of DMA slots and their JSON library file.
 #include "plugincore/DmaBanks.h"
 
 #include <algorithm>
@@ -29,6 +31,8 @@ json::Value slotJson(const DmaSlot& s, std::span<const int8_t> bytes, const std:
     o.set("loop", s.loop ? 1 : 0);
     o.set("start", double(s.start));
     o.set("end", double(s.end));
+    o.set("loopStart", double(s.loopStart));  // a loop of its own inside Start-End
+    o.set("loopEnd", double(s.loopEnd));
     std::vector<uint8_t> raw(bytes.size());
     for (size_t i = 0; i < raw.size(); ++i) raw[i] = uint8_t(bytes[i]);
     o.set("data", base64Encode(raw));
@@ -53,7 +57,10 @@ void readSlot(const json::Value& o, DmaSlot& s, SharedSamples<int8_t>& bytes, st
     s.cents = std::clamp(num("cents", 0), -ymengine::kDmaCentsMax, ymengine::kDmaCentsMax);
     s.loop = num("loop", 0) != 0;
     s.end = uint32_t(std::clamp(std::floor(num("end", 0)), 0.0, double(UINT32_MAX)));
-    s.start = uint32_t(std::clamp(std::floor(num("start", 0)), 0.0, double(s.end)));
+    // End 0 is the whole sample: Start kept (as State.cpp, 59).
+    s.start = uint32_t(std::clamp(std::floor(num("start", 0)), 0.0, s.end ? double(s.end) : double(UINT32_MAX)));
+    s.loopStart = uint32_t(std::clamp(std::floor(num("loopStart", 0)), 0.0, double(UINT32_MAX)));
+    s.loopEnd = uint32_t(std::clamp(std::floor(num("loopEnd", 0)), 0.0, double(UINT32_MAX)));
     if (const json::Value* v = o.find("data"); v && v->isString()) {
         const std::vector<uint8_t> raw = base64Decode(v->string());
         bytes = std::vector<int8_t>(raw.begin(), raw.end());

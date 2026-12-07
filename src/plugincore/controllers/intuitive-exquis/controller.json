@@ -1,0 +1,202 @@
+{
+  "format": 1,
+  "id": "intuitive-exquis",
+  "name": "Exquis (Developer Mode)",
+  "vendor": "Intuitive Instruments",
+  "ports": {
+    "in": [
+      "Exquis"
+    ],
+    "out": [
+      "Exquis"
+    ]
+  },
+  "init": [
+    "F0 00 21 7E 7F 00 2B F7",
+    "F0 00 21 7E 7F 02 00 00 00 00 70 2C 2C 78 48 20 78 5C 1C 74 70 24 58 6C 24 30 60 30 24 5C 50 2C 64 70 38 54 78 34 40 74 48 40 74 58 3C 70 6C 38 64 78 4C 5C 5C 44 2C 4C 4C 4C 70 60 00 00 7F 00 7F 00 00 18 18 18 F7"
+  ],
+  "exit": [
+    "F0 00 21 7E 7F 00 00 F7"
+  ],
+  "map": [
+    {
+      "key": "CC110",
+      "id": "vol",
+      "channel": 16,
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC111",
+      "id": "ef",
+      "channel": 16,
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC112",
+      "id": "np",
+      "channel": 16,
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC113",
+      "id": "vibDepth",
+      "channel": 16,
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC105",
+      "id": "cmd:playStop",
+      "channel": 16
+    },
+    {
+      "key": "CC102",
+      "id": "cmd:record",
+      "channel": 16
+    },
+    {
+      "key": "CC107",
+      "id": "cmd:nextPattern",
+      "channel": 16
+    },
+    {
+      "key": "CC106",
+      "id": "cmd:prevPattern",
+      "channel": 16
+    },
+    {
+      "key": "CC108",
+      "id": "cmd:undo",
+      "channel": 16
+    },
+    {
+      "key": "CC109",
+      "id": "cmd:redo",
+      "channel": 16
+    }
+  ],
+  "grid": {
+    "rows": 11,
+    "cols": 6,
+    "channel": 16,
+    "notes": [
+      [
+        55,
+        56,
+        57,
+        58,
+        59,
+        60
+      ],
+      [
+        50,
+        51,
+        52,
+        53,
+        54,
+        127
+      ],
+      [
+        44,
+        45,
+        46,
+        47,
+        48,
+        49
+      ],
+      [
+        39,
+        40,
+        41,
+        42,
+        43,
+        127
+      ],
+      [
+        33,
+        34,
+        35,
+        36,
+        37,
+        38
+      ],
+      [
+        28,
+        29,
+        30,
+        31,
+        32,
+        127
+      ],
+      [
+        22,
+        23,
+        24,
+        25,
+        26,
+        27
+      ],
+      [
+        17,
+        18,
+        19,
+        20,
+        21,
+        127
+      ],
+      [
+        11,
+        12,
+        13,
+        14,
+        15,
+        16
+      ],
+      [
+        6,
+        7,
+        8,
+        9,
+        10,
+        127
+      ],
+      [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5
+      ]
+    ],
+    "colors": {
+      "off": 0,
+      "clip": 17,
+      "playing": 18,
+      "queued": 18,
+      "stopping": 19
+    },
+    "trackColors": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ]
+  },
+  "script": "controller.lua"
+}

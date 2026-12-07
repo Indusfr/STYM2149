@@ -1,5 +1,5 @@
 // STYM2149 — ymio: uncompressed ZIP archive of the stems
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/Zip.h"
 
@@ -92,6 +92,7 @@ uint32_t crc32Combine(uint32_t crcA, uint32_t crcB, uint64_t lengthB) noexcept {
     return crcA ^ crcB;
 }
 
+// Local file header written provisionally (CRC and sizes 0, completed by end()), then `prefixBytes` zeros.
 bool ZipWriter::begin(const std::string& name, size_t prefixBytes) {
     if (open_ || entries_.size() >= 0xFFFF) return false;
     Entry e;
@@ -113,6 +114,8 @@ bool ZipWriter::write(std::span<const uint8_t> body) {
     return sink_.write(body);
 }
 
+// Writes the prefix in its reserved place, then seeks back to the local header to fill in CRC-32 (prefix and body
+// combined) and sizes, and returns to the end.
 bool ZipWriter::end(std::span<const uint8_t> prefix) {
     if (!open_ || prefix.size() != prefix_) return false;
     open_ = false;
@@ -125,6 +128,7 @@ bool ZipWriter::end(std::span<const uint8_t> prefix) {
     return sink_.seek(e.offset) && sink_.write(h) && sink_.write(prefix) && sink_.seek(endAt);
 }
 
+// Central directory (one 46-byte record + name per entry) and the 22-byte end-of-central-directory record.
 bool ZipWriter::finish() {
     if (open_) return false;
     const uint64_t cdAt = sink_.position();

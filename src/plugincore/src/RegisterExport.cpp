@@ -1,6 +1,8 @@
 // STYM2149 — plugincore: register exports of the File menu (STYM2149_SPEC.md §8)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of RegisterExport.h: the offline render that captures one register frame per replay tick.
 #include "plugincore/RegisterExport.h"
 
 #include <algorithm>

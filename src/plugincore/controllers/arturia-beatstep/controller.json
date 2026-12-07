@@ -1,0 +1,64 @@
+{
+  "format": 1,
+  "id": "arturia-beatstep",
+  "name": "BeatStep (relative)",
+  "vendor": "Arturia",
+  "ports": {
+    "in": [
+      "Arturia BeatStep"
+    ],
+    "out": [
+      "Arturia BeatStep"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC10",
+      "id": "vol",
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC74",
+      "id": "ef",
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC71",
+      "id": "np",
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC76",
+      "id": "vibDepth",
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC77",
+      "id": "vibRate",
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC93",
+      "id": "chLevel",
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC73",
+      "id": "atkNoise",
+      "range": true,
+      "encoder": "offset"
+    },
+    {
+      "key": "CC75",
+      "id": "glide",
+      "range": true,
+      "encoder": "offset"
+    }
+  ]
+}

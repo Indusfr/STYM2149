@@ -1,5 +1,5 @@
 // STYM2149 — plugincore: export of the Song as a maxYMiser song (.MYS) and voiceset (.MYV)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // What the Song plays in Authentic 3ch, frame by frame (the capture of the register exports), written as rows
@@ -32,6 +32,16 @@
 
 namespace stym::plugin {
 
+// The U commands of maxYMiser (gwEm's .Uwire) for the LMC1992's master volume and side volumes, given as the
+// data of gxx, lxx and rxx (0-40, 0-20, 0-20): `master` U80-UA0, `pan` UC0-UE0. The pan keeps one side at its
+// maximum, the master taking what both sides lose; `approx` when a setting is quieter than the U values reach.
+struct MicrowireLmc {
+    int master = 0xA0, pan = 0xD0;
+    bool approx = false;
+};
+MicrowireLmc microwireLmc(int master, int left, int right) noexcept;
+
+// A maxYMiser song (.mys) and its voiceset (.myv) made from the project, with the counts the end-of-export alert shows.
 struct MaxYmExport {
     ymio::MysSong song;
     ymio::MyvVoiceset voices;
@@ -40,16 +50,18 @@ struct MaxYmExport {
     int instruments = 0;
     int notes = 0;        // rows that start a note
     int samples = 0;      // digidrum samples
-    uint32_t frameHz = 50;
+    uint32_t frameHz = 50;  // replay rate, in Hz
     double seconds = 0;   // played once
     bool loops = false;   // the song goes back to the restart entry
     std::vector<std::string> remarks;  // what the routine does not play as heard
 };
+// Either a value or an error.
 struct MaxYmExportResult {
     std::optional<MaxYmExport> value;
     std::string error;  // why nothing is exported
 };
 
+// Renders the Song offline (captureSong) and plays the result back to compare: export worker thread.
 // The Song as maxYMiser plays it (see above), in Authentic 3ch; nullopt if `cancel` becomes true.
 std::optional<MaxYmExportResult> exportMaxYm(const ParamValues& values, const NonParamState& extras,
                                              const std::atomic<bool>* cancel = nullptr);

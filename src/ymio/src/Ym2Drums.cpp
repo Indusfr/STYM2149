@@ -1,5 +1,5 @@
 // STYM2149 — ymio: digidrum bank of YM2 files
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Data of AtariAudio 1.26 (ym2data.h and YmRenderer.cpp, © 2026 Arnaud Carré, MIT licence): the bank of the 40

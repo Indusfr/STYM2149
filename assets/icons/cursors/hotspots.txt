@@ -1,0 +1,4 @@
+# Hot spot of each cursor: name, x, y (pixels from the top left corner of its picture).
+pencil 1 16
+scissors 11 9
+bee 12 12

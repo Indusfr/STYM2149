@@ -1,5 +1,5 @@
 // STYM2149 — plugincore: triple buffer between a writing thread and a reading thread, without lock or allocation
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The writer fills back() then publishes; the reader takes the last publication with update() and reads it in
@@ -17,6 +17,7 @@ template <class T>
 class TripleBuffer {
 public:
     // Writing thread.
+    // back(): the object to fill; publish(): makes it the latest publication and takes another free object as back().
     T& back() noexcept { return items_[back_]; }
     void publish() noexcept { back_ = uint8_t(middle_.exchange(uint8_t(back_ | kFresh), std::memory_order_acq_rel) & kIndex); }
 

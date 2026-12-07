@@ -1,5 +1,5 @@
 // STYM2149 — ymio: writing SNDH files (STYM2149_SPEC.md §8)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // File layout: three BRA.W (init, exit, play), the SNDH header, the routine, its variables, the tables (subsongs,
@@ -14,6 +14,7 @@
 #include "ymio/SndhWriter.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <map>
 #include <tuple>
@@ -47,6 +48,7 @@ constexpr int kSaveMfp = kSaveVec + 12;              // IERA, IERB, IMRA, IMRB, 
 constexpr int kSync = kSaveMfp + 8;                  // demo sync byte: last Zxx command played, 0 at init
 constexpr int kVarsSize = kSync + 2;
 static_assert(kFmTab + 2 * kFmSteps <= kVoiceSize);
+// Offset in the variables of a field of voice v (0 to 2).
 constexpr int voiceVar(int v, int field) { return kVoiceVars + v * kVoiceSize + field; }
 
 // Timer of each channel: A, B, D (C stays with the system). MC68901: TACR $FFFA19, TBCR $FFFA1B, TCDCR $FFFA1D
@@ -69,17 +71,32 @@ constexpr uint8_t kAbBits = 0x21, kDBits = 0x10;
 // Absolute short addresses (absW), sign-extended by the 68000: $8800.w is the chip at $FF8800, $8900.w the DMA sound
 // registers at $FF8900; the MFP addresses above work the same way.
 constexpr uint16_t kYm = 0x8800, kDma = 0x8900;
+// STE Microwire: data $FF8922 and mask $FF8924 (Atari memory map; AtariAudio, SteDac.cpp). A command for the
+// LMC1992 is 11 bits, address %10, 3-bit command (1 bass, 2 treble), 6-bit data (0 to 12, 6 flat: 2·d − 12 dB;
+// Hatari, dmaSnd.c). The mask $07FF sends the 11 low bits; it turns back to $07FF once the 16 bits are shifted out.
+constexpr uint16_t kMwData = 0x8922, kMwMask = 0x8924, kMwMaskAll = 0x07FF;
+// A bass or treble word: the gain clamped to -12..+12 dB and rounded toward zero to an even value, as data (dB + 12)
+// / 2.
+constexpr uint16_t microwireTone(int cmd, int db) {
+    return uint16_t(0x400 | cmd << 6 | ((std::clamp(db, -12, 12) / 2 * 2 + 12) / 2));
+}
+// The other commands: 0 the mix, 3 the master volume, 4 the right volume, 5 the left volume, `data` their 6
+// bits (datasheet; Hatari, dmaSnd.c).
+constexpr uint16_t microwireWord(int cmd, int data) { return uint16_t(0x400 | cmd << 6 | (data & 0x3f)); }
+constexpr int kMwMix = 0, kMwMaster = 3, kMwRight = 4, kMwLeft = 5;
 
 // Stream commands: 0 end; per channel, SID, Sync Buzzer or Digidrum start (prescaler, data, value), stop, data,
 // prescaler, value, FM Voice start (prescaler, data, steps n, n periods on two bytes each, high byte first) and its
 // periods (n, n periods); then DMA start (copy on two bytes) and DMA stop (STE; never written for an ST, whose table
-// skips them); then Zxx (value of the sync byte).
+// skips them); then Zxx (value of the sync byte); then, when a take changes the STE bass or treble, a
+// Microwire word on two bytes, high byte first.
 // Command byte = 1 + channel × kVoiceOps + operation, so the three channels take 1 to 27.
 enum VoiceOp : int { kSidStart, kBuzStart, kDigStart, kStop, kData, kCtrl, kValue, kFmStart, kFmPeriods, kVoiceOps };
 constexpr uint8_t voiceOp(int v, VoiceOp k) { return uint8_t(1 + v * kVoiceOps + k); }
 constexpr uint8_t kOpDmaStart = 1 + 3 * kVoiceOps;
 constexpr uint8_t kOpDmaStop = kOpDmaStart + 1;
 constexpr uint8_t kOpSync = kOpDmaStop + 1;
+constexpr uint8_t kOpTone = kOpSync + 1;
 
 enum EffectType : int { kNone = -1, kSid = 0, kBuzzer = 1, kDrum = 2, kFm = 3 };
 
@@ -93,7 +110,7 @@ constexpr uint16_t regs(std::initializer_list<int> list) {
 
 // Labels shared by the routine and the data placed after it by sndhFile.
 struct Labels {
-    int init, exit, play, vars, sync, subtab, drumtab, dmatab, stopfx, writeR7;
+    int init, exit, play, vars, sync, subtab, drumtab, dmatab, stopfx, writeR7, microwire;
 };
 
 // Timer D shares TCDCR with timer C: only its own bits are cleared or set.
@@ -198,7 +215,10 @@ void emitIrqHandlers(Asm& a, const Labels& L, int v, int sid, int buz, int dig, 
 // Complete routine (init, exit, play, interrupts); the tables and the streams follow, placed by the caller.
 // Init, exit and play keep A2 = VARS (and A1 = $FFFF8800 in exit and play) and restore every register they use
 // (playRegs), except A0, which the init returns.
-void emitRoutine(Asm& a, const Labels& L, bool ste, int subsongs) {
+// tone: the takes change the STE bass or treble, or the LMC1992's volumes or mix (`lmc`); the init,
+// the exit and the end of a subsong then send the flat setting (and the TOS volumes and mix), and the stream has the
+// Microwire command. Without it the routine is the same as before.
+void emitRoutine(Asm& a, const Labels& L, bool ste, bool tone, bool lmc, int subsongs) {
     const uint16_t playRegs = regs({D0, D1, D2, D3, D4, D5, D6, 8, 9, 10, 11, 12});
     std::array<int, 3> sid{}, buz{}, dig{}, fm{};
     for (int v = 0; v < 3; ++v) {
@@ -293,7 +313,33 @@ void emitRoutine(Asm& a, const Labels& L, bool ste, int subsongs) {
     a.bind(L.stopfx);
     for (int v = 0; v < 3; ++v) stopTimer(a, v);
     if (ste) a.move(Size::B, imm(0), absW(kDma + 1));
+    if (tone) {  // the LMC1992 back to flat: bass, then treble
+        a.move(Size::W, imm(microwireTone(1, 0)), dn(D2));
+        a.bsr(L.microwire);
+        a.move(Size::W, imm(microwireTone(2, 0)), dn(D2));
+        a.bsr(L.microwire);
+        if (lmc)  // master 0 dB, left and right 0 dB, the YM with the DMA sound
+            for (const uint16_t w : {microwireWord(kMwMaster, ymengine::kLmcMasterMax),
+                                     microwireWord(kMwLeft, ymengine::kLmcSideMax),
+                                     microwireWord(kMwRight, ymengine::kLmcSideMax),
+                                     microwireWord(kMwMix, ymengine::kLmcMixYm)}) {
+                a.move(Size::W, imm(w), dn(D2));
+                a.bsr(L.microwire);
+            }
+    }
     a.rts();
+    if (tone) {
+        // Microwire word in d2: mask, then data; the next command waits until the 16 bits are shifted out (the mask
+        // back to $07FF, about 16 µs on the STE).
+        a.bind(L.microwire);
+        const int wait = a.label();
+        a.move(Size::W, imm(kMwMaskAll), absW(kMwMask));
+        a.move(Size::W, dn(D2), absW(kMwData));
+        a.bind(wait);
+        a.cmpi(Size::W, kMwMaskAll, absW(kMwMask));
+        a.bccS(NE, wait);
+        a.rts();
+    }
     // R7: bits 0-5 from d1, bits 6-7 (directions of the chip ports) kept; a1 = $FFFF8800; d5, d6 clobbered.
     // Select, read and write happen with interrupts masked (SR level 7), so that no interrupt selects another
     // register in between.
@@ -355,7 +401,7 @@ void emitRoutine(Asm& a, const Labels& L, bool ste, int subsongs) {
         a.jmp(pcIdx(table, D0));
         a.bind(table);
         std::vector<int> handlers;
-        const int ops = kOpSync;
+        const int ops = tone ? kOpTone : kOpSync;
         a.w(0);  // command 0: end, never jumped to
         for (int k = 1; k <= ops; ++k) {
             handlers.push_back(a.label());
@@ -507,6 +553,15 @@ void emitRoutine(Asm& a, const Labels& L, bool ste, int subsongs) {
         a.bind(handlers[size_t(kOpSync - 1)]);
         a.move(Size::B, postInc(0), disp(2, kSync));
         a.bra(opLoop);
+        if (tone) {  // Microwire word, read byte by byte
+            a.bind(handlers[size_t(kOpTone - 1)]);
+            a.moveq(0, D2);
+            a.move(Size::B, postInc(0), dn(D2));
+            a.lsl(Size::W, 8, D2);
+            a.move(Size::B, postInc(0), dn(D2));
+            a.bsr(L.microwire);
+            a.bra(opLoop);
+        }
     }
 
     for (int v = 0; v < 3; ++v)
@@ -561,7 +616,10 @@ class Encoder {
 public:
     Encoder(const SndhWriteInfo& info, SndhReport& report) : info_(info), report_(report) {
         const double hz = info.clock.num && info.clock.den ? double(info.clock.num) / double(info.clock.den) : kAtariClockHz;
-        ratio_ = std::abs(hz - kAtariClockHz) < 0.5 ? 1.0 : kAtariClockHz / hz;
+        // An Atari clock, ST (PAL) or STE, as 2 MHz: the periods kept, the ST or STE playing them so.
+        const bool atari = std::abs(hz - kAtariClockHz) < 0.5 || std::abs(hz - ymcore::clocks::kAtariStfPal.hz()) < 0.5 ||
+                           std::abs(hz - ymcore::clocks::kAtariSte.hz()) < 0.5;
+        ratio_ = atari ? 1.0 : kAtariClockHz / hz;
     }
 
     std::vector<uint8_t> stream(const SndhSubsong& sub) {
@@ -572,6 +630,10 @@ public:
         std::array<Voice, 3> voices{};
         bool dmaOn = false;
         ymengine::DmaFrame dmaCur;
+        int bass = 0, treble = 0;  // STE bass and treble sent so far, in dB (flat at the start)
+        // The LMC1992's master, left, right and mix sent so far (the TOS setting at the start).
+        int master = ymengine::kLmcMasterMax, left = ymengine::kLmcSideMax, right = ymengine::kLmcSideMax,
+            mix = ymengine::kLmcMixYm;
         for (size_t k = 0; k < sub.frames.size(); ++k) {
             const RegisterFrame& f = sub.frames[k];
             const std::array<uint8_t, 14> r = atariRegisters(f, ratio_, report_.clampedPeriods);
@@ -599,9 +661,9 @@ public:
                     s.type = kNone;
                     continue;
                 }
-                // value: Digidrum slot, otherwise SID level or buzzer shape. A start (re)loads the timer; otherwise
-                // only what changed is sent.
-                const uint8_t value = uint8_t(type == kDrum ? e.value : (e.value & 15));
+                // value: Digidrum slot, otherwise SID level ($10 on the envelope) or buzzer shape. A start
+                // (re)loads the timer; otherwise only what changed is sent.
+                const uint8_t value = uint8_t(type == kDrum ? e.value : type == kSid ? (e.value & 0x1F) : (e.value & 15));
                 const uint8_t ctrl = uint8_t(e.timer.prescaler & 7), data = uint8_t(e.timer.data & 0xFF);
                 const bool start = e.restart || s.type != type || (type == kDrum && value != s.value);
                 if (type == kFm) {
@@ -651,6 +713,28 @@ public:
             }
             if (!sub.dma.empty() && k < sub.dma.size()) dmaFrame(sub.dma[k], ops, dmaOn, dmaCur);
             if (f.sync >= 0) ops.insert(ops.end(), {kOpSync, uint8_t(f.sync)});
+            // STE bass and treble: from flat at the start of the subsong (the routine sends it there).
+            if (info_.microwire) {
+                for (const auto& [cmd, db, cur] : {std::tuple{1, int(f.bass), &bass}, std::tuple{2, int(f.treble), &treble}}) {
+                    if (db == *cur) continue;
+                    const uint16_t w = microwireTone(cmd, db);
+                    ops.insert(ops.end(), {kOpTone, uint8_t(w >> 8), uint8_t(w)});
+                    *cur = db;
+                    tone_ = true;
+                }
+                for (const auto& [cmd, v, cur] : {std::tuple{kMwMaster, int(f.lmcMaster), &master},
+                                                  std::tuple{kMwLeft, int(f.lmcLeft), &left},
+                                                  std::tuple{kMwRight, int(f.lmcRight), &right},
+                                                  std::tuple{kMwMix, int(f.lmcMix), &mix}}) {
+                    if (v == *cur) continue;
+                    const uint16_t w = microwireWord(cmd, v);
+                    ops.insert(ops.end(), {kOpTone, uint8_t(w >> 8), uint8_t(w)});
+                    *cur = v;
+                    tone_ = lmc_ = true;
+                }
+            } else if (f.bass != 0 || f.treble != 0 || !f.lmcDefault()) {
+                ++report_.toneDropped;
+            }
 
             // R0-R12: only the values that differ from the last ones written.
             uint16_t mask = 0;
@@ -694,6 +778,8 @@ public:
     }
 
     const std::vector<DmaCopy>& copies() const noexcept { return copies_; }
+    bool tone() const noexcept { return tone_; }  // a Microwire command in a stream
+    bool lmc() const noexcept { return lmc_; }    // one of them for the volumes or the mix
 
 private:
     static inline const SndhDmaSample kNoDma{};
@@ -769,13 +855,16 @@ private:
     // engine.
     uint16_t copyFor(int slot, float step, float gain, uint32_t start) {
         const int level = gainLevel(gain);
-        const auto key = std::make_tuple(slot, step, level, start);
+        // The step as a key: its bits, once a NaN, an infinity or a step <= 0 is read as 1 (a NaN broke the order of
+        // the map).
+        const float stepF = std::isfinite(step) && step > 0 ? step : 1.0f;
+        const auto key = std::make_tuple(slot, std::bit_cast<uint32_t>(stepF), level, start);
         if (const auto it = index_.find(key); it != index_.end()) return it->second;
         const SndhDmaSample& s = info_.dma[size_t(slot)];
         const size_t ch = s.stereo ? 2 : 1;
         const size_t frames = s.data.size() / ch;
-        const double st = step > 0 ? double(step) : 1.0;
-        size_t n = size_t(std::ceil(double(frames - start) / st));
+        const double st = double(stepF);
+        size_t n = start < frames ? size_t(std::ceil(double(frames - start) / st)) : 0;
         if (n * ch > kSndhMaxDmaCopy) {
             n = kSndhMaxDmaCopy / ch;
             ++report_.dmaTruncated;
@@ -789,6 +878,8 @@ private:
                 c.data.push_back(int8_t(level >= 16 ? v : std::clamp<long>(std::lround(v * level / 16.0), -128, 127)));
             }
         }
+        // Never an empty copy (a start past the end): one silent word, which the DMA can play.
+        while (c.data.size() < 2) c.data.push_back(0);
         if (c.data.size() & 1) c.data.push_back(0);
         c.mode = uint8_t((s.rate & 3) | (s.stereo ? 0 : 0x80));
         c.control = s.loop ? 3 : 1;
@@ -802,7 +893,8 @@ private:
     SndhReport& report_;
     double ratio_ = 1;
     std::vector<DmaCopy> copies_;
-    std::map<std::tuple<int, float, int, uint32_t>, uint16_t> index_;  // (slot, step, gain level, start) → copy number
+    bool tone_ = false, lmc_ = false;
+    std::map<std::tuple<int, uint32_t, int, uint32_t>, uint16_t> index_;  // (slot, step bits, gain level, start) → copy number
 };
 
 // Header tag: its name, then its text and a zero byte.
@@ -814,6 +906,9 @@ void tag(Asm& a, const char* name, const std::string& text) {
 
 }  // namespace
 
+// The whole SNDH file, in memory order: three BRA (init, exit, play), the header tags, the 68000 routine, then the
+// data. Each subsong is turned into a frame stream by the Encoder; the file is refused when it would not fit in the
+// emulated Atari's memory above kSndhLoadAddress.
 SndhWriteResult sndhFile(std::span<const SndhSubsong> subsongs, const SndhWriteInfo& info) {
     SndhWriteResult res;
     if (subsongs.empty() || subsongs.size() > size_t(kSndhWriteMaxSubsongs)) {
@@ -837,7 +932,7 @@ SndhWriteResult sndhFile(std::span<const SndhSubsong> subsongs, const SndhWriteI
     }
 
     Asm a;
-    Labels L{a.label(), a.label(), a.label(), a.label(), a.label(),
+    Labels L{a.label(), a.label(), a.label(), a.label(), a.label(), a.label(),
              a.label(), a.label(), a.label(), a.label(), a.label()};
     a.bra(L.init);
     a.bra(L.exit);
@@ -846,11 +941,34 @@ SndhWriteResult sndhFile(std::span<const SndhSubsong> subsongs, const SndhWriteI
     for (const char ch : std::string_view("SNDH")) a.b(uint8_t(ch));
     if (!info.title.empty()) tag(a, "TITL", atariText(info.title));
     if (!info.composer.empty()) tag(a, "COMM", atariText(info.composer));
-    tag(a, "CONV", "STYM2149");
+    if (!info.ripper.empty()) tag(a, "RIPP", atariText(info.ripper));
+    if (!info.year.empty()) tag(a, "YEAR", atariText(info.year));
+    tag(a, "CONV", info.converter.empty() ? std::string("STYM2149") : atariText(info.converter));
+    if (info.defaultSubsong > 1 && info.defaultSubsong <= int(subsongs.size()))
+        tag(a, "!#", std::to_string(info.defaultSubsong));
     const std::string count = (subsongs.size() < 10 ? "0" : "") + std::to_string(subsongs.size());  // 01 to 99
     for (const char ch : "##" + count) a.b(uint8_t(ch));
+    // !#SN: a word per subsong, the offset of its zero-terminated name from the tag, after ## as the readers
+    // need the count; a subsong without a name points to an empty string.
+    if (std::any_of(info.names.begin(), info.names.end(), [](const std::string& n) { return !n.empty(); })) {
+        a.align();
+        for (const char ch : std::string_view("!#SN")) a.b(uint8_t(ch));
+        std::vector<std::string> texts;
+        size_t off = 4 + subsongs.size() * 2;
+        for (size_t k = 0; k < subsongs.size(); ++k) {
+            texts.push_back(k < info.names.size() ? atariText(info.names[k]) : std::string());
+            a.w(uint16_t(off));
+            off += texts.back().size() + 1;
+        }
+        for (const std::string& t : texts) {
+            for (const char ch : t) a.b(uint8_t(ch));
+            a.b(0);
+        }
+    }
     tag(a, "TC", std::to_string(hz));  // before TIME: AtariAudio counts the seconds there in ticks of this rate
     a.align();
+    // TIME: a word per subsong, its length in seconds, rounded (at least 1); FRMS: a long per subsong, its length in
+    // frames.
     for (const char ch : std::string_view("TIME")) a.b(uint8_t(ch));
     for (const SndhSubsong& s : subsongs) a.w(uint16_t(std::clamp<uint64_t>((s.frames.size() + hz / 2) / hz, 1, 65535)));
     for (const char ch : std::string_view("FRMS")) a.b(uint8_t(ch));
@@ -858,7 +976,7 @@ SndhWriteResult sndhFile(std::span<const SndhSubsong> subsongs, const SndhWriteI
     for (const char ch : std::string_view("HDNS")) a.b(uint8_t(ch));
     a.align();
 
-    emitRoutine(a, L, info.ste, int(subsongs.size()));
+    emitRoutine(a, L, info.ste, enc.tone(), enc.lmc(), int(subsongs.size()));
 
     // Data after the routine: variables (zeroed), subsong table, drum table, DMA table, then the frame streams, the
     // digidrum samples and the DMA copies that the tables point to (offsets resolved by Asm::finish).
@@ -874,12 +992,15 @@ SndhWriteResult sndhFile(std::span<const SndhSubsong> subsongs, const SndhWriteI
     a.align();
     std::vector<int> streamLabels, drumLabels(info.digidrums.size(), -1), copyLabels;
     a.bind(L.subtab);
+    // Subsong table: 8 bytes per subsong, the offset of its stream from the table, then its frame count.
     for (size_t k = 0; k < subsongs.size(); ++k) {
         streamLabels.push_back(a.label());
         a.dclDiff(streamLabels.back(), L.subtab);
         a.l(uint32_t(subsongs[k].frames.size()));
     }
     a.bind(L.drumtab);
+    // Digidrum table: 8 bytes per drum, the offset of its samples from the table, then its length (4-bit levels, a
+    // byte each).
     for (size_t k = 0; k < drumLabels.size(); ++k) {
         // Empty slot: zero offset and length (the encoder never starts it).
         if (info.digidrums[k].empty()) {
@@ -892,6 +1013,8 @@ SndhWriteResult sndhFile(std::span<const SndhSubsong> subsongs, const SndhWriteI
         a.l(uint32_t(info.digidrums[k].size()));
     }
     a.bind(L.dmatab);
+    // DMA table: 16 bytes per copy, the offset of its samples from the entry, its length, the mode and control bytes,
+    // then 6 zero bytes.
     for (const DmaCopy& c : enc.copies()) {
         const int entry = a.label();
         a.bind(entry);

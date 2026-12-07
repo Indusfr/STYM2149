@@ -1,5 +1,5 @@
 // STYM2149 — ymio: bounded Ice 2.4 decompression
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // From Hans Wessels' ice_24_depack (public domain, 2007). The length and distance tables and the bit reading order

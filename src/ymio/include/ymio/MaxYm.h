@@ -1,6 +1,9 @@
 // STYM2149 — ymio: reading and writing maxYMiser songs (.MYS) and voicesets (.MYV)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// maxYMiser (gwEm's Atari ST tracker) files: MYS songs and MYV voicesets, read and written for File > Import and
+// Export, and the maxYMiser songs found inside an SNDH it saved. The player is in MaxYmPlayer.h.
 //
 // gwEm never published these formats. Where the data sit comes from the public reverse engineering of minYMize
 // (Jean-Baptiste Queru, 2025, AGPL-3.0-or-later, codeberg.org/jbqueru/minymize, files mys.c and myv.c); what the
@@ -32,17 +35,17 @@
 
 namespace stym::ymio {
 
-inline constexpr int kMysRows = 64;
+inline constexpr int kMysRows = 64;  // rows per pattern
 inline constexpr int kMysMaxPatterns = 240;  // song entries from $F0 up are special, not patterns
-inline constexpr int kMysSteps = 256;
+inline constexpr int kMysSteps = 256;  // song table entries
 inline constexpr uint8_t kMysEmpty = 0xFF;    // song entry: nothing on this channel (and the undefined $F0-$FC)
 inline constexpr uint8_t kMysNoteOff = 0xFE;  // song entry: the channel is cut
 inline constexpr uint8_t kMysLoop = 0xFD;     // song entry: looping pattern of the jam mode, skipped in playback
 inline constexpr uint8_t kMysNoteOffRow = 1;  // note value of a "note off" row
 inline constexpr int kMyvInstruments = 32;
-inline constexpr int kMyvMaxSequences = 256;
-inline constexpr int kMyvSequenceLength = 63;
-inline constexpr int kMyvDigidrums = 8;
+inline constexpr int kMyvMaxSequences = 256;  // bound of the reader
+inline constexpr int kMyvSequenceLength = 63;  // words per sequence
+inline constexpr int kMyvDigidrums = 8;  // digidrums per voiceset
 
 // One row of one channel, with the values of the file as they are.
 struct MysRow {
@@ -50,21 +53,24 @@ struct MysRow {
     uint8_t instrument = 0;  // 0: nothing, 1-32
     uint8_t volume = 0;      // 0: nothing, 1-16
     uint8_t effect1 = 0, param1 = 0;  // effect: 0 or an ASCII letter or digit ('1'-'9', 'A'-'I', 'L'-'Z')
-    uint8_t effect2 = 0, param2 = 0;
+    uint8_t effect2 = 0, param2 = 0;  // second effect column, same coding
     bool empty() const noexcept { return *this == MysRow{}; }
     bool operator==(const MysRow&) const = default;
 };
 
+// A pattern unpacked: its 64 rows (empty rows included).
 struct MysPattern {
     std::array<MysRow, kMysRows> rows{};
 };
 
+// One entry of the song table: a pattern number (or kMysEmpty, kMysNoteOff, kMysLoop) per channel.
 struct MysStep {
     std::array<uint8_t, 3> channel{kMysEmpty, kMysEmpty, kMysEmpty};  // pattern of channels A, B, C
     uint8_t dma = 0;  // STe DMA column, kept as it is
     bool operator==(const MysStep&) const = default;
 };
 
+// A whole MYS file. The patterns are indexed by the song's entries (0 to kMysMaxPatterns - 1).
 struct MysSong {
     std::array<uint8_t, 64> header{};  // editor header; byte 13 is the song speed
     int speed = 6;                     // VBLs per row (header byte 13)
@@ -74,6 +80,7 @@ struct MysSong {
     std::vector<MysPattern> patterns;
 };
 
+// One instrument of a voiceset: its 64-byte record (name in bytes 0-15).
 struct MyvInstrument {
     std::string name;  // 15 characters at most
     // Bytes 16-63 of the instrument record, kept whole; the named fields below are read from and written to it.
@@ -91,6 +98,7 @@ struct MyvInstrument {
     bool operator==(const MyvInstrument&) const = default;
 };
 
+// A sequence: up to 63 words played one per sequence step (instrument's speed), looping at `repeat`.
 struct MyvSequence {
     std::array<uint16_t, kMyvSequenceLength> data{};
     uint8_t length = 1;  // 1-63
@@ -98,6 +106,7 @@ struct MyvSequence {
     bool operator==(const MyvSequence&) const = default;
 };
 
+// A whole MYV file: the 32 instruments, the sequences they name, the 8 digidrums.
 struct MyvVoiceset {
     std::array<MyvInstrument, kMyvInstruments> instruments{};
     std::vector<MyvSequence> sequences;  // sequence 0 is not shown in maxYMiser

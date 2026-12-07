@@ -9,15 +9,40 @@
       "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
     },
     {
+      "name": "windows-x86",
+      "generator": "Visual Studio 17 2022",
+      "architecture": "Win32",
+      "binaryDir": "${sourceDir}/build-windows-x86",
+      "condition": {"type": "equals", "lhs": "${hostSystemName}", "rhs": "Windows" }
+    },
+    {
       "name": "linux",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build-linux",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" },
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "macos-cross",
+      "displayName": "macOS universal from Linux (osxcross, compile only)",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build-macos-cross",
+      "toolchainFile": "${sourceDir}/cmake/toolchains/macos-osxcross.cmake",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0",
+        "STYM_BUILD_PLUGIN": "ON",
+        "STYM_BUILD_TOOLS": "OFF",
+        "STYM_BUILD_TESTS": "OFF"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
     }
   ],
   "buildPresets": [
     { "name": "windows", "configurePreset": "windows", "configuration": "Release" },
-    { "name": "linux", "configurePreset": "linux" }
+    { "name": "windows-x86", "configurePreset": "windows-x86", "configuration": "Release" },
+    { "name": "linux", "configurePreset": "linux" },
+    { "name": "macos-cross", "configurePreset": "macos-cross" }
   ]
 }

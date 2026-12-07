@@ -1,0 +1,3 @@
+# demosong writes the renders beside the songs: only the .stym files are kept.
+*.wav
+*.bin

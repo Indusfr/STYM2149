@@ -1,5 +1,5 @@
 // STYM2149 — ymio: Ice 2.4 decompression (packed SNDH files, "ICE!" mark)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Bounded rewrite of Hans Wessels' depacker ("placed in public domain 2007", ice_24.cpp of AtariAudio 1.26, kept

@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: Drum Kit window (#kitWin of the prototype), the eight instruments of the Chipdrum generator
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Choice of the instrument (Kick to Tom 2), its settings (one slider and one value to type per setting, ranges from
@@ -18,6 +18,7 @@
 #include <string_view>
 
 #include "gemui/Controls.h"
+#include "pluginui/OkCancel.h"
 #include "pluginui/Widgets.h"
 #include "ymengine/DrumKit.h"
 
@@ -51,6 +52,25 @@ public:
     // "kitReset", "kitBank", "kitName", and "kitInst0" to "kitInst7" for the instrument buttons.
     std::optional<gemui::Rect> rectOf(std::string_view id) const;
 
+    // The same kit in the GENERATOR frame of a Chipdrum track (Indus, 04/11/2026 01:45), through these.
+    // Name of instrument k (Kick to Tom 2); the instrument shown, here and in the frame (EditorSession::kitInst).
+    static std::string_view instName(int k);
+    static int rowsOf(int k);                         // settings of instrument k (4 or 5)
+    static std::string_view rowLabel(int k, int row);  // label of its setting `row`
+    int inst() const noexcept;  // 0 to ymengine::kDrumSlots - 1
+    void selectInst(int k);     // shows instrument k here and in the frame (a session value, no undo step)
+    // Setting `row` of the instrument shown: its label, its tooltip, its range and its value.
+    struct RowView {
+        std::string label, tip;
+        int min = 0, max = 0, value = 0;
+    };
+    RowView rowView(int row) const;
+    // Setting `row` of the instrument shown set to v, clamped to its range; no change, no undo step.
+    void setField(int row, int v, bool undo);
+    void audition();             // plays the instrument shown once (Audition)
+    void resetInst();            // its factory values (Reset)
+    void kitMenu(gemui::Button& anchor);  // the factory kits, in a menu under `anchor` (Kits)
+
 private:
     struct Row {
         gemui::Label label;
@@ -59,27 +79,25 @@ private:
         bool armed = false;  // drag started: the first movement makes the undo step
     };
 
-    void build();
-    void wire();
-    void layout();
+    void build();   // creates the widgets: the note and its rule, then the body (instruments, rows, bottom row)
+    void wire();    // connects the instrument buttons, the rows (one undo step per gesture) and the bottom buttons
+    void layout();  // places everything in the prototype's CSS boxes and fits the window to its widest row
     bool chipdrum() const noexcept;  // the focused track plays the Chipdrum generator
-    int inst() const noexcept;       // shown instrument, 0 (Kick) to 7 (Tom 2)
     // Changes the kit in the state; undo: one undo step before (pushKitUndo).
     void editKit(bool undo, const std::function<void(ymengine::KitParams&)>& fn);
-    // Setting `row` of the shown instrument set to v, clamped to its range; no change, no undo step.
-    void setField(int row, int v, bool undo);
 
     MainWindow& m_;
     // Shown above the body on a track that is not a Chipdrum.
     Paragraph off_{"This track is not a Chipdrum. Switch its generator to Chipdrum (Ctrl+C) to edit the kit."};
     Rule offRule_;
     Layer body_;  // everything below the note: at 40 % and inert on a track that is not a Chipdrum
-    std::array<gemui::Button, ymengine::kDrumSlots> inst_;
-    std::array<Row, kMaxRows> rows_;
+    std::array<gemui::Button, ymengine::kDrumSlots> inst_;  // Kick to Tom 2, the one shown lit
+    std::array<Row, kMaxRows> rows_;  // the settings of the instrument shown; rows beyond rows() hidden
     Rule sep_;
     gemui::Button play_{"Audition"}, reset_{"Reset"}, bank_{"Kits"};
     gemui::Label hint_{"Rebuilds live while playing.", 12};
     gemui::Label name_{"", 12};  // "Kit: " and the kit's name (kitLabel)
+    OkCancel okCancel_;
 };
 
 }  // namespace stym::pluginui

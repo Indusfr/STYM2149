@@ -1,5 +1,5 @@
 // STYM2149 — ymseq: sequencer tables
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymseq/Tables.h"
 
@@ -10,6 +10,7 @@
 namespace stym::ymseq {
 
 namespace {
+// Builds a Scale entry from its degrees in semitones (count = number of degrees).
 constexpr Scale scale(std::string_view name, std::initializer_list<int> d) {
     Scale s{name, {}, 0};
     for (int v : d) s.degrees[s.count++] = int8_t(v);
@@ -203,11 +204,11 @@ const std::array<std::string_view, 8> kDrumNames = {"Kick", "Snr", "Clap", "Hat"
 const std::array<std::string_view, 8> kDrumFullNames = {"Kick", "Snare", "Clap", "Hat",
                                                           "Open Hat", "Closed Hat", "Tom 1", "Tom 2"};
 
-const std::array<std::string_view, 13> kSlideCurveNames = {
+const std::array<std::string_view, 14> kSlideCurveNames = {
     "Linear", "Exponential", "Logarithmic", "S-curve", "Stepped", "Sawtooth", "Wobble",
-    "Chromatic", "Scale-locked", "Overshoot", "Bounce", "Random walk", "Custom"};
-const std::array<std::string_view, 13> kSlideCurveShort = {"LIN", "EXP", "LOG", "S",   "STP", "SAW", "WOB",
-                                                            "CHR", "SCL", "OVR", "BNC", "RND", "CUS"};
+    "Chromatic", "Scale-locked", "Overshoot", "Bounce", "Random walk", "Custom", "Period"};
+const std::array<std::string_view, 14> kSlideCurveShort = {"LIN", "EXP", "LOG", "S",   "STP", "SAW", "WOB",
+                                                            "CHR", "SCL", "OVR", "BNC", "RND", "CUS", "PER"};
 
 const std::array<EuclidRhythm, 23> kEuclidRhythms = {{
     {2, 5, "Classical"}, {3, 4, "Cumbia"}, {3, 8, "Tresillo"}, {4, 9, "Aksak"},

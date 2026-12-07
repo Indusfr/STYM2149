@@ -1,6 +1,9 @@
 // STYM2149 — plugincore: export of the Song as a YM-Tracker song (.ymt)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of YmtExport.h: the Song walked in play order, its steps written as YM-Tracker rows and effects, the
+// project's sounds as YM-Tracker instruments.
 #include "plugincore/YmtExport.h"
 
 #include <algorithm>
@@ -12,6 +15,7 @@
 #include "plugincore/Instruments.h"
 #include "plugincore/Mapping.h"
 #include "plugincore/RegisterImport.h"
+#include "plugincore/SongTime.h"
 #include "plugincore/SteMemory.h"
 #include "ymengine/Pitch.h"
 
@@ -26,8 +30,8 @@ using ymio::YmtCell;
 using ymio::YmtInstrument;
 
 constexpr int kMidiOffset = 23;          // YM-Tracker's note n is MIDI note n + 23 (37, its C-5, is C4)
-constexpr int kChannels = 4;             // three tone channels and the digidrum channel
-constexpr int kFxChannel = 3;            // the digidrum channel, which carries the Fxx
+constexpr int kMaxChips = 2;             // YM-Tracker plays one or two chips (Multi-PSG 2)
+constexpr int kMaxTracks = 4 * kMaxChips;
 constexpr int kMaxPositions = 256;       // those of an XM order table
 constexpr int kMaxInstruments = 16;      // the instrument slots of the demo songs (INFERRED)
 constexpr int kMaxSamples = 255;         // Z01 to ZFF
@@ -83,9 +87,11 @@ struct Tone {
     int midi = 60;
     int col = 64;           // volume column in force
     int vol4 = 15;          // volume of its sound
+    int volNow = 15;        // VOL in force: the note's, or the last one set on a held step since
     bool env = false;       // its sound plays the envelope
     int volSpeed = 0;       // volume slide of the track (Axy), kept from row to row
     bool vibOff = false, modOff = false, arp = false;  // Vxx, Mxx, Jxx in force
+    int bankTab = 0;  // the pitch table of the bank that Mxx names, 0: none
     const ymseq::Lane* switchLane = nullptr;
 };
 
@@ -108,18 +114,24 @@ public:
         swing_ = !ticks_ && std::abs(g.swing - 50) > 1e-9;
         loop_ = g.loop;
         a4_ = g.a4Hz;
-        dc_ = std::clamp<int>(g.digidrumChannel[0], 0, 2);
+        chips_ = std::clamp(ymengine::chipsOf(voiceMode(v)), 1, kMaxChips);
+        channels_ = 3 * chips_ + 1;
+        for (int k = 0; k < chips_; ++k) dc_[size_t(k)] = std::clamp<int>(g.digidrumChannel[size_t(k)], 0, 2);
+        // The YM tracks of each chip: 4k to 4k + 3 here, wherever the STE put them in the project.
+        for (int t = 0; t < 4 * chips_; ++t) real_[size_t(t)] = ymengine::chipTrack(voiceMode(v), steMachine(v), t / 4, t % 4);
         bool solo = false;
-        for (int t = 0; t < 4; ++t) solo = solo || toMix(v, t).solo;
-        for (int t = 0; t < 4; ++t) {
-            const ymengine::TrackMix m = toMix(v, t);
+        for (int t = 0; t < trackCount(v); ++t) solo = solo || toMix(v, t).solo;
+        for (int t = 0; t < 4 * chips_; ++t) {
+            const int rt = real_[size_t(t)];
+            const ymengine::TrackMix m = toMix(v, rt);
             audible_[size_t(t)] = m.enabled && !m.mute && (!solo || m.solo);
+            enabled_[size_t(t)] = m.enabled;  // its Sxx count even muted, as in the engine (lineCmd)
             level_[size_t(t)] = std::clamp(m.level, 0.0, 1.0);
-            gen_[size_t(t)] = effectiveGenerator(v, t);
-            octave_[size_t(t)] = x.seq.tracks[size_t(t)].octave;
-            length_[size_t(t)] = std::clamp(x.seq.tracks[size_t(t)].length, 0, ymseq::kSteps);
-            gate_[size_t(t)] = std::clamp(trackGate(v, t), 1, 100) / 100.0;
-            const ymengine::TrackParams tp = toTrack(v, t, x.tracks[size_t(t)]);
+            gen_[size_t(t)] = effectiveGenerator(v, rt);
+            octave_[size_t(t)] = x.seq.tracks[size_t(rt)].octave;
+            length_[size_t(t)] = std::clamp(x.seq.tracks[size_t(rt)].length, 0, ymseq::kSteps);
+            gate_[size_t(t)] = std::clamp(trackGate(v, rt), 1, 100) / 100.0;
+            const ymengine::TrackParams tp = toTrack(v, rt, x.tracks[size_t(rt)]);
             patch_[size_t(t)] = tp.patch;
             arp_[size_t(t)] = tp.arp;
         }
@@ -142,6 +154,7 @@ public:
         };
         const int restart = std::clamp(x_.seq.song.restartIndex(), 0, n - 1);
         int pos = 0, loopAt = -1, loopCount = 0;
+        bool back = false;
         while (pos < n) {
             const ymseq::SongEntry& e = E[size_t(pos)];
             if (e.kind == ymseq::SongKind::Loop) {
@@ -150,6 +163,7 @@ public:
                 if (t >= 0 && loopCount < std::max(1, e.rep)) {
                     ++loopCount;
                     pos = t;
+                    back = true;
                 } else {
                     if (loopAt == pos) loopAt = -1, loopCount = 0;
                     ++pos;
@@ -162,20 +176,42 @@ public:
                     cut_ = true;
                     return true;
                 }
-                visits_.push_back({pos, r});
+                visits_.push_back({pos, r, r == 0 && back});
             }
+            back = false;
             ++pos;
         }
         if (restartVisit_ < 0) restartVisit_ = 0;
         return !visits_.empty();
     }
 
+    // The engine's songTempoAt(entry, last step): the tempo of the BPM rows up to `entry`, back to an entry of a tempo of
+    // its own (0).
+    int tempoAt(int entry) const {
+        const auto& E = x_.seq.song.entries;
+        for (int j = std::min(entry, int(E.size()) - 1); j >= 0; --j) {
+            const ymseq::SongEntry& e = E[size_t(j)];
+            if (e.kind == ymseq::SongKind::Loop) continue;
+            if (e.kind == ymseq::SongKind::Pattern) {
+                const ymseq::Pattern& q = x_.seq.patterns[size_t(std::clamp(e.pat, 0, ymseq::kPatterns - 1))];
+                for (int s = std::clamp(q.steps, 1, ymseq::kSteps) - 1; s >= 0; --s)
+                    if (q.bpm[size_t(s)] >= ymengine::kTempoCmdMin) return int(q.bpm[size_t(s)]);
+            }
+            if (e.bpm > 0) return 0;
+        }
+        return 0;
+    }
+
     // ---- Rows: the steps as the sequencer plays them ----
     std::vector<Work> play(bool tempoAtStart) {
         reset();
         std::vector<Work> works;
-        std::array<Tone, 3> tone{};
-        long drumUntil = -1, drumCutAt = -1;  // rows (from the start) that the hit takes, the row where it is cut
+        std::array<Tone, 3 * kMaxChips> tone{};
+        // Per chip: rows (from the start) that its Digidrum hit takes, the row where it is cut.
+        std::array<long, kMaxChips> drumUntil, drumCutAt;
+        drumUntil.fill(-1);
+        drumCutAt.fill(-1);
+        const int kChannels = channels_, kFxChannel = channels_ - 1;  // the digidrum channel carries the Fxx
         long row = 0, stepAbs = 0;
         int speed = speed_, cmdBpm = 0;
         int ymtSpeed = -1, ymtBpm = -1;
@@ -189,12 +225,13 @@ public:
             w.rows = rows;
             w.cells.assign(size_t(rows * kChannels), YmtCell{});
             w.sound.assign(w.cells.size(), 0);
+            if (visits_[vi].back) cmdBpm = tempoAt(visits_[vi].entry - 1);  // as the engine (songTempoAt)
             if (e.bpm > 0) cmdBpm = 0;  // an entry with its own tempo starts at it, each repeat too
             for (int r = 0; r < rows; ++r, ++row, ++stepAbs) {
                 YmtCell* cells = &w.cells[size_t(r * kChannels)];
                 int* sound = &w.sound[size_t(r * kChannels)];
                 auto laneOf = [&](int t) -> const ymseq::Lane& {
-                    return pattern ? pat->lane(t) : *ymseq::emptyLane();
+                    return pattern ? pat->lane(real_[size_t(t)]) : *ymseq::emptyLane();
                 };
                 auto stepOf = [&](int t) {
                     const int L = length_[size_t(t)];
@@ -203,19 +240,22 @@ public:
                 auto lenOf = [&](int t) { return length_[size_t(t)] > 0 ? length_[size_t(t)] : rows; };
                 // Note-off entry: every note released at its start.
                 if (!pattern && e.kind == ymseq::SongKind::NoteOff && r == 0) {
-                    for (int t = 0; t < 3; ++t) {
-                        if (tone[size_t(t)].sounding) cells[t].note = kNoteOff;
-                        tone[size_t(t)].sounding = tone[size_t(t)].tied = tone[size_t(t)].slide = false;
+                    for (int ch = 0; ch < 3 * chips_; ++ch) {
+                        if (tone[size_t(ch)].sounding) cells[ch].note = kNoteOff;
+                        tone[size_t(ch)].sounding = tone[size_t(ch)].tied = tone[size_t(ch)].slide = false;
                     }
-                    if (row < drumUntil) cells[dc_].note = kNoteOff;
-                    drumUntil = drumCutAt = -1;
+                    for (int k = 0; k < chips_; ++k)
+                        if (row < drumUntil[size_t(k)]) cells[3 * k + dc_[size_t(k)]].note = kNoteOff;
+                    drumUntil.fill(-1);
+                    drumCutAt.fill(-1);
                 }
                 // Speed (Sxx, groove) or tempo of the row, and its length.
                 int rowTicks = 0;
                 double rowSec = 0;
                 if (ticks_) {
-                    for (int t = 0; t < 4; ++t)
-                        if (const int p = ymengine::seqCmdParam(laneOf(t).cmdAt(SeqCmd::Speed, stepOf(t))); p > 0)
+                    for (int t = 0; t < 4 * chips_; ++t)
+                        if (const int p = enabled_[size_t(t)] ? ymengine::seqCmdParam(laneOf(t).cmdAt(SeqCmd::Speed, stepOf(t))) : 0;
+                            p > 0)
                             speed = std::min(p, ymengine::kSpeedMax);
                     const int frames = speed + std::min<int>(groove_[size_t(r % grooveLen_)], ymengine::kGrooveMax);
                     const long want = std::lround(double(frames) / div_);
@@ -254,33 +294,42 @@ public:
                     }
                 }
 
-                // ---- The Digidrum track: its hits on the channel that it takes, from their row on ----
-                const ymseq::Lane& dl = laneOf(3);
-                const int ds = stepOf(3);
-                const int dn = audible_[3] ? dl.pat[size_t(ds)] : -1;
-                if (dl.cut[size_t(ds)] && dn < 0 && row < drumUntil) {  // CUT alone: the hit stops
-                    if (!cells[dc_].note) cells[dc_].note = kNoteOff;
-                    drumUntil = drumCutAt = -1;
+                // ---- The Digidrum track of each chip: its hits on the channel that it takes, from their row on ----
+                for (int k = 0; k < chips_; ++k) {
+                    const int dt = 4 * k + 3, dc = 3 * k + dc_[size_t(k)];
+                    long& until = drumUntil[size_t(k)];
+                    long& cutAt = drumCutAt[size_t(k)];
+                    const ymseq::Lane& dl = laneOf(dt);
+                    const int ds = stepOf(dt);
+                    const int dn = audible_[size_t(dt)] ? dl.pat[size_t(ds)] : -1;
+                    if (dl.cut[size_t(ds)] && dn < 0 && row < until) {  // CUT alone: the hit stops
+                        if (!cells[dc].note) cells[dc].note = kNoteOff;
+                        until = cutAt = -1;
+                    }
+                    if (dn >= 0) {
+                        if (dl.cnd[size_t(ds)]) lose("CND");
+                        hit(dt, dl, ds, lenOf(dt), dn, rowSec, row, cells[dc], sound[dc], tone[size_t(dc)], until,
+                            cutAt);
+                    } else if (row == cutAt && !cells[dc].note) {
+                        cells[dc].note = kNoteOff;  // a hit held for fewer steps than its sample lasts
+                    }
+                    if (row == cutAt) cutAt = -1;
                 }
-                if (dn >= 0) {
-                    if (dl.cnd[size_t(ds)]) lose("CND");
-                    hit(dl, ds, lenOf(3), dn, rowSec, row, cells[dc_], sound[dc_], tone[size_t(dc_)], drumUntil,
-                        drumCutAt);
-                } else if (row == drumCutAt && !cells[dc_].note) {
-                    cells[dc_].note = kNoteOff;  // a hit held for fewer steps than its sample lasts
-                }
-                if (row == drumCutAt) drumCutAt = -1;
 
-                // ---- Tone channels: tracks 1 to 3 ----
-                for (int t = 0; t < 3; ++t) {
-                    Tone& T = tone[size_t(t)];
+                // ---- Tone channels: tracks 1 to 3 of each chip (5 to 7 for the second) ----
+                for (int ch = 0; ch < 3 * chips_; ++ch) {
+                    const int k = ch / 3, t = 4 * k + ch % 3;
+                    Tone& T = tone[size_t(ch)];
                     const ymseq::Lane& l = laneOf(t);
                     const int s = stepOf(t);
                     const auto ss = size_t(s);
                     // Vxx, Mxx and Jxx: from their step to the next one of their kind, chased in a new pattern.
                     const bool chase = &l != T.switchLane;
                     T.switchLane = &l;
-                    if (chase) T.vibOff = T.modOff = T.arp = false;
+                    if (chase) {
+                        T.vibOff = T.modOff = T.arp = false;
+                        T.bankTab = 0;
+                    }
                     for (const SeqCmd k : {SeqCmd::Vibrato, SeqCmd::Mod, SeqCmd::Arpeggiator}) {
                         uint16_t c = l.cmdAt(k, s);
                         for (int b = s - 1; chase && !c && b >= 0; --b) c = l.cmdAt(k, b);
@@ -288,18 +337,38 @@ public:
                         const bool on = ymengine::seqCmdParam(c) != 0;
                         (k == SeqCmd::Vibrato ? T.vibOff : k == SeqCmd::Mod ? T.modOff : T.arp) =
                             k == SeqCmd::Arpeggiator ? on : !on;
+                        if (k == SeqCmd::Mod) T.bankTab = std::max(0, int(ymengine::seqCmdParam(c)) - 1);
                     }
                     if (const uint16_t a = l.cmdAt(SeqCmd::VolSlide, s)) T.volSpeed = ymengine::slideSpeed(a);
                     if (!audible_[size_t(t)]) continue;
-                    YmtCell& c = cells[t];
+                    YmtCell& c = cells[ch];
                     int n = l.pat[ss] >= 0 ? ymseq::absoluteNote(l, 1, s, octave_[size_t(t)]) : -1;
-                    if (t == dc_ && row < drumUntil) {  // the Digidrum hit takes the channel: the track gives up its step
+                    // Song entry transposition
+                    if (n >= 0 && e.transpose) n = std::clamp(n + e.transpose, 0, 127);
+                    if (ch % 3 == dc_[size_t(k)] && row < drumUntil[size_t(k)]) {  // the Digidrum hit takes the channel: the track gives up its step
                         if (n >= 0) ++underDrum_;
                         T.sounding = T.tied = T.slide = false;
                         continue;
                     }
                     if (n >= 0 && l.cnd[ss]) lose("CND");
-                    const double lvl = level_[size_t(t)] * l.vol[ss] / 15.0;
+                    if (ymengine::seqVolSet(l, s)) T.volNow = ymengine::seqVol(l.vol[ss]);  // 
+                    const double lvl = level_[size_t(t)] * T.volNow / 15.0;
+                    // Subtracted step volume: VOL takes 15 - VOL steps off the sound's volume, which a YM-Tracker
+                    // volume scales: written as the volume of the note's first frame (bug review 04/12/2026).
+                    // The track's own Step volume first, and before it the last vxx of the pass.
+                    int vmode = -1;
+                    for (int b = s; b >= 0 && vmode < 0; --b)
+                        if (const uint16_t c = l.cmdAt(SeqCmd::VolMode, b)) vmode = ymengine::seqCmdParam(c);
+                    const bool volSub = (vmode >= 0 ? vmode == ymengine::kVolModeSubtracted
+                                                    : ymengine::stepVolSubtracts(x_.global.volSubtract,
+                                                                                 x_.seq.tracks[size_t(t)].stepVol)) &&
+                                        T.volNow < 15;
+                    auto volCol = [&](int vol4) {
+                        if (!volSub) return vol64(attenuatedVolume(vol4, lvl));
+                        lose("the Subtracted step volume of VOL below F, written as a volume that scales the sound (as at "
+                             "its first frame)");
+                        return vol64(std::max(0, attenuatedVolume(vol4, level_[size_t(t)]) - (15 - T.volNow)));
+                    };
                     std::array<int, kFxKinds> fx;
                     fx.fill(-1);
                     std::array<char, kFxKinds> letter{};
@@ -316,7 +385,7 @@ public:
                     if (n < 0) {
                         if (T.sounding && T.tied && (l.tie[ss] || (T.slide && l.slide[ss]))) {
                             active = true;  // TIE or SLD: the note goes on, VOL sets its level
-                            const int v = vol64(attenuatedVolume(T.vol4, lvl));
+                            const int v = volCol(T.vol4);
                             if (v != T.col) {
                                 c.volume = volColumn(v);
                                 T.col = v;
@@ -339,7 +408,7 @@ public:
                             c.note = uint8_t(midi - kMidiOffset);
                             const int dp = std::abs(periodOf(T.midi) - periodOf(midi));
                             want(kPortaFx, '3', std::max(1, (dp + std::max(1, rowTicks - 1) - 1) / std::max(1, rowTicks - 1)));
-                            const int v = vol64(attenuatedVolume(T.vol4, lvl));
+                            const int v = volCol(T.vol4);
                             if (v != T.col) {
                                 c.volume = volColumn(v);
                                 T.col = v;
@@ -367,10 +436,10 @@ public:
                             const SoundKey key{I ? ins : -(t + 1), g,
                                                T.vibOff && p.vibratoOn && p.vibratoCents > 0,
                                                T.modOff && p.ornamentOn};
-                            sound[t] = keyOf(key) + 1;
+                            sound[ch] = keyOf(key) + 1;
                             c.note = uint8_t(midi - kMidiOffset);
                             T.vol4 = std::clamp<int>(p.volume, 0, 15);
-                            T.col = vol64(attenuatedVolume(T.vol4, lvl));
+                            T.col = volCol(T.vol4);
                             if (T.col != 64) c.volume = volColumn(T.col);
                             T.env = p.envelopeVolume || g == Generator::SyncBuzzer;
                             // Timer effects (INFERRED: they last until the end of the note).
@@ -383,11 +452,16 @@ public:
                             } else if (played == Generator::Chip && g == Generator::SyncBuzzer) {
                                 lose("GEN Chip Voice on a Sync Buzzer");
                             } else if (played == Generator::Fm) {
-                                lose("FM Voice steps (the note plays alone)");
+                                lose("FM Voice steps (the note plays alone)");  // YM-Tracker has no FM Voice
                             }
                             if (l.mix[ss]) lose("SRC");
                             const ymengine::TrackArp& arp = I ? I->arp : arp_[size_t(t)];
                             if (T.arp && arp.on) lose("ARP (Jxx)");
+                            // A pitch table of the bank: YM-Tracker's instrument holds one table, the
+                            // sound's own, which the note plays.
+                            if (const auto& bank = x_.seq.pitchBank;
+                                T.bankTab && size_t(T.bankTab) <= bank.size() && bank[size_t(T.bankTab) - 1].table.length)
+                                lose("pitch tables of the bank (Mxx)");
                             ++notes_;
                         }
                         T.midi = midi;
@@ -415,7 +489,12 @@ public:
                         want(kSlideFx, 'A', T.volSpeed > 0 ? std::min(T.volSpeed, 15) << 4 : std::min(-T.volSpeed, 15));
                     for (const SeqCmd k : {SeqCmd::PitchSlide, SeqCmd::EnvSlide, SeqCmd::NoiseSlide, SeqCmd::Offset,
                                            SeqCmd::Fine, SeqCmd::Lfo, SeqCmd::VolGlide, SeqCmd::EnvCurve,
-                                           SeqCmd::NoiseCurve, SeqCmd::Sync})
+                                           SeqCmd::NoiseCurve, SeqCmd::Sync, SeqCmd::SteBass,
+                                           SeqCmd::SteTreble,  // bxx, txx: no STE in YM-Tracker
+                                           SeqCmd::LmcMaster, SeqCmd::LmcLeft, SeqCmd::LmcRight,
+                                           SeqCmd::LmcMix,  // nor gxx, lxx, rxx, mxx
+                                           SeqCmd::SidDepth, SeqCmd::TimerBDetune,  // nor sxx, dxx
+                                           SeqCmd::Strum})                          // nor uxx
                         if (l.cmdAt(k, s)) lose(std::string{ymengine::kSeqCmdLetters[size_t(k)], 'x', 'x'});
                     // One effect per cell: the first by priority; a release without room goes to the next row.
                     int chosen = -1;
@@ -469,8 +548,8 @@ public:
         const int t = k.source < 0 ? -k.source - 1 : 0;
         const Instrument* I = k.source > 0 ? &x_.instruments[size_t(k.source - 1)] : nullptr;
         const TrackPatch& p = I ? I->patch : patch_[size_t(t)];
-        std::string name = I ? cleanInstrumentName(I->name) : cleanInstrumentName(x_.trackNames[size_t(t)]);
-        if (name.empty()) name = I ? "Instrument " + std::to_string(k.source) : "Track " + std::to_string(t + 1);
+        std::string name = I ? cleanInstrumentName(I->name) : cleanInstrumentName(x_.trackNames[size_t(real_[size_t(t)])]);
+        if (name.empty()) name = I ? "Instrument " + std::to_string(k.source) : "Track " + std::to_string(real_[size_t(t)] + 1);
         std::string tags = std::string(k.vibOff ? " V00" : "") + (k.modOff ? " M00" : "");
         if (!tags.empty()) name = name.substr(0, kInstrumentNameMax - std::min(tags.size(), kInstrumentNameMax)) + tags;
         in.name = cleanInstrumentName(name);
@@ -550,8 +629,9 @@ public:
             for (int i = 0; i < len; ++i) {
                 const auto k8 = size_t(i);
                 if (p.ornamentNoise[k8]) lose("noise steps of tables");
-                if (p.rows.noise[k8] || p.rows.mix[k8] || p.rows.gen[k8] || p.rows.fix[k8])
-                    lose("NP, MIX, GEN and FIX table rows");
+                if (p.rows.noise[k8] || p.rows.mix[k8] || p.rows.gen[k8] || p.rows.fix[k8] || p.rows.env[k8] ||
+                    p.rows.envPer[k8] || p.rows.timer[k8] || p.rows.sidDepth[k8] || p.rows.buzzFm[k8])
+                    lose("NP, MIX, GEN, FIX, ENV, EPR, TMR, SDP and BFM table rows");
             }
         }
         if (p.lfo.on) lose("LFO");
@@ -573,11 +653,14 @@ public:
         ymio::YmtSong& s = out.song;
         s.bpm = ticks_ ? int(std::lround(tickHz_ * 2.5)) : firstBpm_;
         s.speed = firstSpeed_;
-        s.chips = 1;
+        s.chips = chips_;
         s.toneChannels = 3;
         s.drumChannel = true;
+        const int kChannels = channels_, kFxChannel = channels_ - 1;
         for (int c = 0; c < kChannels; ++c) {
-            std::string name = c < 3 ? cleanTrackName(x_.trackNames[size_t(c)]) : std::string();
+            // Channel c of chip c / 3: track 4 (c / 3) + c % 3.
+            std::string name =
+                c < 3 * chips_ ? cleanTrackName(x_.trackNames[size_t(real_[size_t(4 * (c / 3) + c % 3)])]) : std::string();
             s.channelNames.push_back(name.empty() ? "Ch " + std::to_string(c + 1) : name);
         }
         // Instruments: the most played ones (16 slots, the Digidrums one included), the others played as the closest.
@@ -640,7 +723,7 @@ public:
             ymio::YmtPattern end;
             end.rows = kEndRows;
             end.cells.assign(size_t(kEndRows * kChannels), YmtCell{});
-            for (int c = 0; c < 3; ++c) end.cells[size_t(c)].note = kNoteOff;
+            for (int c = 0; c < 3 * chips_; ++c) end.cells[size_t(c)].note = kNoteOff;
             YmtCell& jump = end.cells[size_t((kEndRows - 1) * kChannels + kFxChannel)];
             jump.effect = 'B';
             jump.param = uint8_t(s.order.size());
@@ -689,6 +772,7 @@ public:
 private:
     struct Visit {
         int entry = 0, repeat = 0;
+        bool back = false;  // reached by a jump back: the BPM rows' tempo before it taken up
     };
 
     void reset() {
@@ -716,10 +800,10 @@ private:
 
     // A hit of the Digidrum track (Impl::laneStep, Impl::applyPitch): its slot and rate, held for its steps or its
     // sample, whichever is shorter; the melodic track of the channel gives up the rows that it takes.
-    void hit(const ymseq::Lane& l, int s, int len, int dn, double rowSec, long row, YmtCell& c, int& sound, Tone& T,
-             long& until, long& cutAt) {
+    void hit(int dt, const ymseq::Lane& l, int s, int len, int dn, double rowSec, long row, YmtCell& c, int& sound,
+             Tone& T, long& until, long& cutAt) {
         const auto ss = size_t(s);
-        const int note = (octave_[3] + 1) * 12 + dn;
+        const int note = (octave_[size_t(dt)] + 1) * 12 + dn;
         // The row gives the pad, the pad its Digidrum: that of the step's instrument, otherwise of the track.
         const int pad = (note % 12 + 12) % 12 % ymengine::kDigidrumPads;
         const int ins = l.ins[ss];
@@ -727,7 +811,7 @@ private:
                                   ? &x_.instruments[size_t(ins - 1)]
                                   : nullptr;
         const int slot =
-            std::min<int>((I ? I->patch : patch_[3]).digiPads[size_t(pad)], ymengine::kDigidrumSlotsMax - 1);
+            std::min<int>((I ? I->patch : patch_[size_t(dt)]).digiPads[size_t(pad)], ymengine::kDigidrumSlotsMax - 1);
         const ymengine::DigidrumSlot& d = x_.digiSlots[size_t(slot)].play;
         const ymengine::SampleSpan part =
             ymengine::sampleSpan(d.start, d.end, uint32_t(x_.digidrums[size_t(slot)].size()));
@@ -755,7 +839,7 @@ private:
         c = YmtCell{};
         c.note = kDrumNote;
         sound = keyOf(kDrumKey) + 1;
-        const int v = vol64(attenuatedVolume(15, level_[3] * l.vol[ss] / 15.0));
+        const int v = vol64(attenuatedVolume(15, level_[size_t(dt)] * ymengine::seqVol(l.vol[ss]) / 15.0));
         if (v != 64) c.volume = volColumn(v);
         c.effect = 'Z';
         c.param = uint8_t(it - samples_.begin() + 1);
@@ -778,14 +862,16 @@ private:
     uint32_t vbl_ = 50;
     int div_ = 1;
     double tickHz_ = 50, spb_ = 4, tempo_ = 120, a4_ = ymengine::kA4Hz;
-    int speed_ = 6, grooveLen_ = 1, dc_ = 2;
+    int speed_ = 6, grooveLen_ = 1, chips_ = 1, channels_ = 4;
+    std::array<int, kMaxChips> dc_ = {2, 2};  // channel of each chip that its Digidrum hits take
     std::array<uint8_t, ymengine::kGrooveSteps> groove_{};
-    std::array<bool, 4> audible_{};
-    std::array<double, 4> level_{}, gate_{};
-    std::array<Generator, 4> gen_{};
-    std::array<int, 4> octave_{}, length_{};
-    std::array<TrackPatch, 4> patch_{};
-    std::array<ymengine::TrackArp, 4> arp_{};
+    std::array<int, kMaxTracks> real_{};  // the project's track of each one here
+    std::array<bool, kMaxTracks> audible_{}, enabled_{};
+    std::array<double, kMaxTracks> level_{}, gate_{};
+    std::array<Generator, kMaxTracks> gen_{};
+    std::array<int, kMaxTracks> octave_{}, length_{};
+    std::array<TrackPatch, kMaxTracks> patch_{};
+    std::array<ymengine::TrackArp, kMaxTracks> arp_{};
     std::vector<Visit> visits_;
     int restartVisit_ = -1;
     // Found by play().
@@ -802,10 +888,14 @@ private:
 
 }  // namespace
 
-YmtExportResult exportYmt(const ParamValues& values, const NonParamState& extras, const std::string& title) {
+YmtExportResult exportYmt(const ParamValues& values, const NonParamState& source, const std::string& title) {
     YmtExportResult res;
-    if (voiceMode(values) != ymengine::VoiceMode::Authentic3) {
-        res.error = "YM-Tracker plays the three channels of one chip: switch to Authentic 3ch";
+    NonParamState extras = source;  // one pattern per entry: variations baked
+    std::vector<std::string> bakeNotes;  // what the bake of the curves leaves out
+    const int left = bakeSongForExport(values, extras, &bakeNotes);
+    const ymengine::VoiceMode mode = voiceMode(values);
+    if (mode != ymengine::VoiceMode::Authentic3 && mode != ymengine::VoiceMode::MultiPsg2) {
+        res.error = "YM-Tracker plays one or two chips: switch to Authentic 3ch or Multi-PSG 2";
         return res;
     }
     Writer w(values, extras);
@@ -814,6 +904,11 @@ YmtExportResult exportYmt(const ParamValues& values, const NonParamState& extras
         return res;
     }
     YmtExport out = w.assemble();
+    out.remarks.insert(out.remarks.end(), bakeNotes.begin(), bakeNotes.end());
+    // The entries that found no free pattern, said as the other losses (review 22/11/2026, R45).
+    if (left)
+        out.remarks.push_back("Song entries played without their transposition, track variations, volumes or curves "
+                              "(no free pattern): " + std::to_string(left) + ".");
     out.song.title = title;
     res.value = std::move(out);
     return res;

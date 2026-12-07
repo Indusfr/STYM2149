@@ -1,6 +1,9 @@
 // STYM2149 — plugincore: export of the Song as a TTrak module (.TPM)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of TTrakExport.h. Sections: what a channel plays at a frame (Want), TTrak's tables, pitches, the
+// instrument of a row, then the conversion of the whole song (convert) and its check against ymio::TtrakPlayer.
 #include "plugincore/TTrakExport.h"
 
 #include <algorithm>
@@ -99,6 +102,8 @@ bool fmLost(const RegisterFrame& f, int c) {
            ((amp & 16) || fmTable(e) < 0);
 }
 
+// What one channel of the chip plays at one frame, read from the captured registers and timer effects: the target the
+// TTrak instrument tables must reproduce.
 struct Want {
     bool heard = false;
     uint8_t step = 0;  // the amplitude envelope's byte that plays it (0: silence)
@@ -803,6 +808,8 @@ struct Cell {
 
 std::string count(int n, const char* one, const char* many) { return std::to_string(n) + " " + (n == 1 ? one : many); }
 
+// The whole conversion of a captured Song into a TTrak module (see TTrakExport.h), then the module replayed by
+// ymio::TtrakPlayer and compared with the capture frame by frame for the remarks; nullopt when cancelled.
 std::optional<TtrakExportResult> convert(const SongCapture& cap, const NonParamState& x, const std::string& title,
                                          const std::atomic<bool>* cancel) {
     auto cancelled = [&] { return cancel && cancel->load(std::memory_order_relaxed); };
@@ -1210,6 +1217,14 @@ std::optional<TtrakExportResult> convert(const SongCapture& cap, const NonParamS
                     "envelope): " + std::to_string(fmAlone) + ".");
     if (samplesLost || digiLost)
         n.push_back("Digidrums past the 32 samples of TTrak left out: " + std::to_string(samplesLost) + ".");
+    const auto tone = std::count_if(cap.frames.begin(), cap.frames.end(),
+                                    [](const ymengine::RegisterFrame& f) { return f.bass != 0 || f.treble != 0; });
+    if (tone) n.push_back("STE bass and treble left out (TTrak has no command for them): " + std::to_string(tone) + " frames.");
+    const auto lmc = std::count_if(cap.frames.begin(), cap.frames.end(),
+                                   [](const ymengine::RegisterFrame& f) { return !f.lmcDefault(); });
+    if (lmc)  // frames where the STE's LMC1992 volumes are not at rest
+        n.push_back("STE volumes and mix left out (TTrak has no command for them): " + std::to_string(lmc) +
+                    " frames.");
     if (cap.dma) n.push_back("STE DMA sound left out.");
     res.value = std::move(out);
     return res;

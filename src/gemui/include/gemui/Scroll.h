@@ -1,5 +1,5 @@
 // STYM2149 — gemui: scrolling area (the prototype's overflow:auto, GEM scrollbars of ::-webkit-scrollbar); scroll bar
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Content larger than the area scrolls. The scrollbars only appear if it overflows: vertical on the right,
@@ -15,6 +15,7 @@
 //
 // The content is made of the area's children, placed from contentOrigin(); scrolling moves them all.
 #pragma once
+#include <algorithm>
 #include <functional>
 
 #include "gemui/Controls.h"
@@ -39,7 +40,6 @@ public:
     // Size of the content, inner padding included (scrollWidth / scrollHeight without scrollbars).
     void setContentSize(int w, int h);
     int contentWidth() const noexcept { return contentW_; }
-    int contentHeight() const noexcept { return contentH_; }
 
     // Offset of the content (scrollLeft, scrollTop), limited to what overflows.
     Point scroll() const noexcept { return scroll_; }
@@ -64,6 +64,9 @@ public:
     // room for the arrow glyph between two rules.
     void setClosed(bool on);
     bool closed() const noexcept { return closed_; }
+    // No bars of its own: the pane scrolls by the wheel, scrollTo and a bar of its window's (the Mixer's strips under
+    // the window's bottom edge bar: Indus, 23/11/2026). The viewport is then the whole pane.
+    void setOwnBars(bool on);
 
     // Parts of the scrollbars (tests, layout). Up, Down, TrackV, ThumbV: vertical bar; Left, Right, TrackH, ThumbH:
     // horizontal bar; Corner: the square where both meet. A part absent from the pane has an empty rectangle.
@@ -95,6 +98,7 @@ private:
     int contentW_ = 0, contentH_ = 0;
     int bar_ = kBar;
     bool closed_ = false;
+    bool ownBars_ = true;  // setOwnBars
     Point scroll_;
 
     Part pressed_ = Part::None;
@@ -103,7 +107,7 @@ private:
     Desktop::TimerId repeat_ = 0;
 };
 
-// Scroll bar on its own (the notes of the Step Sequencer, eighth DAW test, item 93): a vertical slider drawn
+// Scroll bar on its own (the notes of the Piano Roll, eighth DAW test, item 93): a vertical slider drawn
 // and driven like ScrollPane's vertical bar, its right side against a window frame. The maximum at the top: an arrow
 // moves the value by one, a press on the track by `jump` towards the pointer (both repeated like ScrollPane's), the
 // thumb, as long as `page` of the range plus the page, is dragged; the wheel moves by one per notch. Its gestures
@@ -116,6 +120,14 @@ public:
     // page: the part of the range shown at once, in value units (sets the thumb's length); jump: value step of a press
     // on the track.
     void setPage(double page, double jump);
+    // The rule on the right side too, for a bar that does not sit against a window's frame (the pitch rows of the
+    // Modulation table), like a closed ScrollPane.
+    void setClosed(bool on);
+    bool closed() const noexcept { return closed_; }
+    // Horizontal (the steps of the Modulation table): drawn like ScrollPane's horizontal bar, its bottom side
+    // against a frame (with a rule when closed), the minimum on the left. Up is then the left button, Down the right.
+    void setHorizontal(bool on);
+    bool horizontal() const noexcept { return horizontal_; }
 
     // Parts (tests, layout).
     enum class Part { None, Up, Down, Track, Thumb };
@@ -126,11 +138,14 @@ public:
     void mouseDown(const MouseEvent& e) override;
     void mouseDrag(const MouseEvent& e) override;
     void mouseUp(const MouseEvent& e) override;
+    void mouseCancel() override { mouseUp({}); }  // the repeat stops, the gesture ends
     bool mouseWheel(const WheelEvent& e) override;
     Pointer pointer() const noexcept override { return Pointer::Arrow; }
+    Rect thumbRect() const noexcept override { return partRect(Part::Thumb); }
 
 private:
     void move(double v);  // clamped and snapped; onChange if it changes
+    double unit() const noexcept { return std::max(1.0, step()); }  // an arrow's move, a wheel notch's
     void stepPress();
     void armRepeat(double ms);
     int trackLength() const noexcept;
@@ -138,9 +153,10 @@ private:
     int thumbOffset() const noexcept;
 
     double page_ = 1, jump_ = 1;
+    bool closed_ = false, horizontal_ = false;
     Part pressed_ = Part::None;
     Point pointer_;
-    int dragFrom_ = 0;       // pointer y when the thumb was pressed
+    int dragFrom_ = 0;       // pointer y (x when horizontal) when the thumb was pressed
     double dragValue_ = 0;   // value at that moment
     Desktop::TimerId repeat_ = 0;
 };

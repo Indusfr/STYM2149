@@ -1,0 +1,116 @@
+{
+  "format": 1,
+  "id": "korg-nanokontrol2",
+  "name": "nanoKONTROL2",
+  "vendor": "KORG",
+  "ports": {
+    "in": [
+      "nanoKONTROL2"
+    ],
+    "out": [
+      "nanoKONTROL2"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC0",
+      "id": "mixFad0",
+      "range": true
+    },
+    {
+      "key": "CC16",
+      "id": "mixPan0",
+      "range": true
+    },
+    {
+      "key": "CC1",
+      "id": "mixFad1",
+      "range": true
+    },
+    {
+      "key": "CC17",
+      "id": "mixPan1",
+      "range": true
+    },
+    {
+      "key": "CC2",
+      "id": "mixFad2",
+      "range": true
+    },
+    {
+      "key": "CC18",
+      "id": "mixPan2",
+      "range": true
+    },
+    {
+      "key": "CC3",
+      "id": "mixFad3",
+      "range": true
+    },
+    {
+      "key": "CC19",
+      "id": "mixPan3",
+      "range": true
+    },
+    {
+      "key": "CC4",
+      "id": "mixFad4",
+      "range": true
+    },
+    {
+      "key": "CC20",
+      "id": "mixPan4",
+      "range": true
+    },
+    {
+      "key": "CC5",
+      "id": "mixFad5",
+      "range": true
+    },
+    {
+      "key": "CC21",
+      "id": "mixPan5",
+      "range": true
+    },
+    {
+      "key": "CC6",
+      "id": "mixFad6",
+      "range": true
+    },
+    {
+      "key": "CC22",
+      "id": "mixPan6",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad7",
+      "range": true
+    },
+    {
+      "key": "CC23",
+      "id": "mixPan7",
+      "range": true
+    },
+    {
+      "key": "CC41",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "CC42",
+      "id": "cmd:stop"
+    },
+    {
+      "key": "CC45",
+      "id": "cmd:record"
+    },
+    {
+      "key": "CC58",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC59",
+      "id": "cmd:nextTrack"
+    }
+  ]
+}

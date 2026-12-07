@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: drum kit of the Chipdrum generator
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Synthesis taken from the prototype (worklet, buildDrums and buildChipDrums; KIT_BANKS banks): eight adjustable
@@ -20,6 +20,8 @@ namespace stym::ymengine {
 // Settings of an instrument. Fields by family: kick and toms (pitch, sweep, dec, noise, vol), snare (body,
 // tone, dec, vol), clap (space, color, tail, vol), hats (metal, tune, dec, vol). Units and ranges of the prototype.
 struct DrumParams {
+    // a and b are the first two settings of the family: kick and toms (a pitch, b sweep), snare (a body, b tone),
+    // clap (a space, b color, dec tail), hats (a metal, b tune). noise is used by the kick and the toms only.
     double a = 0, b = 0, dec = 0, noise = 0, vol = 100;
     bool operator==(const DrumParams&) const = default;
 };
@@ -55,12 +57,13 @@ struct ChipDrumFrame {
 // by the voices at their attack.
 class DrumKit {
 public:
-    static constexpr uint32_t kSampleRate = 7800;
+    static constexpr uint32_t kSampleRate = 7800;  // rate of the 4-bit samples, in Hz (prototype's drum rate)
     static constexpr int kMaxFrames = 48;  // longest register drum, in VBL frames
 
     // Computes the samples and the frames. Without allocation; a few hundred microseconds: to be done outside
     // the audio thread when the kit changes during playback.
-    void build(const KitParams& kit, uint32_t vblHz, ymcore::MasterClock clock) noexcept;
+    // vblMilliHz: the VBL in frames per 1000 s (50 Hz: 50000).
+    void build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClock clock) noexcept;
 
     // 4-bit sample (32-channel mode) and VBL frames (3-channel mode) of a slot; empty outside 0-7.
     std::span<const uint8_t> sample(int slot) const noexcept;
@@ -73,9 +76,9 @@ private:
     static constexpr std::array<uint32_t, kDrumSlots> kOffsets = {0, 2340, 3744, 4992, 5694, 8034, 8385, 10101};
     static constexpr uint32_t kTotal = 11661;
 
-    std::array<uint8_t, kTotal> samples_{};
-    std::array<std::array<ChipDrumFrame, kMaxFrames>, kDrumSlots> frames_{};
-    std::array<uint8_t, kDrumSlots> frameCount_{};
+    std::array<uint8_t, kTotal> samples_{};  // the eight 4-bit samples back to back (values 0 to 15), see kOffsets
+    std::array<std::array<ChipDrumFrame, kMaxFrames>, kDrumSlots> frames_{};  // register frames per slot
+    std::array<uint8_t, kDrumSlots> frameCount_{};  // frames used in each row of frames_ (at most kMaxFrames)
 };
 
 }  // namespace stym::ymengine

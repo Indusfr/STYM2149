@@ -1,6 +1,8 @@
 // STYM2149 — plugincore: named Digidrum banks
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of DigidrumBanks.h: banks of Digidrum slots, their JSON library file, and the base64 codec they use.
 #include "plugincore/DigidrumBanks.h"
 
 #include <algorithm>
@@ -27,7 +29,13 @@ json::Value slotJson(const DigidrumSlotState& s, std::span<const uint8_t> nibble
     o.set("loop", s.play.loop ? 1 : 0);
     o.set("loopStart", double(s.play.start));
     o.set("loopEnd", double(s.play.end));
+    if (s.play.loopStart || s.play.loopEnd) {  // the sustain loop inside the part
+        o.set("sustainStart", double(s.play.loopStart));
+        o.set("sustainEnd", double(s.play.loopEnd));
+    }
     o.set("convert", s.convert == DigiConvert::YmLevels ? "ym" : "linear");
+    if (s.play.channel < ymengine::kDigidrumChannelTrack)  // its own ST channel: "A" to "C"
+        o.set("channel", std::string(1, char('A' + s.play.channel)));
     std::string hex(nibbles.size(), '0');
     for (size_t i = 0; i < nibbles.size(); ++i) hex[i] = kHex[nibbles[i] & 15];
     o.set("data", std::move(hex));
@@ -52,9 +60,17 @@ void readSlot(const json::Value& o, DigidrumSlotState& s, SharedSamples<uint8_t>
     s.play.cents = std::clamp(num("cents", 0), -kDigidrumCentsMax, kDigidrumCentsMax);
     s.play.loop = num("loop", 0) != 0;
     s.play.end = uint32_t(std::clamp(std::floor(num("loopEnd", 0)), 0.0, double(UINT32_MAX)));
-    s.play.start = uint32_t(std::clamp(std::floor(num("loopStart", 0)), 0.0, double(s.play.end)));
+    // End 0 is the whole sample: Start kept (as State.cpp, 59).
+    s.play.start = uint32_t(
+        std::clamp(std::floor(num("loopStart", 0)), 0.0, s.play.end ? double(s.play.end) : double(UINT32_MAX)));
+    s.play.loopStart = uint32_t(std::clamp(std::floor(num("sustainStart", 0)), 0.0, double(UINT32_MAX)));
+    s.play.loopEnd = uint32_t(std::clamp(std::floor(num("sustainEnd", 0)), 0.0, double(UINT32_MAX)));
     if (const json::Value* v = o.find("convert"); v && v->isString())
         s.convert = v->string() == "ym" ? DigiConvert::YmLevels : DigiConvert::Linear;
+    if (const json::Value* v = o.find("channel"); v && v->isString() && v->string().size() == 1) {
+        const int c = (v->string()[0] | 0x20) - 'a';
+        if (c >= 0 && c < kDigidrumChannelTrack) s.play.channel = uint8_t(c);
+    }
     if (const json::Value* v = o.find("data"); v && v->isString()) {
         // One value per hexadecimal digit; any other character is skipped.
         std::vector<uint8_t> nibbles;

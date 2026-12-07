@@ -6,6 +6,7 @@ add_library(ymengine STATIC
   src/DrumKit.cpp
   src/Pitch.cpp
   src/Engine.cpp
+  src/YmTables.cpp
   src/Sequence.cpp
   src/Sequencer.cpp)
 target_include_directories(ymengine PUBLIC include)

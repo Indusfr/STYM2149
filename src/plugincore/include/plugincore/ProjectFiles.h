@@ -1,6 +1,6 @@
 // STYM2149 — plugincore: binary files of the File menu (preset, pattern, Song, kit) and the naming rules of the
 // Patches library
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // File > Load, Save and Save as write and read the format of the plugin state (State.h), described in
@@ -27,8 +27,10 @@
 namespace stym::plugin {
 
 // The files of the File menu, and the Patches library (Patches.h).
-enum class FileKind : uint8_t { Preset, Pattern, Song, Kit, Patches };
-inline constexpr int kFileKinds = 5;
+// Project (the prototype's preset), Pattern, Song and Kit were the prototype's JSON files; they now name the binary
+// formats below (nativeExtension). Preset: the sounds, the banks and the settings, without the music.
+enum class FileKind : uint8_t { Project, Pattern, Song, Kit, Patches, Preset };
+inline constexpr int kFileKinds = 6;
 
 // Version of the STYM2149 additions in the JSON of the Patches library ("stym" key).
 inline constexpr int kStymFileVersion = 1;
@@ -45,37 +47,62 @@ std::string ensureJson(std::string_view name);
 std::string ensureExtension(std::string_view name, std::initializer_list<std::string_view> extensions);
 
 // A Song file read (NativeRead), applied by applySongFile.
+// songFile is the prototype's name for its Song file reader.
 struct SongFile {
-    ymseq::Song song;
-    bool songOn = false;
-    bool hasPatterns = false;  // it replaces the 32 patterns
-    std::array<std::optional<ymseq::Pattern>, ymseq::kPatterns> patterns;  // nullopt: no pattern
+    // Every Song of the file (Indus 26/11/2026 16:01, choice D, all the subsongs and the pattern bank), `current`
+    // the one played and edited.
+    std::vector<ymseq::Song> songs = std::vector<ymseq::Song>(1);
+    int current = 0;
+    bool songOn = false;  // the Song mode switch of the file
+    // Its tags (title, composer...), those of the project that wrote it; none in a file written before.
+    TuneTags tags;
+    bool hasTags = false;
+    bool hasPatterns = false;  // it replaces the patterns (ymseq::kPatterns: 256, 32 before)
+    std::vector<std::optional<ymseq::Pattern>> patterns =
+        std::vector<std::optional<ymseq::Pattern>>(size_t(ymseq::kPatterns));  // nullopt: no pattern (heap)
+    std::vector<ymengine::TrackFx> stepFx;     // effects of their FX and SND cells
+    std::vector<ymseq::PitchSlot> pitchBank;   // pitch tables of their Mxx
+    std::vector<ymengine::FxParams> stepMaster;  // master effects of the FX cells
 };
-// Reader of songFile of the prototype: Song and Song on replaced; patterns replaced if the file has some, the current
-// pattern staying the one with the same number (empty, of the current length, if the file lacks it).
+// Reader of songFile of the prototype: every Song and Song on replaced; patterns replaced if the file has
+// some, the current pattern staying the one with the same number (empty, of the current length, if the file lacks it).
 void applySongFile(const SongFile& f, ymseq::Project& p, bool& songOn);
 
 // Binary files of File > Load, Save and Save as: the format of the plugin state (State.h), described field by
 // field in docs/FILE_FORMAT.md, the flags of the header giving the kind of file. Project (.stym): the whole state
 // without the recorder take; pattern (.stympat): the current pattern, as pattern 0; Song (.stymsng): Song flag,
-// patterns created, Song; kit (.stymkit): the Chipdrum kit.
+// patterns created, every Song with its name and its curves, the project's tags; kit (.stymkit): the Chipdrum kit.
 std::string_view nativeExtension(FileKind k) noexcept;
 // Name offered by the first Save: "stym2149.stym", "stym2149.stympat"...
 std::string nativeFileName(FileKind k);
-std::vector<uint8_t> encodeNativeFile(FileKind k, const ParamValues& values, const NonParamState& extras);
+// preset: what a Preset file adds, ignored for the other kinds.
+std::vector<uint8_t> encodeNativeFile(FileKind k, const ParamValues& values, const NonParamState& extras,
+                                      const PresetExtras& preset = {});
+// A Preset file put in place: the values and the extras of the file, the music of `now` kept (the patterns,
+// the Songs and their curves, the Session, the tags, the view, the export target, the sequencer's tempo, timing, swing,
+// loop and Song mode).
+void applyPreset(const NonParamState& now, NonParamState& file);
 // Content that starts with the header of the format ("STYM").
 bool isNativeFile(std::string_view bytes) noexcept;
 // A binary file read: its kind and what it carries for that kind.
 struct NativeRead {
-    bool ok = false;
+    bool ok = false;  // false: not a readable file (nothing to apply)
     bool newer = false;       // refused: written by a more recent version of STYM2149
-    FileKind kind = FileKind::Preset;
+    FileKind kind = FileKind::Project;
     ParamValues values{};     // project
     NonParamState extras;     // project
     ymseq::Pattern pattern;   // pattern
+    std::vector<ymengine::TrackFx> stepFx;  // pattern: effects of its FX and SND cells (ymseq::adoptStepFx)
+    std::vector<ymseq::PitchSlot> pitchBank;  // pattern: pitch tables of its Mxx
+    std::vector<ymengine::FxParams> stepMaster;  // pattern: master effects of its FX cells
     SongFile song;            // Song, applied by applySongFile
     ymengine::KitParams kit;  // kit
+    PresetExtras preset;      // preset (with values and extras)
 };
+// Parses a file read from disk; allocates. Message thread (File > Load) or tests. Prefer readNativeFileOnHeap in the
+// editor.
 NativeRead readNativeFile(std::string_view bytes);
+// The same on the heap (a whole project, over 200 KB): what the editor and the plugin use.
+std::unique_ptr<NativeRead> readNativeFileOnHeap(std::string_view bytes);
 
 }  // namespace stym::plugin

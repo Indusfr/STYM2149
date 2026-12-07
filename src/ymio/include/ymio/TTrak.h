@@ -1,6 +1,9 @@
 // STYM2149 — ymio: reading and writing TTrak modules (.TPM), instruments (.TPI) and 4-bit samples (.4BI)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// TTrak files (TPM modules, TPI instruments, 4BI samples) read and written for File > Import and Export. The
+// player that models TTrak's replay routine is in TTrakPlayer.h.
 //
 // TTrak (2020) is an Atari ST tracker whose formats were never published. Their layout was found by studying how
 // TTrak 1.04 and its SNDH replay routine read and write them, for interoperability; none of TTrak's code, tables,
@@ -47,11 +50,12 @@ struct TtrakCell {
     uint8_t note = 0;        // 0: none; note n plays MIDI note n + 23 (A4 = 46)
     uint8_t instrument = 0;  // 0: none, 1-32
     uint8_t effect = 0;      // 0: none
-    uint8_t param = 0;
+    uint8_t param = 0;  // effect parameter
     bool empty() const noexcept { return *this == TtrakCell{}; }
     bool operator==(const TtrakCell&) const = default;
 };
 
+// One pattern: 64 rows of 3 channels ($400 bytes in the file).
 struct TtrakPattern {
     std::array<std::array<TtrakCell, kTtrakChannels>, kTtrakRows> rows{};
     std::array<std::array<uint8_t, 4>, kTtrakRows> spare{};  // the four unused bytes of each row, kept
@@ -92,8 +96,9 @@ struct TtrakInstrument {
     static constexpr int kEditor = 0x3BA;  // editor data (the drawn envelope's points), kept
     static constexpr int kName = 0x406, kNameSize = 16;
 
-    uint8_t& at(int offset) { return raw[size_t(offset)]; }
+    uint8_t& at(int offset) { return raw[size_t(offset)]; }  // byte at an offset of the record (no bound check)
     uint8_t at(int offset) const { return raw[size_t(offset)]; }
+    // Big-endian word at an offset of the record, read and written.
     uint16_t word(int offset) const { return uint16_t(raw[size_t(offset)] << 8 | raw[size_t(offset) + 1]); }
     void setWord(int offset, uint16_t v) {
         raw[size_t(offset)] = uint8_t(v >> 8);
@@ -107,25 +112,27 @@ struct TtrakInstrument {
     bool operator==(const TtrakInstrument&) const = default;
 };
 
+// A whole TPM module, its fields in file order.
 struct TtrakModule {
     std::array<uint8_t, 16> title{}, author{};  // as stored (padded with '-')
-    uint8_t length = 1, restart = 0, rate = 50;
-    std::array<uint8_t, 5> reserved{};
-    std::array<uint8_t, 16> groove{};
-    std::array<uint8_t, kTtrakPositions> order{};
+    uint8_t length = 1, restart = 0, rate = 50;  // positions played, restart position, replay rate (Hz)
+    std::array<uint8_t, 5> reserved{};  // $002B-$002F, kept
+    std::array<uint8_t, 16> groove{};  // ticks added to the speed per group of 16 rows
+    std::array<uint8_t, kTtrakPositions> order{};  // pattern number per position
     std::array<TtrakInstrument, kTtrakInstruments> instruments{};
-    std::vector<TtrakPattern> patterns;
+    std::vector<TtrakPattern> patterns;  // the patterns saved (ttrakPatternCount)
     // Sample slots, bytes as stored (end byte included); empty: no sample (saved as the single byte $80).
     std::array<std::vector<uint8_t>, kTtrakSampleSlots> samples{};
 
-    std::string titleText() const;
+    std::string titleText() const;  // without the padding
     std::string authorText() const;
-    void setTitle(std::string_view t);
+    void setTitle(std::string_view t);  // 16 characters at most, padded with '-'
     void setAuthor(std::string_view a);
     // A new TTrak module: no title, 50 Hz, one empty pattern, blank instruments.
     static TtrakModule blank();
 };
 
+// The value read, or nothing and the reason shown to the user.
 template <class T>
 struct TtrakResult {
     std::optional<T> value;
@@ -134,6 +141,7 @@ struct TtrakResult {
 
 // Read whole files held in memory. Pure functions; a cut or inconsistent file is refused.
 TtrakResult<TtrakModule> parseTtrakModule(std::span<const uint8_t> file);
+// A TPI file: one instrument and its sample.
 struct TtrakInstrumentFile {
     TtrakInstrument instrument;
     std::vector<uint8_t> sample;  // as stored; empty: none
@@ -156,6 +164,6 @@ std::vector<uint8_t> parseTtrak4bi(std::span<const uint8_t> file);
 
 // "GODMOD30" at the start: a TTrak module.
 bool isTtrakModule(std::span<const uint8_t> file) noexcept;
-bool isTtrakInstrument(std::span<const uint8_t> file) noexcept;
+bool isTtrakInstrument(std::span<const uint8_t> file) noexcept;  // "GODINS30" at the start: a TTrak instrument
 
 }  // namespace stym::ymio

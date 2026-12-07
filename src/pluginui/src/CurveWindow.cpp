@@ -1,9 +1,13 @@
 // STYM2149 — pluginui: Slide Curve window ("Custom" curve of the glissandos)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Behaviours taken from the prototype: buildCurveGrid, setCurve, refreshCurveWarn, refreshCurve, handlers of
 // #curveReset, #curveSmooth, #curveInvert and #curveClose, openCurveWin.
+//
+// Two parts: CurveGrid, the 32-column drawing surface (paint, hit testing, mouse strokes), and CurveWindow, which
+// wires the grid and the Linear / Smooth / Invert buttons to the global slide table of the plugin state and lays the
+// window out. The audio engine reads the same table when a slide uses the Custom curve (see ymengine/Params.h).
 #include "pluginui/CurveWindow.h"
 
 #include <algorithm>
@@ -26,17 +30,20 @@ constexpr int kN = CurveGrid::kPoints;
 
 // ------------------------------------------------------------------------------------------- CurveGrid
 
+// Stores the curve shown; equal tables cost nothing (refresh() calls this on every state change).
 void CurveGrid::setTable(const std::array<float, kPoints>& t) {
     if (t == table_) return;
     table_ = t;
     repaint();
 }
 
+// Column i inside the 2 px border: x = border + i * 14, full 120 px height, its right rule included.
 Rect CurveGrid::columnRect(int i) const noexcept {
     const Rect r = bounds();
     return {r.x + kBorder + i * kColW, r.y + kBorder, kColW, kColH};
 }
 
+// Black frame, white inside, then per column its right rule and a black bar whose height is the point's level.
 void CurveGrid::paint(gemui::Painter& p) {
     const Rect r = bounds();
     p.fill(r, colors::kBlack);
@@ -61,7 +68,7 @@ int CurveGrid::columnAt(gemui::Point p) const noexcept {
 }
 
 void CurveGrid::draw(gemui::Point p) {
-    // lvlAt: 1 at the top of the column, 0 at the bottom.
+    // Level from the pointer's height: 1 at the top of the column, 0 at the bottom, clamped (lvlAt).
     const int i = columnAt(p);
     if (i < 0 || !onDraw) return;
     const double lvl = std::clamp(1 - double(p.y - (bounds().y + kBorder)) / kColH, 0.0, 1.0);
@@ -88,6 +95,7 @@ gemui::Pointer CurveGrid::pointerAt(gemui::Point p) const noexcept {
 
 // ------------------------------------------------------------------------------------------- CurveWindow
 
+// Starts closed at (kX, kY); 593 × 238 is the first size, corrected by layout() at the first refresh().
 CurveWindow::CurveWindow(MainWindow& main) : m_(main) {
     build();
     wire();
@@ -111,9 +119,18 @@ void CurveWindow::build() {
     }
     for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&reset_, &smooth_, &invert_, &hint_, &sep_, &grid_,
                                                                    &warn_, &foot_})
-        add(*w);
+        add(*w);    // OK and Cancel (Indus, 18/11/2026, point 9).
+    okCancel_.build(*this, "curve", "Cancel: put back the curve as it was when the window opened, then close it",
+                    {},
+                    [this] {
+                        okCancel_.putBack(m_, {{}, [](plugin::NonParamState& now, const plugin::NonParamState& before) {
+                                                   now.global.slideTable = before.global.slideTable;
+                                               }});
+                        close();
+                    });
 }
 
+// Every control rewrites the whole table through edit(); the window then refreshes from the state read back.
 void CurveWindow::wire() {
     reset_.onClick = [this] {
         edit([](std::array<float, kN>& t) { t = ymengine::GlobalParams{}.slideTable; });  // straight line by default
@@ -150,14 +167,15 @@ void CurveWindow::edit(const std::function<void(std::array<float, CurveGrid::kPo
 }
 
 void CurveWindow::show() {
-    // openCurveWin: the window comes to the front.
+    // The window opens (or comes to the front) and shows the current curve (openCurveWin); Cancel goes back to it.
+    okCancel_.begin(m_);
     open();
     refresh();
 }
 
 void CurveWindow::refresh() {
-    // refreshCurve, refreshCurveWarn; also after a change of the state coming from elsewhere (preset, undo), which the
-    // prototype did not carry into an open window.
+    // Grid and warning from the state (refreshCurve, refreshCurveWarn); also after a change of the state coming from
+    // elsewhere (preset, undo), which the prototype did not carry into an open window.
     if (!isOpen()) return;
     const auto& t = table();
     grid_.setTable(t);
@@ -170,6 +188,8 @@ void CurveWindow::refresh() {
     layout();
 }
 
+// Vertical stack: button row + hint, rule, grid, optional warning, footer. The window's width is the widest of
+// these and its height follows, so the window grows by one line while the warning is shown.
 void CurveWindow::layout() {
     const double ox = box().x, oy = box().y;
     const double x = ox + 14;  // .mixbody content (border 2, margin 4, padding 8)
@@ -196,7 +216,8 @@ void CurveWindow::layout() {
         y += kHintTop + 12;
     }
     foot_.setBox({x, y + kHintTop, foot_.naturalWidth(), 12});
-    const double bottom = y + kHintTop + 12;
+    double bottom = y + kHintTop + 12;
+    bottom = okCancel_.layout(x, x + contentW, bottom + kGap + 4, 24);
 
     // Window: content, padding of 8, border and margin of .gwin (6 on each side).
     const double w = contentW + 2 * kPad + 12;
@@ -205,6 +226,7 @@ void CurveWindow::layout() {
     repaint();
 }
 
+// Nothing while closed, and nothing for a hidden control (the warning when the curve ends on the target).
 std::optional<Rect> CurveWindow::rectOf(std::string_view id) const {
     if (!isOpen()) return std::nullopt;
     if (id == "curveWin") return bounds();
@@ -213,7 +235,8 @@ std::optional<Rect> CurveWindow::rectOf(std::string_view id) const {
         const gemui::Widget* w;
     };
     const Named named[] = {{"curveReset", &reset_}, {"curveSmooth", &smooth_}, {"curveInvert", &invert_},
-                           {"curvegrid", &grid_},   {"curveWarn", &warn_}};
+                           {"curvegrid", &grid_},   {"curveWarn", &warn_},
+                           {"curveCancel", &okCancel_.cancelButton()}, {"curveOk", &okCancel_.okButton()}};
     for (const Named& n : named)
         if (id == n.id) return n.w->visible() ? std::optional<Rect>(n.w->bounds()) : std::nullopt;
     return std::nullopt;

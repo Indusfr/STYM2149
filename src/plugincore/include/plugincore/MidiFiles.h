@@ -1,7 +1,9 @@
 // STYM2149 — plugincore: MIDI import and export of the File menu
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
+// Names such as midiImport, exportMidi, GM_SLOT, GM_DRUM, octCode, gemInfo or Math.round below are those of the
+// prototype's JavaScript functions and tables, which this code reproduces (with the deviations listed).
 // Import (midiImport of the prototype): an SMF 0 or 1 file (ymio::readSmf) becomes patterns and a Song.
 // - One step is a step of the sequencer's resolution (a sixteenth note in the prototype): division / steps per quarter
 //   note ticks, positions rounded (Math.round).
@@ -63,11 +65,11 @@ inline constexpr size_t kMidiMaxBytes = size_t(8) << 20;
 // GM mapping of the prototype (GM_DRUM): kit row → GM note (Kick, Snare, Clap, Hat, Open hat, Closed hat, Tom 1,
 // Tom 2), and GM note → row (GM_SLOT).
 inline constexpr std::array<int, 8> kGmDrum = {36, 38, 39, 42, 46, 44, 45, 41};
-int gmSlot(int note) noexcept;
+int gmSlot(int note) noexcept;  // kit row (0-7) of a GM drum note, -1 when none
 
-// Tracks filled by the import, in channel order: tracks 1 to 16 in 16 and 32 channels; the channels of the chip in 3
+// Tracks filled by the import, in channel order: tracks 1 to 16 in 16 to 64 channels; the channels of the chip in 3
 // channels (tracks 1 to 3); those of both chips in dual chip (1-3, then 5-7).
-std::vector<int> midiImportTracks(ymengine::VoiceMode mode);
+std::vector<int> midiImportTracks(ymengine::VoiceMode mode, int ste = 0);
 
 // What an import did, for the caller (tempo, track switches and generators, alert).
 struct MidiImport {
@@ -91,17 +93,23 @@ struct MidiImport {
 // focused track, which takes a file with one channel (-1: the tracks of the mode), as drums when it plays
 // Chipdrum or Digidrum.
 struct MidiImportOptions {
-    double stepsPerQuarter = 4;
-    int barSteps = 16;
-    bool fit = true;
+    double stepsPerQuarter = 4;  // the sequencer's resolution
+    int barSteps = 16;  // steps per bar (the time signature)
+    bool fit = true;  // patterns of the file's length in whole bars; false: the current pattern's length
+    // Generator for channel 10 (Chipdrum or Digidrum)
     ymengine::Generator drums = ymengine::Generator::Chipdrum;
-    int track = -1;
-    bool trackDrums = false;
+    int track = -1;  // focused track, 0-based (-1: the tracks of the mode)
+    bool trackDrums = false;  // the focused track plays Chipdrum or Digidrum
+    int ste = 0;  // STE machines of the mode (Computer): where the tracks of each chip are
+    // The project's Step volume is Subtracted: the velocities become VOL that take as many steps off as the
+    // velocity lowers the level live, on the YM tracks of the 3-channel modes (bug review 04/12/2026).
+    bool volSubtract = false;
 };
 // Track of channel 10 with Digidrum in 3 channels: the Digidrum track of the first chip.
 inline constexpr int kMidiDigidrumTrack = 3;
 // Fills the tracks of the file in the patterns from the current one, and an empty Song, of `project`; nothing changes
 // if the file is refused (nullopt: "Unsupported MIDI file" of the prototype, also for a file without notes).
+// Parses and fills on the message thread (File > Import callback); allocates.
 std::optional<MidiImport> importMidi(std::span<const uint8_t> file, ymengine::VoiceMode mode, ymseq::Project& project,
                                      const MidiImportOptions& options = {});
 // Free tempo set by the import: the file's, brought back to 60-240.
@@ -113,6 +121,7 @@ std::vector<std::string> midiImportMessage(const MidiImport& r, const std::strin
 inline constexpr uint16_t kMidiPpq = 96;
 
 // Notes played by the sequencer of an offline render, read from its log, then an SMF 1 file.
+// Used on the export worker thread only (allocates as notes arrive).
 class MidiExportCapture {
 public:
     // Settings played (OfflineRender::values() and extras()) and rate of the render.
@@ -122,8 +131,10 @@ public:
     // End of the render (sample): notes still open are closed there.
     void finish(uint64_t endSample);
     // Track 0 (time signature, tempo map), then one track per track that has notes.
-    std::vector<uint8_t> file() const;
+    // `only` >= 0: that track alone after the tempo track, on the channel it has in the whole file (MIDI track).
+    std::vector<uint8_t> file(int only = -1) const;
     int tracks() const noexcept;  // note tracks (without the tempo track)
+    bool hasNotes(int track) const noexcept;
 
 private:
     // The note sounding on an engine voice.
@@ -133,6 +144,8 @@ private:
         uint32_t tick = 0;
         int64_t drumOff = -1;  // percussion: end tick (half step)
     };
+    // Tick of a sample in the tempo map; start/close open and end a note of an engine voice; keyFor gives the MIDI key
+    // of a pitch on a track (the GM note of its kit row on a drum track).
     double tickAt(uint64_t sample) const noexcept;
     void start(int voice, int track, int key, int velocity, uint64_t sample);
     void close(int voice, uint64_t sample);
@@ -144,28 +157,32 @@ private:
     std::array<bool, kTracks> drum_{};    // percussion track (Digidrum, Chipdrum): channel 10
     std::array<int, kTracks> octave_{};   // sequencer octave of the track, to find the kit row of a note
     std::array<double, kTracks> gain_{};  // track level included in the logged attack levels
-    std::array<std::string, kTracks> name_{};
-    int sigNum_ = 4, sigDen_ = 4;
+    std::array<std::string, kTracks> name_{};  // track names, for the MIDI track names
+    int sigNum_ = 4, sigDen_ = 4;  // time signature of the project
     // Tempo map: current segment (start in samples and in ticks, tempo written).
     uint32_t us_ = 0;  // microseconds per quarter note of the segment (0: none written yet)
-    double bpm_ = 120, segTick_ = 0;
-    uint64_t segSample_ = 0;
+    double bpm_ = 120, segTick_ = 0;  // tempo of the segment; its start in ticks
+    uint64_t segSample_ = 0;  // its start in samples
     double stepSamples_ = 0;  // length of the current step, for the half-step percussion notes
-    std::vector<ymio::SmfEvent> tempo_;
+    std::vector<ymio::SmfEvent> tempo_;  // events of the tempo track (track 0)
     std::array<std::vector<ymio::SmfEvent>, kTracks> notes_{};  // channel 0 here, set when the file is written
-    std::array<Open, ymengine::Engine::kVoices> open_{};
+    std::array<Open, ymengine::Engine::kVoices> open_{};  // note sounding on each engine voice
     std::array<int, ymengine::Engine::kVoices> slideTo_{};  // armed slide target note of each voice (-1: none)
 };
 
 // Result of exportMidi: the file, its note tracks and the length rendered.
 struct MidiExport {
-    std::vector<uint8_t> bytes;
-    int tracks = 0;
-    double seconds = 0;
+    std::vector<uint8_t> bytes;  // the SMF 1 file
+    int tracks = 0;  // note tracks written
+    double seconds = 0;  // length rendered
     bool truncated = false;  // longer than kOfflineMaxSeconds: cut
 };
 // Offline render of the current pattern or of the Song, capture and file. nullopt if `cancel` becomes true.
+// `onlyTrack` >= 0 (File > Export > Pattern / Song > MIDI track, Indus 08/11/2026 04:13): the whole project is
+// rendered as it plays and that track alone is written, with the tempo track; `tracks` is 0 when it played no note.
+// Runs on the export worker thread (pluginui::BackgroundJob): renders offline, allocates.
 std::optional<MidiExport> exportMidi(OfflineRender::Source source, const ParamValues& values,
-                                     const NonParamState& extras, const std::atomic<bool>* cancel = nullptr);
+                                     const NonParamState& extras, const std::atomic<bool>* cancel = nullptr,
+                                     int onlyTrack = -1);
 
 }  // namespace stym::plugin

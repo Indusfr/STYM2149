@@ -1,0 +1,155 @@
+{
+  "format": 1,
+  "id": "ableton-push-2-3",
+  "name": "Push 2 / 3 (User mode)",
+  "vendor": "Ableton",
+  "ports": {
+    "in": [
+      "Ableton Push 2",
+      "Ableton Push 3"
+    ],
+    "out": [
+      "Ableton Push 2",
+      "Ableton Push 3"
+    ]
+  },
+  "init": [
+    "F0 00 21 1D 01 01 0A 01 F7",
+    "F0 00 21 1D 01 01 03 01 60 01 58 00 58 00 05 01 F7",
+    "F0 00 21 1D 01 01 03 02 70 01 10 01 40 00 15 01 F7",
+    "F0 00 21 1D 01 01 03 03 70 01 38 01 38 00 20 01 F7",
+    "F0 00 21 1D 01 01 03 04 68 01 60 01 48 00 30 01 F7",
+    "F0 00 21 1D 01 01 03 05 30 01 58 01 48 00 1A 01 F7",
+    "F0 00 21 1D 01 01 03 06 60 00 40 01 60 00 00 01 F7",
+    "F0 00 21 1D 01 01 03 07 48 00 38 01 20 01 0A 01 F7",
+    "F0 00 21 1D 01 01 03 08 58 00 48 01 60 01 2A 01 F7",
+    "F0 00 21 1D 01 01 03 09 70 00 28 01 70 01 2D 01 F7",
+    "F0 00 21 1D 01 01 03 0A 68 00 00 01 68 01 1A 01 F7",
+    "F0 00 21 1D 01 01 03 0B 10 01 00 01 68 01 28 01 F7",
+    "F0 00 21 1D 01 01 03 0C 30 01 78 00 60 01 2D 01 F7",
+    "F0 00 21 1D 01 01 03 0D 58 01 70 00 48 01 30 01 F7",
+    "F0 00 21 1D 01 01 03 0E 70 01 18 01 38 01 40 01 F7",
+    "F0 00 21 1D 01 01 03 0F 38 01 08 01 58 00 08 01 F7",
+    "F0 00 21 1D 01 01 03 10 18 01 18 01 18 01 18 01 F7",
+    "F0 00 21 1D 01 01 03 11 60 01 40 01 00 00 0A 01 F7",
+    "F0 00 21 1D 01 01 03 12 00 00 7F 01 00 00 55 00 F7",
+    "F0 00 21 1D 01 01 03 13 7F 01 00 00 00 00 55 00 F7",
+    "F0 00 21 1D 01 01 05 F7"
+  ],
+  "exit": [
+    "F0 00 21 1D 01 01 0A 00 F7"
+  ],
+  "map": [
+    {
+      "key": "CC71",
+      "id": "mixFad0",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC72",
+      "id": "mixFad1",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC73",
+      "id": "mixFad2",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC74",
+      "id": "mixFad3",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC75",
+      "id": "mixFad4",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC76",
+      "id": "mixFad5",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC77",
+      "id": "mixFad6",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC78",
+      "id": "mixFad7",
+      "range": true,
+      "encoder": "twos"
+    },
+    {
+      "key": "CC85",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "CC86",
+      "id": "cmd:record"
+    },
+    {
+      "key": "CC119",
+      "id": "cmd:undo"
+    },
+    {
+      "key": "CC44",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC45",
+      "id": "cmd:nextTrack"
+    },
+    {
+      "key": "CC46",
+      "id": "cmd:prevPattern"
+    },
+    {
+      "key": "CC47",
+      "id": "cmd:nextPattern"
+    }
+  ],
+  "grid": {
+    "rows": 8,
+    "cols": 8,
+    "channel": 1,
+    "notes": {
+      "first": 36,
+      "rowStep": 8
+    },
+    "colors": {
+      "off": 0,
+      "clip": 17,
+      "playing": 18,
+      "queued": 18,
+      "stopping": 19
+    },
+    "trackColors": [
+      1,
+      2,
+      3,
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16
+    ],
+    "pulseChannel": 10
+  }
+}

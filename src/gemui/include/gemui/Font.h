@@ -1,5 +1,5 @@
 // STYM2149 — gemui: GEM fonts (EmuTOS glyphs): 8×16 from 13 to 16 px, 8×8 and 6×6 for small texts
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // 8×16 font, metrics of the prototype: a line is the size of the font (ascent 13/16, descent 3/16), each character
@@ -24,13 +24,16 @@ namespace stym::gemui {
 // whatever the size, which then only sets the line box).
 enum class Face : uint8_t { kSystem, kSmall };
 
-// Text metrics and glyph lookup over the generated tables of FontData.h; static functions only. Sizes are CSS pixels
+// Text metrics and glyph lookup over the tables of FontData.h (read from the Assets folder); static functions only. Sizes are CSS pixels
 // (the prototype's font-size), positions and widths are layout pixels (fractional for the 8×16 font).
 class Font {
 public:
     // Nearest available size (8 to 16 px).
     static const fontdata::Size& size(int px) noexcept;
-    // Glyph sets of the 8×16 font: fontdata::kSizes, or another table of the same sizes (nullptr: back to kSizes).
+    // The size's own metrics for its line box: 13 to 15 px keep theirs while size() draws them at 16.
+    static const fontdata::Size& boxSize(int px) noexcept;
+    // Glyph sets of the 8×16 font: those of the Assets folder (fontdata::data), or another table of the same sizes
+    // (nullptr: back to the Assets folder's).
     // gemshot draws the scenes of the prototype with the glyphs of its TrueType; not for the plugin.
     static void useSizes(const fontdata::Size* sizes) noexcept;
     // Glyph index of a code point ("?" if missing).
@@ -57,7 +60,7 @@ public:
     // (font of the spaces where the prototype's widths matter); the cell for all of them in the 8×8 font.
     static double advance(char32_t c, int px, Face face = Face::kSystem) noexcept;
     // Ascent of the 8×16 metrics of the size, not rounded (lineBox rounds it).
-    static double ascent(int px) noexcept { return size(px).asc64 / 64.0; }
+    static double ascent(int px) noexcept { return boxSize(px).asc64 / 64.0; }
     // `line-height: normal` line box of a text, as in Chromium: ascent and descent each rounded to the pixel. A
     // character absent from the GEM font (arrows, check mark, ♪, •, —) is taken by Chromium from the fallback font of
     // the prototype's stack (monospace: DejaVu Sans Mono on the screenshot machine, 1901 and 483 units out of 2048),
@@ -84,6 +87,8 @@ public:
     };
     static Raster raster(int px, int index, int quarter, Face face = Face::kSystem) noexcept;
     // Number of characters of a UTF-8 text.
+    // length, width and lineBox measure the text in the interface language (uiText, Language.h), as Painter::text
+    // draws it, unless a RawText scope is open.
     static int length(std::string_view utf8) noexcept;
     // Width of a text: each character advances by advance(c) + letterSpacing (spacing after each letter, the last one
     // included, as in CSS).

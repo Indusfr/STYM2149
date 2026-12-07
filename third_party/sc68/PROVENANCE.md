@@ -1,0 +1,6 @@
+Copy of part of sc68 by Benjamin Gerard, https://svn.code.sf.net/p/sc68/code, revision 713 (fetched on 12/11/2026), GNU General Public License v3 or later (see COPYING; authors in AUTHORS). sc68 site: http://sc68.atari.org.
+
+- `Replay/`: the external replays of `file68/data68/Replay` (68000 binaries that sc68 loads at the load address of an SC68 track whose RE chunk names them), all but `test.bin`, unchanged. They are sc68's wrappers around music routines ripped from the players of their authors (Mad Max, TAO, Chris Hülsbeck and others), as sc68 distributes them. STYM2149 embeds them in ymio through `cmake/Sc68Replays.cmake` (D-1153, Indus, 13/11/2026: « Oui, les intégrer »), looked up by `ymio::sc68Replay`.
+- `Players/`: the 68000 sources of these replays as sc68's repository holds them (`file68/data68/Players`, with sc68's Makefile; assembled by sc68 with its own as68), unchanged, so that the source of what is embedded comes with it. Some replays (the ripped ones) have no other source than their binary, in sc68 too.
+
+No file of this folder is changed. STYM2149's own code (AGPLv3) only reads the SC68 format and calls these replays the way libsc68 does (`src/ymio/src/Sc68.cpp`); the GPL v3 of sc68 and the AGPLv3 of STYM2149 combine (section 13 of each).

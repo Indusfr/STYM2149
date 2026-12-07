@@ -23,6 +23,8 @@ void	SteDac::Reset(uint32_t hostReplayRate)
 	m_microwireData = 0;
 	m_masterVolume = 64;
 	m_currentDacLevel = 0;
+	m_stymLeft = 0;			// STYM2149 (D-1054)
+	m_stymRight = 0;
 	m_50Acc = 0;
 	m_50to25 = false;
 }
@@ -170,6 +172,11 @@ int16_t	SteDac::ComputeNextSample(const int8_t* atariRam, uint32_t ramSize, Mk68
 			int16_t level = FetchSample(atariRam, ramSize, m_samplePtr);
 			if (stereo)
 				level += FetchSample(atariRam, ramSize, m_samplePtr + 1);
+
+			// STYM2149 (D-1054): each channel at the DMA's rate, the same byte on both in mono; byte × 64, without the
+			// master volume, which the LMC1992 of the player applies to the YM and the DMA sound together (D-1056).
+			m_stymLeft = int16_t(FetchSample(atariRam, ramSize, m_samplePtr) * 64);
+			m_stymRight = stereo ? int16_t(FetchSample(atariRam, ramSize, m_samplePtr + 1) * 64) : m_stymLeft;
 	
 			if (b50k)
 			{
@@ -221,9 +228,11 @@ void	SteDac::MicrowireProceed()
 		}
 	}
 
-	if (11 == count)
+	// STYM2149 (change, D-1055): a word of any length of at least 11 bits, as the LMC1992 datasheet says; the address
+	// is its first two bits, the command its last nine (11 bits exactly before).
+	if (count >= 11)
 	{
-		if (2 == (value >> 9))
+		if (2 == ((value >> (count - 2)) & 3))
 		{
 			const int data = value & 0x3f;
 			const int cmd = ((value >> 6) & 7);

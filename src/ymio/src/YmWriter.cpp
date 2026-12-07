@@ -1,5 +1,5 @@
 // STYM2149 — ymio: writing register dumps (STYM2149_SPEC.md §8)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/YmWriter.h"
 
@@ -20,6 +20,8 @@ bool timerEffect(const RegisterFrame::Effect& e) noexcept {
     return e.on && (e.gen == Generator::Sid || e.gen == Generator::SyncBuzzer || e.gen == Generator::Digidrum);
 }
 
+// Big-endian writes (the YM header is big-endian, as the 68000 reads it); be16 keeps the low 16 bits. cstr writes a
+// string without its zero bytes, then one zero.
 void be16(std::vector<uint8_t>& b, uint32_t v) {
     b.push_back(uint8_t(v >> 8));
     b.push_back(uint8_t(v));
@@ -55,13 +57,25 @@ std::array<uint8_t, 14> frozenFrame(const RegisterFrame& f) {
     return r;
 }
 
+namespace {
+// "120.00": the tempo with a point whatever the locale of the host.
+std::string bpmText(double bpm) {
+    char b[32];
+    std::snprintf(b, sizeof b, "%.2f", bpm);
+    for (char* p = b; *p; ++p)
+        if (*p == ',') *p = '.';
+    return b;
+}
+}  // namespace
+
 std::string vblSource(std::span<const RegisterFrame> frames, const VblInfo& info) {
     std::string s;
     char buf[160];
     std::snprintf(buf, sizeof buf, "; STYM2149F - VBL register dump (%u Hz)\n", unsigned(info.frameHz));
     s += buf;
     if (info.bpm > 0)
-        std::snprintf(buf, sizeof buf, "; %s @ %.2f BPM -> %zu frames\n", info.label.c_str(), info.bpm, frames.size());
+        std::snprintf(buf, sizeof buf, "; %s @ %s BPM -> %zu frames\n", info.label.c_str(), bpmText(info.bpm).c_str(),
+                      frames.size());
     else  // recorder take: unknown tempo
         std::snprintf(buf, sizeof buf, "; %s -> %zu frames\n", info.label.c_str(), frames.size());
     s += buf;
@@ -88,7 +102,18 @@ std::string vblSource(std::span<const RegisterFrame> frames, const VblInfo& info
     return s;
 }
 
-std::vector<uint8_t> ym3File(std::span<const RegisterFrame> frames) {
+namespace {
+// An empty export is one silent frame: a .ym of no frame is refused by readers, ours too.
+std::span<const RegisterFrame> atLeastOne(std::span<const RegisterFrame> frames) noexcept {
+    static const RegisterFrame kSilent{};
+    return frames.empty() ? std::span<const RegisterFrame>(&kSilent, 1) : frames;
+}
+}  // namespace
+
+// YM3: "YM3!", then the 14 registers of the frames stored register by register (all frames of R0, then of R1, ...),
+// no header and no loop point.
+std::vector<uint8_t> ym3File(std::span<const RegisterFrame> given) {
+    const std::span<const RegisterFrame> frames = atLeastOne(given);
     const size_t n = frames.size();
     std::vector<uint8_t> out(4 + 14 * n);
     out[0] = 'Y';
@@ -112,11 +137,13 @@ struct Slot {
 };
 
 // YM6 effect codes (bits 6-7 of R1 / R3): 00 SID, 01 Digidrum, 11 Sync Buzzer.
+// The code bits for R1 / R3 (the Digidrum value is also used for its cuts).
 uint8_t fxCode(Generator g) noexcept { return g == Generator::Sid ? 0x00 : g == Generator::Digidrum ? 0x40 : 0xc0; }
 
 }  // namespace
 
-std::vector<uint8_t> ym6File(std::span<const RegisterFrame> frames, const Ym6Info& info, Ym6Report* report) {
+std::vector<uint8_t> ym6File(std::span<const RegisterFrame> given, const Ym6Info& info, Ym6Report* report) {
+    const std::span<const RegisterFrame> frames = atLeastOne(given);
     Ym6Report rep;
     const size_t n = frames.size();
     const double hz = std::max<uint32_t>(1, info.frameHz);
@@ -268,7 +295,7 @@ std::vector<uint8_t> ym6File(std::span<const RegisterFrame> frames, const Ym6Inf
     be32(b, 1u | 4u);  // interleaved frames, digidrums as 4-bit values
     be16(b, uint32_t(drums.size()));
     be32(b, uint32_t(std::llround(info.clock.hz())));
-    be16(b, info.frameHz);
+    be16(b, std::clamp<uint32_t>(info.frameHz, 1, 65535));  // a 16-bit field: a faster rate is written as its maximum
     be32(b, n ? std::min<uint32_t>(info.loopFrame, uint32_t(n - 1)) : 0);
     be16(b, 0);  // additional data
     for (const std::vector<uint8_t>& d : drums) {

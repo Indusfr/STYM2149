@@ -1,5 +1,5 @@
 // STYM2149 — ymseq: undo history (Undo / Redo over 50 steps)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Rules of the prototype (undoStack, redoStack, sameEntry, doUndo, doRedo):
@@ -21,7 +21,7 @@ namespace stym::ymseq {
 template <class E>
 class UndoHistory {
 public:
-    static constexpr size_t kMax = 50;
+    static constexpr size_t kMax = 50;  // steps kept on each side
 
     // e: the state of an object just before the caller changes it.
     void push(E e) {
@@ -60,11 +60,17 @@ public:
         return std::nullopt;
     }
 
+    // Whether a step is kept on each side (an undo can still find every step identical and return nothing).
     bool canUndo() const noexcept { return !undo_.empty(); }
     bool canRedo() const noexcept { return !redo_.empty(); }
     size_t undoSize() const noexcept { return undo_.size(); }
-    size_t redoSize() const noexcept { return redo_.size(); }
-    void clear() noexcept {
+    // Every step kept, Undo side then Redo side.
+    template <class F>
+    void forEach(F&& f) const {
+        for (const E& e : undo_) f(e);
+        for (const E& e : redo_) f(e);
+    }
+    void clear() noexcept {  // both sides emptied (new project, loaded state)
         undo_.clear();
         redo_.clear();
     }

@@ -1,5 +1,5 @@
 // STYM2149 — ymio
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/YmFile.h"
 
@@ -74,6 +74,8 @@ const char* formatName(YmFormat format) noexcept {
 }
 
 namespace {
+// An uncompressed YM file, told by its four-byte mark. The registers are stored per frame in the order R0-R13 (R14
+// and R15 of YM5/YM6 carry the effects' timer counts).
 YmParseResult parseRaw(std::span<const uint8_t> data) {
     if (data.size() < 4) return fail("file too short");
     YmFile f;
@@ -133,6 +135,7 @@ YmParseResult parseRaw(std::span<const uint8_t> data) {
 }
 }  // namespace
 
+// Most YM files are a single-file LHA archive (-lh5-): unpacked first, then read.
 YmParseResult parseYm(std::span<const uint8_t> data) {
     if (!isLzh(data)) return parseRaw(data);
     const LzhResult unpacked = unpackLzh(data);

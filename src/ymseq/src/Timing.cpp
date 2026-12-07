@@ -1,10 +1,11 @@
 // STYM2149 — ymseq: Ticks timing of the sequencer (speed, groove, equivalent tempo)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymseq/Timing.h"
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 
 #include "ymseq/Tables.h"
 
@@ -63,6 +64,28 @@ std::optional<Groove> parseGroove(std::string_view text) {
 double ticksBpm(double tickHz, int speed, int resolution) noexcept {
     const double spb = kResolutions[size_t(std::clamp(resolution, 0, kResolutionCount - 1))].stepsPerBeat;
     return 60 * tickHz / (std::clamp(speed, 1, ymengine::kSpeedMax) * spb);
+}
+
+TicksTempo ticksForBpm(double vblHz, double bpm, int resolution) noexcept {
+    TicksTempo t;
+    vblHz = std::max(vblHz, 1e-3);
+    // The ticks per line at every frame: as many as the tempo asked leaves (a rounding error apart).
+    const double lines = ticksBpm(vblHz, 1, resolution) / std::max(bpm, 1e-3);
+    t.speed = std::clamp(int(std::floor(lines + 1e-9)), 1, int(ymengine::kSpeedMax));
+    // The share of the frames to play then: 1 at most (a tempo faster than one tick per line is not played).
+    const double share = std::min(1.0, t.speed / lines);
+    double best = 1 - share;  // every frame
+    for (int m = 2; m <= ymengine::kFramesOfMax; ++m) {
+        const int n = std::clamp(int(std::lround(share * m)), 1, m - 1);
+        const double off = std::abs(double(n) / m - share);
+        if (off < best - 1e-12) {
+            best = off;
+            t.played = n;
+            t.of = m;
+        }
+    }
+    t.bpm = ticksBpm(t.of ? vblHz * t.played / t.of : vblHz, t.speed, resolution);
+    return t;
 }
 
 }  // namespace stym::ymseq

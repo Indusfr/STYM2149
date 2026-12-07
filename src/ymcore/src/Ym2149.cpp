@@ -1,9 +1,11 @@
 // STYM2149 — ymcore
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Ported from AtariAudio 1.26 (ym2149c.cpp: Reset, WriteReg, MuteVoices), © 2026 Arnaud Carré, MIT licence.
 #include "ymcore/Ym2149.h"
+
+#include <algorithm>
 
 namespace stym::ymcore {
 
@@ -23,7 +25,7 @@ uint32_t msvcRand(uint32_t& seed) noexcept {
 }
 }  // namespace
 
-Ym2149::Ym2149(const ChipConfig& config) noexcept : config_(config) { reset(); }
+Ym2149::Ym2149(const ChipConfig& config) noexcept : config_(config), mix_(tables::mixTable(config.mix)) { reset(); }
 
 void Ym2149::reset() noexcept {
     for (int v = 0; v < 3; ++v) {
@@ -51,6 +53,16 @@ void Ym2149::reset() noexcept {
     }
     // AtariAudio resets the envelope position to 0 after writing R13 (hold phase of shape 0).
     envPos_ = 0;
+}
+
+void Ym2149::restart() noexcept {
+    uint8_t saved[kRegisterCount];
+    std::copy(regs_, regs_ + kRegisterCount, saved);
+    const uint32_t enabled = enableMask_;
+    reset();
+    for (unsigned r = 0; r < kRegisterCount; ++r) writeRegister(r, saved[r]);
+    envPos_ = 0;  // as reset() after its R13 write
+    enableMask_ = enabled;
 }
 
 void Ym2149::writeRegister(unsigned reg, uint8_t value) noexcept {

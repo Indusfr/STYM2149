@@ -1,5 +1,5 @@
 // STYM2149 — gemui: drawing into a framebuffer (rectangles, patterns, lines, text, opacity groups)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Never any anti-aliasing in the framebuffer (STYM2149_SPEC.md §6.1): each pixel takes a colour of the palette, or the
@@ -15,6 +15,7 @@
 #include "gemui/Color.h"
 #include "gemui/Font.h"
 #include "gemui/Geometry.h"
+#include "gemui/Look.h"
 #include "gemui/Surface.h"
 
 namespace stym::gemui {
@@ -54,6 +55,8 @@ Tile sliderDots() noexcept;
 Tile titleHatch() noexcept;
 // Desktop checkerboard: 2x2 quarters, dark green at the top left and the bottom right.
 Tile desktop() noexcept;
+// The monochrome desktop of the ST in high resolution: the same checkerboard in black and white.
+Tile desktopMono() noexcept;
 // Halftone of a played key: every other pixel diagonally, `ink` on `paper`.
 Tile halftone(Color ink, Color paper) noexcept;
 }  // namespace tiles
@@ -62,8 +65,12 @@ Tile halftone(Color ink, Color paper) noexcept;
 // part of it is being repainted. The desktop makes one Painter per area to repaint (Desktop::paint) and sets the clip
 // to that area. The virtual primitives are the ones a second backend overrides (JucePainter); text(), textAt()
 // and pixel() are built on them. Painting happens on the UI thread only.
+// Coordinates are desktop coordinates in logical pixels, as the widgets' bounds; a backend drawing at the screen's
+// scale (JucePainter) maps them itself. Every colour passes through themed() (Look.h), so a widget names the ST's
+// colours and the Falcon look changes them here.
 class Painter {
 public:
+    // Framebuffer backend: draws into `surface` (not owned, must outlive the painter); clip = the whole surface.
     explicit Painter(Surface& surface) noexcept : s_(&surface), area_(surface.bounds()), clip_(area_) {}
     virtual ~Painter() = default;
     Painter(const Painter&) = delete;
@@ -73,6 +80,7 @@ public:
     void setClip(const Rect& r) noexcept { clip_ = r.intersect(area_); }
     const Rect& clip() const noexcept { return clip_; }
 
+    // One pixel; an opaque rectangle (fill); see also tile() for patterns.
     void pixel(int x, int y, Color c) noexcept { fill({x, y, 1, 1}, c); }
     virtual void fill(const Rect& r, Color c) noexcept;
     // Border of `t` pixels inside r.
@@ -107,6 +115,10 @@ public:
     // can shrink, never grow.
     virtual void beginOpacity(const Rect& r, double alpha);
     virtual void endOpacity();
+    // Origin of the dither's pixels (the top-left corner of the window being painted): a window's greys go with it when
+    // it is moved, so that its pixels copied are those it would paint at its new place (Desktop::moveWindow).
+    void setDitherOrigin(Point o) noexcept { ditherAt_ = o; }
+    bool ditherKeepsAt(int x, int y) const noexcept { return ditherKeeps(x - ditherAt_.x, y - ditherAt_.y); }
 
 protected:
     // Backend without a framebuffer, drawing `area`.
@@ -123,9 +135,33 @@ private:
         double alpha;
         std::vector<Color> under;  // r.w × r.h, row by row
     };
+    Point ditherAt_;       // setDitherOrigin
     Surface* s_;           // nullptr for a backend without a framebuffer
     Rect area_, clip_;     // whole drawable area; current clip, always inside area_
     std::vector<Group> groups_;  // nested groups, innermost last
+};
+
+// An object in relief in the Falcon look: `t` pixels of light along its top and left edges and of shadow
+// along its bottom and right ones (the other way round when sunk), inside r.
+void relief(Painter& p, const Rect& r, bool raised, int t = 1) noexcept;
+// A button pressed as TOS 4.0x draws it (Indus, 16/11/2026 08:16): inside its outline (r), a black shade at the top
+// left and the face's light grey at the bottom right, over the dark grey face.
+void pressedRelief(Painter& p, const Rect& r) noexcept;
+// A whole button face of the Falcon look, in a 1 px black outline: raised (light grey, white text) or pressed (dark grey,
+// white ink). The ink its text takes is returned (Indus, 16/11/2026 08:24: the sequencer's M and S).
+Color gemButtonFace(Painter& p, const Rect& r, bool pressed) noexcept;
+
+// The clip narrowed to r while it lives, then put back: a text that runs past its box stays inside it.
+class ClipScope {
+public:
+    ClipScope(Painter& p, const Rect& r) noexcept : p_(p), old_(p.clip()) { p.setClip(old_.intersect(r)); }
+    ~ClipScope() { p_.setClip(old_); }
+    ClipScope(const ClipScope&) = delete;
+    ClipScope& operator=(const ClipScope&) = delete;
+
+private:
+    Painter& p_;
+    Rect old_;
 };
 
 }  // namespace stym::gemui

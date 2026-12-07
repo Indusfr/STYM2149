@@ -1,5 +1,5 @@
 // STYM2149 — ymcore
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #pragma once
 #include <array>
@@ -24,7 +24,6 @@ public:
     bool full() const noexcept { return count_ == kCapacity; }
     bool empty() const noexcept { return count_ == 0; }
     uint32_t size() const noexcept { return count_; }
-    uint64_t lastCycle() const noexcept { return last_; }
 
     // Returns false if the queue is full (nothing is added).
     bool push(uint64_t cycle, uint8_t reg, uint8_t value) noexcept {

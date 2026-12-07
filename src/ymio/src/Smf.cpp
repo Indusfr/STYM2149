@@ -1,5 +1,5 @@
 // STYM2149 — ymio: standard MIDI files (SMF), reading formats 0 and 1 and writing format 1
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/Smf.h"
 
@@ -30,12 +30,14 @@ struct Track {
         v = b[q++];
         return true;
     }
-    // Variable-length quantity, computed like the prototype (32-bit integer).
+    // Variable-length quantity: four bytes at most (28 bits, as the standard says); a longer one is a broken track,
+    // which stops there (a fifth byte overflowed 32 bits into a delta that went back in time).
     bool varLen(uint32_t& v) {
         v = 0;
         uint8_t c = 0;
+        int n = 0;
         do {
-            if (!byte(c)) return false;
+            if (n++ == 4 || !byte(c)) return false;
             v = (v << 7) | (c & 127u);
         } while (c & 128u);
         return true;
@@ -65,13 +67,15 @@ std::optional<SmfSong> readSmf(std::span<const uint8_t> bytes) {
         while (tr.q < tr.end) {
             uint32_t delta = 0;
             if (!tr.varLen(delta)) break;
-            tick += int32_t(delta);
+            tick += int64_t(delta);
             if (tr.q >= tr.end) break;
-            // A status byte (bit 7 set) is consumed and becomes the running status; a data byte reuses the last one.
+            // A status byte (bit 7 set) is consumed; a channel message's becomes the running status, a data byte reusing
+            // the last one. A meta event or a sysex does not take its place: the notes after a tempo change
+            // written in running status were read as « FF ».
             uint8_t st = bytes[tr.q];
             if (st & 128u) {
                 ++tr.q;
-                run = st;
+                if (st < 0xF0) run = st;
             } else {
                 st = run;
             }
@@ -83,6 +87,14 @@ std::optional<SmfSong> readSmf(std::span<const uint8_t> bytes) {
                 vel &= 127u;
                 const int key = ch * 128 + note;
                 if (cmd == 0x90 && vel > 0) {
+                    // A note started again before its note off: the first one ends where the second starts (
+                    // the prototype's parseMidiFile lost it).
+                    if (auto it = open.find(key); it != open.end() && tick > it->second.first) {
+                        if (song.notes.size() < kSmfMaxNotes)
+                            song.notes.push_back({ch, note, it->second.second, it->second.first, tick});
+                        else
+                            song.notesDropped = true;
+                    }
                     open[key] = {tick, vel};
                 } else if (auto it = open.find(key); it != open.end()) {
                     if (song.notes.size() < kSmfMaxNotes)
@@ -159,11 +171,13 @@ std::vector<uint8_t> writeSmf(uint16_t division, std::span<const std::vector<Smf
     return out;
 }
 
+// Meta $51: 24-bit microseconds per quarter note (1 to $FFFFFF).
 SmfEvent smfTempo(uint32_t tick, uint32_t us) {
     us = std::clamp<uint32_t>(us, 1, 0xFFFFFF);
     return {tick, {0xFF, 0x51, 0x03, uint8_t(us >> 16), uint8_t(us >> 8), uint8_t(us)}};
 }
 
+// Meta $58: numerator, denominator as a power of two (rounded up, 2^7 at most), clocks per click, 32nds per quarter.
 SmfEvent smfTimeSignature(uint32_t tick, int numerator, int denominator) {
     int pow2 = 0;
     while ((1 << pow2) < denominator && pow2 < 7) ++pow2;

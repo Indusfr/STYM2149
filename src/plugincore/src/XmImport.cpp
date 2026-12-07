@@ -1,20 +1,29 @@
 // STYM2149 — plugincore: import of XM, MOD, S3M and OKT modules
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of XmImport.h: the module's order table walked, its channels assigned to tracks, its samples turned
+// into DMA slots and its rows into patterns, then the Song and the settings.
 #include "plugincore/XmImport.h"
+
+#include "ImportCommon.h"
 
 #include <algorithm>
 #include <cmath>
 #include <map>
 #include <memory>
 
+#include "plugincore/ArkosImport.h"
 #include "plugincore/Digidrum.h"
 #include "plugincore/DmaSample.h"
 #include "plugincore/Instruments.h"
 #include "plugincore/Mapping.h"
 #include "ymengine/Dma.h"
+#include "ymio/Arkos.h"
 #include "ymio/Mod.h"
 #include "ymio/Okt.h"
+#include "ymio/Quartet.h"
+#include "ymio/Sndh.h"
 #include "ymio/S3m.h"
 #include "ymio/Xm.h"
 
@@ -31,7 +40,7 @@ using ymio::XmSample;
 namespace {
 
 // XM effects (effect column) rendered or read by the import; subcommands of Exy.
-constexpr uint8_t kFxArp = 0x0, kFxPan = 0x8, kFxOffset = 0x9, kFxVolSlide = 0xA, kFxJump = 0xB, kFxVolume = 0xC,
+constexpr uint8_t kFxArp = 0x0, kFxPorta = 0x3, kFxPan = 0x8, kFxOffset = 0x9, kFxVolSlide = 0xA, kFxJump = 0xB, kFxVolume = 0xC,
                   kFxBreak = 0xD, kFxExtra = 0xE, kFxSpeed = 0xF;
 constexpr uint8_t kExFine = 0x5, kExCut = 0xC, kExDelay = 0xD;
 constexpr int kXmBpmMin = 32, kXmBpmMax = 255;  // module tempo range (Fxx from $20)
@@ -57,6 +66,8 @@ struct Flow {
     int breakRow = 0;  // Dxx: start line of the next position (in decimal in the XM)
 };
 
+// Where pattern p sends playback: its played rows up to the first Bxx or Dxx, the next position and the row it starts
+// at.
 Flow flowOf(const XmModule& m, int p) {
     Flow f;
     f.rows = m.patterns[size_t(p)].rows;
@@ -103,6 +114,8 @@ std::vector<Chan> startChannels(const XmModule& m) {
     return ch;
 }
 
+// A row's cell applied to the state of its channel: instrument, note, then the volume and pan that the sample, the
+// volume column and Cxx/8xx set.
 void applyRow(const XmModule& m, Chan& ch, const XmCell& x) noexcept {
     if (x.instrument) ch.inst = x.instrument;
     if (hasNote(x)) ch.note = x.note;
@@ -133,6 +146,8 @@ struct DmaBuild {
 // Length of an unrolled loop: 32 KB, the former length of a DMA sample (Claude's choice).
 inline constexpr size_t kUnrollBytes = 32 * 1024;
 
+// An XM sample as a DMA slot: the STE rate nearest to its C4, its loop kept (from the start) or unrolled (from further
+// on), resampled to signed 8-bit.
 DmaBuild buildDma(const XmSample& s, double c4Hz) {
     DmaBuild b;
     // Rate of the sample's C4: that of the module's C-4, relative note in semitones, fine tune in 1/128 of a
@@ -181,12 +196,13 @@ DmaBuild buildDma(const XmSample& s, double c4Hz) {
 
 }  // namespace
 
-std::vector<int> xmImportTracks(VoiceMode mode, int channels) {
-    // 8 channels or fewer in 16 or 32 ch: the tracks of the DMA in 3ch (Indus, 29/10/2026 20:01).
-    if (studioMode(mode) && channels <= ymengine::kDmaTracks) mode = VoiceMode::Authentic3;
-    const int n = studioMode(mode) ? studioTracks(mode) : ymengine::kDmaTracks;
+std::vector<int> xmImportTracks(VoiceMode mode, bool mix) {
+    // 16 to 64 ch: from track 1. An STE has a single DMA track: the 3-channel modes hold one channel, on the
+    // DMA track of chip 1 (track 5), and (8 channels or fewer on tracks 5 to 12) no longer applies.
+    // Mixed for the YM (the Player's ST mode): the eight mix tracks of the STE.
+    const int n = studioMode(mode) ? studioTracks(mode) : mix ? ymengine::kSteMixTracks : dmaTrackCount(mode);
     std::vector<int> out;
-    const int first = 4 * chipCount(mode);
+    const int first = studioMode(mode) ? 0 : ymengine::chipTrack(mode, 1, 0, 4);
     for (int t = 0; t < n; ++t) out.push_back(first + t);
     return out;
 }
@@ -235,7 +251,7 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
             pos = f.jump >= 0 ? f.jump : pos + 1;
         }
     }
-    // Patterns met → patterns 1 to 32.
+    // Patterns met → patterns 1 to ymseq::kPatterns (256; 32 earlier).
     std::vector<int> stymOf(m.patterns.size(), -1), xmOf;
     int droppedVisits = 0;
     for (const Visit& v : visits) {
@@ -251,7 +267,8 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
         for (int row = 0; row < flows[size_t(p)].rows; ++row)
             for (int c = 0; c < m.channels; ++c) noted[size_t(c)] = noted[size_t(c)] || hasNote(m.cell(p, row, c));
     const int notedCount = int(std::count(noted.begin(), noted.end(), true));
-    const std::vector<int> tracks = xmImportTracks(mode, notedCount);
+    const bool mix = state.global.ymMix > 0 && !studioMode(mode);
+    const std::vector<int> tracks = xmImportTracks(mode, mix);
     // More channels than tracks (Indus, 29/10/2026 19:48): the rows where each channel sounds, from a note to
     // its release, the end of its sample (without a loop), a cut (ECx) or its next note; a row of a pattern sounds when
     // it does in one of its visits.
@@ -276,7 +293,7 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
                     const XmCell& x = m.cell(v.pattern, row, c);
                     double& l = left[size_t(c)];
                     if (x.instrument) inst[size_t(c)] = x.instrument;
-                    if (hasNote(x)) {
+                    if (hasNote(x) && !(x.effect == kFxPorta && l > 0)) {  // 3xx: the sample goes on
                         l = 0;
                         const int s = sampleIndex(m, inst[size_t(c)], x.note);
                         if (s >= 0) {
@@ -385,8 +402,8 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
         if (p.plays > 0 && p.sample >= 0) picks.push_back(p);
     }
     std::stable_sort(picks.begin(), picks.end(), [](const Pick& a, const Pick& b) { return a.plays > b.plays; });
-    // The most played keep an instrument and its DMA slot (127 at most, the instruments of a project; 8,
-    // then 32 in earlier versions), then go back to the order of the module.
+    // The most played keep an instrument and its DMA slot (255 at most, the instruments of a project; 8, then 32,
+    // then 127 in earlier versions), then go back to the order of the module.
     constexpr size_t kPicks = std::min<size_t>(ymengine::kInstruments, kDmaSlotsMax);
     const int noSlot = int(std::max(picks.size(), kPicks) - kPicks);
     if (picks.size() > kPicks) picks.resize(kPicks);
@@ -408,9 +425,9 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
     }
 
     // ---- Patterns ----
-    // Ticks timing: a single module tempo, on a VBL rate (tick of 2.5 / tempo seconds, i.e. tempo × 2 / 5 Hz).
-    r.ticks = bpms.size() == 1 && bpms[0] * 2 % 5 == 0 &&
-              std::find(kVblRates.begin(), kVblRates.end(), uint32_t(bpms[0] * 2 / 5)) != kVblRates.end();
+    // Ticks timing: a single module tempo, on a whole replay rate (tick of 2.5 / tempo seconds, i.e. tempo × 2 / 5
+    // Hz): a preset, or the Custom VBL rate.
+    r.ticks = bpms.size() == 1 && bpms[0] * 2 % 5 == 0 && bpms[0] * 2 / 5 <= kVblMaxHz;
     const double stepsPerBeat =
         ymengine::kStepsPerBeat[std::min<size_t>(state.global.resolution, ymengine::kSeqResolutions - 1)];
     // One line per step: 60 / (line length × steps per beat) = 24 × bpm / (speed × steps per beat).
@@ -436,7 +453,8 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
             bool holding = true;  // first lines: the note of the previous position continues
             // Step effects: memories of the parameters (xx = 00: the previous one), slide that runs (an XM slide
             // lasts its line, the slides of STYM2149 until their 00) and fine tune of the last note. The arpeggio 0xy
-            // and the portamentos 1xx and 2xx are left out: their commands are retired.
+            // and the portamentos 1xx and 2xx are left out: their commands are retired; a 3xx with a note
+            // slides to it from the line before (SLD), whatever its speed.
             int volMem = 0, offsetMem = 0;
             bool volRuns = false, tuned = false;
             for (int row = 0; row < rows; ++row) {
@@ -446,6 +464,12 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
                 const auto s = size_t(row);
                 // A shared track takes the channel's lines where it sounds; the others go to a spare lane.
                 ymseq::Lane& l = alone || sounds[size_t(c)][base[k] + s] ? lane : *spare;
+                // 3xx with a note while one sounds: the step before slides to it (SLD), its sample going on.
+                bool slid = false;
+                if (hasNote(x) && x.effect == kFxPorta && holding && row > 0) {
+                    l.slide[s - 1] = 1;
+                    slid = true;
+                }
                 if (hasNote(x)) {
                     const bool known = cs.inst >= 1 && cs.inst <= int(m.instruments.size());
                     const int slot = known ? slotOf[size_t(cs.inst)] : -1;
@@ -456,7 +480,7 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
                         const int oc = std::clamp(midi / 12 - 1, 0, 9);
                         l.pat[s] = int16_t(std::clamp(midi - (oc + 1) * 12, 0, 12));
                         l.oct[s] = int8_t(ymseq::octaveCode(oc, octave));
-                        l.ins[s] = uint8_t(slot + 1);
+                        l.ins[s] = uint16_t(slot + 1);
                         l.vol[s] = uint8_t(std::clamp(int(std::lround(cs.vol * 15 / 64.0)), 0, 15));  // 0-64 → 0-15
                         l.tie[s] = 1;
                         otherSample += sampleIndex(m, cs.inst, x.note) != picks[size_t(slot)].sample;
@@ -481,6 +505,7 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
                 // An effect of an S3M or OKT module kept out of the XM shape, by its own name.
                 if (x.foreign) ++effects[m.foreignEffects[size_t(x.foreign - 1)]];
                 if (x.effect == kFxArp && x.param == 0) {  // 000: no effect
+                } else if (x.effect == kFxPorta && slid) {
                 } else if (x.effect == kFxSpeed) {
                     if (x.param == 0) ++effects["F00"];
                 } else if (x.effect == kFxVolSlide) {  // Axy: up x (first) or down y, units of 1/64 ≈ 1/60
@@ -523,6 +548,9 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
                 volumeColumn += x.volume >= 0x60 && (x.volume < 0xC0 || x.volume >= 0xD0);
             }
         }
+        // VOL: the held lines carry the channel's volume; in the pattern they say only where it changes.
+        for (int t = 0; t < ymengine::kTracks; ++t)
+            if (pat.lanes[size_t(t)]) ymengine::seqVolsFromLevels(pat.edit(t), rows);
         // A command on the channel's track, otherwise on an imported track that has no command of its kind on that
         // row (a step holds one of each kind).
         auto place = [&](int row, int from, uint16_t cmd) {
@@ -546,13 +574,17 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
             int speed = startOf[k].first, bpm = startOf[k].second;
             long tempo = tempoOf(speed, bpm);
             for (int row = 1; row < rows; ++row) {
+                bool fx = false;
                 for (int c = 0; c < m.channels; ++c) {
                     const XmCell& x = m.cell(p, row, c);
                     if (x.effect != kFxSpeed || !x.param) continue;
                     (x.param < 0x20 ? speed : bpm) = x.param;
+                    fx = true;
                 }
                 const long t = tempoOf(speed, bpm);
-                if (t == tempo) continue;
+                // An Fxx that changes nothing on the first visit still sets the tempo on the others, which can start
+                // at another one (bug review 26/11/2026): its row is written all the same.
+                if (t == tempo && !fx) continue;
                 tempo = t;
                 const long v = std::clamp(t, long(ymengine::kTempoCmdMin), 255L);
                 tempoCmdClamped += v != t;
@@ -587,29 +619,8 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
     // ---- Song: one entry per position played, repeats grouped ----
     // With Txx, every entry has its own tempo: the tempo of a Txx holds until an entry that has one.
     r.tempo = float(std::clamp(tempoOf(visits[0].speed, visits[0].bpm), 60L, 240L));
-    ymseq::Song song;
-    int restartEntry = -1;
-    for (size_t i = 0; i < visits.size(); ++i) {
-        const int k = stymOf[size_t(visits[i].pattern)];
-        if (k < 0) continue;
-        int bpm = 0;
-        if (!r.ticks) {
-            const long t = tempoOf(visits[i].speed, visits[i].bpm);
-            if (t != long(r.tempo) || tempoCmds) {
-                bpm = int(std::clamp(t, long(ymseq::kSongBpmMin), long(ymseq::kSongBpmMax)));
-                tempoClamped += bpm != t;
-            }
-        }
-        const bool restart = int(i) == restartVisit;
-        if (!song.entries.empty() && !restart && song.entries.back().pat == k && song.entries.back().bpm == bpm &&
-            song.entries.back().rep < ymseq::kSongRepeatMax) {
-            ++song.entries.back().rep;
-            continue;
-        }
-        if (restart) restartEntry = song.size();
-        song.entries.push_back({k, 1, bpm, ymseq::SongKind::Pattern, 0, false});
-    }
-    if (restartEntry > 0) song.entries[size_t(restartEntry)].restart = true;
+    ymseq::Song song = importcommon::songOfVisits(visits, stymOf, r.ticks, r.tempo, tempoCmds, restartVisit, tempoOf,
+                                                  tempoClamped);
 
     int adpcm = 0;
     for (const ymio::XmInstrument& ins : m.instruments)
@@ -637,16 +648,23 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
         state.dmaNames[k] = cleanDigidrumName(ins.samples[size_t(picks[k].sample)].name);
         if (state.dmaNames[k].empty()) state.dmaNames[k] = cleanDigidrumName(ins.name);
     }
+    state.global.noteTable = {};  // a tracker's notes are equal temperament's, not the table of a tune imported before
+    state.seq.pitchBank.clear();  // nor its bank of pitch tables
+    state.global.framesPlayed = state.global.framesOf = state.global.framesPhase = 0;  // every frame played
+    state.global.volSubtract = false;  // its volumes written for a VOL that scales the sound
+    for (int t = 0; t < int(state.seq.tracks.size()); ++t) state.seq.tracks[size_t(t)].stepVol = state.tracks[size_t(t)].seq.stepVol = 0;
     state.global.timing = r.ticks ? ymengine::SeqTiming::Ticks : ymengine::SeqTiming::Bpm;
     if (r.ticks) {
         state.global.speed = uint8_t(std::clamp(m.tempo, 1, ymengine::kSpeedMax));
         r.speed = state.global.speed;
-        r.vblRate = int(std::find(kVblRates.begin(), kVblRates.end(), uint32_t(bpms[0] * 2 / 5)) - kVblRates.begin());
+        r.vblHz = uint32_t(std::clamp(bpms[0] * 2 / 5, kVblMinHz, kVblMaxHz));
+        r.vblRate = vblChoiceFor(r.vblHz);
     }
     r.channels = used;
     r.shared = sharing;
     r.played = notedCount;
     r.mode = mode;
+    r.mix = mix;
     r.patterns = int(xmOf.size());
     r.entries = state.seq.song.size();
     r.instruments = int(picks.size());
@@ -660,13 +678,14 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
         n.push_back("Channels on the track of one that never plays at the same time: " + std::to_string(sharing) +
                     ".");
     if (droppedChannels)
-        n.push_back("Channels beyond the " + std::to_string(tracks.size()) + " DMA tracks: " +
+        n.push_back((tracks.size() == 1 ? std::string("Channels beyond the DMA track: ")
+                                         : "Channels beyond the " + std::to_string(tracks.size()) + " DMA tracks: ") +
                     std::to_string(droppedChannels) + " left out.");
     if (droppedVisits)
-        n.push_back("Patterns beyond 32: " + count(droppedVisits, "Song position", "Song positions") + " left out.");
+        n.push_back("Patterns beyond " + std::to_string(ymseq::kPatterns) + ": " + count(droppedVisits, "Song position", "Song positions") + " left out.");
     if (noSlot)
-        n.push_back("Instruments beyond the 127 of a project: " + std::to_string(noSlot) + ", " +
-                    count(notesNoSlot, "note", "notes") + " left out.");
+        n.push_back("Instruments beyond the " + std::to_string(kPicks) + " of a project: " + std::to_string(noSlot) +
+                    ", " + count(notesNoSlot, "note", "notes") + " left out.");
     if (notesNoSample) n.push_back("Notes without a sample: " + std::to_string(notesNoSample) + ".");
     if (adpcm) n.push_back("ADPCM samples (not read): " + std::to_string(adpcm) + ".");
     if (otherSample)
@@ -680,20 +699,7 @@ XmImportResult convert(const XmModule& m, VoiceMode mode, NonParamState& state) 
     if (offsetClamped) n.push_back("Sample offsets above OFF brought down: " + std::to_string(offsetClamped) + ".");
     if (breaks) n.push_back("Pattern breaks to a later row (played from row 0): " + std::to_string(breaks) + ".");
     if (volumeColumn) n.push_back("Volume column effects left out: " + std::to_string(volumeColumn) + ".");
-    if (!effects.empty()) {  // four per line; a continuation line starts with a space
-        std::string line = "Effects left out: ";
-        int inLine = 0;
-        for (const auto& [name, times] : effects) {
-            if (inLine == 4) {
-                n.push_back(line + ",");
-                line = " ";
-                inLine = 0;
-            }
-            line += (inLine ? ", " : "") + name + " (" + std::to_string(times) + ")";
-            ++inLine;
-        }
-        n.push_back(line + ".");
-    }
+    importcommon::appendEffectsLeftOut(n, effects);
     out.import = std::move(r);
     return out;
 }
@@ -715,12 +721,80 @@ const char* moduleFormatName(ModuleFormat f) noexcept {
     case ModuleFormat::Mod: return "MOD";
     case ModuleFormat::S3m: return "S3M";
     case ModuleFormat::Okt: return "OKT";
+    case ModuleFormat::Arkos: return "Arkos Tracker";
+    case ModuleFormat::Quartet: return "Quartet";
     case ModuleFormat::Xm: break;
     }
     return "XM";
 }
 
-XmImportResult importModule(ModuleFormat f, std::span<const uint8_t> file, VoiceMode mode, NonParamState& state) {
+std::optional<QuartetSong> quartetSong(std::span<const uint8_t> file, int subsong) {
+    QuartetSong out;
+    std::span<const uint8_t> image = file;
+    int subsongs = 1;
+    std::optional<ymio::SndhParseResult> sndh;
+    if (ymio::looksLikeSndh(file)) {
+        sndh = ymio::parseSndh(file);
+        if (!sndh->file) return std::nullopt;
+        image = sndh->file->image;
+        subsongs = std::max(1, sndh->file->info.subsongs);
+        out.title = sndh->file->info.title;
+        if (!sndh->file->starts.empty()) return std::nullopt;  // an SC68: no Quartet conversion known
+    }
+    const std::optional<ymio::QuartetParts> parts = ymio::quartetIn(image);
+    if (!parts) return std::nullopt;
+    // One score per subsong, in the order of the file; a single subsong plays the first score.
+    size_t k = 0;
+    if (subsongs > 1) {
+        if (int(parts->scores.size()) != subsongs) return std::nullopt;
+        k = size_t(std::clamp(subsong, 1, subsongs) - 1);
+    }
+    // The spans point into `image`: copied, as the SNDH's image goes with the parse result.
+    const auto offset = [&](std::span<const uint8_t> s) { return size_t(s.data() - image.data()); };
+    out.bytes.assign(image.begin(), image.end());
+    const std::span<const uint8_t> all(out.bytes);
+    out.score = all.subspan(offset(parts->scores[k]));
+    out.set = all.subspan(offset(parts->set));
+    out.scores = int(parts->scores.size());
+    return out;
+}
+
+bool hasQuartet(std::span<const uint8_t> file, int subsong) { return quartetSong(file, subsong).has_value(); }
+
+XmImportResult importModule(const XmModule& m, ModuleFormat f, VoiceMode mode, NonParamState& state) {
+    XmImportResult out = convert(m, mode, state);
+    if (out.import) out.import->format = f;
+    return out;
+}
+
+XmImportResult importModule(ModuleFormat f, std::span<const uint8_t> file, VoiceMode mode, NonParamState& state,
+                            int subsong) {
+    if (f == ModuleFormat::Arkos) {
+        ymio::ArkosParseResult song = ymio::parseArkos(file);
+        if (!song.song) {
+            XmImportResult out;
+            out.error = song.error;
+            return out;
+        }
+        return importArkosModule(*song.song, subsong, mode, state);
+    }
+    if (f == ModuleFormat::Quartet) {
+        XmImportResult out;
+        const std::optional<QuartetSong> q = quartetSong(file, subsong);
+        if (!q) {
+            out.error = "No Quartet song in the file.";
+            return out;
+        }
+        ymio::XmParseResult parsed = ymio::parseQuartet(q->score, q->set);
+        if (!parsed.module) {
+            out.error = parsed.error;
+            return out;
+        }
+        parsed.module->name = q->title;
+        out = convert(*parsed.module, mode, state);
+        if (out.import) out.import->format = f;
+        return out;
+    }
     ymio::XmParseResult parsed = f == ModuleFormat::Mod   ? ymio::parseMod(file)
                                  : f == ModuleFormat::S3m ? ymio::parseS3m(file)
                                  : f == ModuleFormat::Okt ? ymio::parseOkt(file)
@@ -750,8 +824,8 @@ std::vector<std::string> xmImportMessage(const XmImport& r, const std::string& f
                     count(r.instruments, "DMA instrument", "DMA instruments") + ", " +
                     count(r.entries, "Song entry", "Song entries") + ".");
     if (r.ticks)
-        lines.push_back("Ticks: speed " + std::to_string(r.speed) + " at " +
-                        std::to_string(kVblRates[size_t(r.vblRate)]) + " Hz, STE machine.");
+        lines.push_back("Ticks: speed " + std::to_string(r.speed) + " at " + std::to_string(r.vblHz) +
+                        " Hz, STE machine.");
     else
         lines.push_back("Tempo " + std::to_string(int(r.tempo)) + " BPM, STE machine.");
     if (!r.notes.empty()) {
@@ -768,20 +842,26 @@ void xmImportValues(const XmImport& r, ParamValues& values) {
     const bool studio = ymengine::studioMode(r.mode);
     set(paramIndex(Global::VoiceMode), float(int(r.mode)));
     set(paramIndex(Global::Computer), 1.0f);
+    clockFollowsComputer(values, 0);  // Atari STE
     for (int t = 0; t < kTracks; ++t) {
         set(paramIndex(t, Track::On), r.on[size_t(t)] ? 1.0f : 0.0f);
         if (r.on[size_t(t)] && studio) set(paramIndex(t, Track::Generator), float(int(ymengine::Generator::Dma)));
     }
-    if (r.ticks) set(paramIndex(Global::VblRate), float(r.vblRate));
+    if (r.ticks) {
+        set(paramIndex(Global::VblRate), float(r.vblRate));
+        if (r.vblRate == kVblCustom) set(paramIndex(Global::VblHz), float(r.vblHz));
+    }
     else set(paramIndex(Global::FreeTempo), r.tempo);
 }
 
 bool xmWantsStudio(const XmImport& r) noexcept {
-    if (r.mode == ymengine::VoiceMode::Studio32) return false;
-    return r.played > (r.mode == ymengine::VoiceMode::Studio16 ? 16 : ymengine::kDmaTracks);
+    // 32 ch and more hold every channel of a module (32 at the most); 16 ch asks past 16 channels.
+    if (ymengine::studioMode(r.mode) && ymengine::studioTracks(r.mode) >= 32) return false;
+    return r.played > (r.mode == ymengine::VoiceMode::Studio16 ? 16 : r.mix ? ymengine::kSteMixTracks : ymengine::kDmaTracks);
 }
 
 ymengine::VoiceMode xmStudioMode(const XmImport& r) noexcept {
+    // The modules have 32 channels at the most: 48 and 64 ch are never asked for.
     return r.played > 16 ? ymengine::VoiceMode::Studio32 : ymengine::VoiceMode::Studio16;
 }
 

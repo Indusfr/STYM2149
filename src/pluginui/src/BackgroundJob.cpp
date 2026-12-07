@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: long job off the message thread (exports of the File menu)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "pluginui/BackgroundJob.h"
 
@@ -7,6 +7,7 @@
 
 namespace stym::pluginui {
 
+// The editor is closing: the job is asked to stop and joined; `done` is dropped (the editor it would update is going).
 BackgroundJob::~BackgroundJob() {
     cancel_ = true;
     if (thread_.joinable()) thread_.join();

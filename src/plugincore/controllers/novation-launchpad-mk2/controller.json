@@ -1,0 +1,73 @@
+{
+  "format": 1,
+  "id": "novation-launchpad-mk2",
+  "name": "Launchpad MK2",
+  "vendor": "Novation",
+  "ports": {
+    "in": [
+      "Launchpad MK2"
+    ],
+    "out": [
+      "Launchpad MK2"
+    ]
+  },
+  "init": [
+    "F0 00 20 29 02 18 22 00 F7"
+  ],
+  "exit": [
+    "B0 00 00"
+  ],
+  "map": [
+    {
+      "key": "CC104",
+      "id": "cmd:prevPattern"
+    },
+    {
+      "key": "CC105",
+      "id": "cmd:nextPattern"
+    },
+    {
+      "key": "CC106",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC107",
+      "id": "cmd:nextTrack"
+    }
+  ],
+  "grid": {
+    "rows": 8,
+    "cols": 8,
+    "channel": 1,
+    "notes": {
+      "first": 11,
+      "rowStep": 10
+    },
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 3
+  }
+}

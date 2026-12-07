@@ -1,6 +1,10 @@
 // STYM2149 — ymio: uncompressed ZIP archive of the stems
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// ZIP writer of the stem exports (one WAV per track; little-endian, PKWARE APPNOTE layout). ("The prototype" below is
+// the author's HTML/JavaScript prototype of STYM2149, which this code was ported from; it is not part of the
+// repository.)
 //
 // The prototype's zipStore: stored entries (method 0), local headers, central directory and end of directory,
 // without ZIP64. Entries are written as the render goes: the local header is completed at the end of the entry (seek
@@ -45,16 +49,16 @@ public:
 private:
     // Kept for the central directory; offset = position of the local header.
     struct Entry {
-        std::string name;
+        std::string name;  // UTF-8
         uint32_t crc = 0;
-        uint64_t size = 0, offset = 0;
+        uint64_t size = 0, offset = 0;  // size: stored bytes (prefix + body)
     };
     ByteSink& sink_;
-    std::vector<Entry> entries_;
+    std::vector<Entry> entries_;  // the entries written, in order
     size_t prefix_ = 0;     // bytes reserved for the prefix of the open entry
     uint32_t bodyCrc_ = 0;  // CRC of the body written so far (prefix excluded)
-    uint64_t bodySize_ = 0;
-    bool open_ = false;
+    uint64_t bodySize_ = 0;  // bytes of the body written so far
+    bool open_ = false;  // an entry is between begin() and end()
 };
 
 }  // namespace stym::ymio

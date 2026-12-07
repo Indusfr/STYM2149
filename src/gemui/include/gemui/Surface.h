@@ -1,6 +1,9 @@
 // STYM2149 — gemui: framebuffer in logical pixels
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// The software framebuffer that Desktop::paint draws into (through Painter); the plugin draws with its own Painter
+// backend instead and only gemshot and the tests read a Surface's pixels.
 #pragma once
 #include <cstdint>
 #include <vector>
@@ -16,6 +19,7 @@ namespace stym::gemui {
 class Surface {
 public:
     Surface() = default;
+    // Allocates width × height pixels, all set to `fill`.
     Surface(int width, int height, Color fill = colors::kBlack);
 
     // New size (negative sizes count as 0), every pixel set to `fill`: the old content is not kept.
@@ -24,13 +28,13 @@ public:
     int height() const noexcept { return h_; }
     Rect bounds() const noexcept { return {0, 0, w_, h_}; }
 
+    // Direct pixel access, unchecked (see above): one pixel, a row's first pixel, every pixel.
     Color at(int x, int y) const noexcept { return px_[size_t(y) * size_t(w_) + size_t(x)]; }
     Color* row(int y) noexcept { return px_.data() + size_t(y) * size_t(w_); }
     const Color* row(int y) const noexcept { return px_.data() + size_t(y) * size_t(w_); }
     const std::vector<Color>& pixels() const noexcept { return px_; }
-
-    // Copy of an area (source area in this, destination corner in dst; what overflows is clipped).
-    void copyTo(Surface& dst, const Rect& src, Point to) const;
+    // Copies the pixels of `from` (clipped to bounds()) by d, overlapping or not: a window moved (Desktop::copies).
+    void copy(const Rect& from, Point d) noexcept;
 
 private:
     int w_ = 0, h_ = 0;

@@ -1,5 +1,5 @@
 // STYM2149 — pluginui: Recorder window (register recorder)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "pluginui/RecorderWindow.h"
 
@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "gemui/Alert.h"
+#include "plugincore/Mapping.h"
 #include "plugincore/Parameters.h"
 #include "pluginui/Layout.h"
 #include "pluginui/MainWindow.h"
@@ -57,31 +58,36 @@ void RecorderWindow::build() {
         l->setFace(Face::kSmall);
         l->setColor(colors::kHint);
     }
-    for (int k = 0; k < 2; ++k) {
-        Button& b = chips_[size_t(k)];
-        b.setText(std::to_string(k + 1));
-        b.setPadding(2, 6);
-    }
-    chips_[0].setTip("Record the first chip");
+    chipSel_.setPopup(true);  // a GEM pop-up button, with its shadow
+    chipSel_.setPadding(2, 6);
     rec_.setTip("Arm a take: it starts and stops with the host's playback (click again to stop)");
     clear_.setTip("Delete the take saved with the project");
     for (size_t k = 0; k < exports_.size(); ++k) {
         exports_[k].setText(kExportNames[k]);
         exports_[k].setTip(kExportTips[k]);
     }
-    for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&status_, &hint_, &hint2_, &sep_, &labChip_, &chips_[0],
-                                                                  &chips_[1], &rec_, &clear_, &labTake_, &takev_,
+    for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&status_, &hint_, &hint2_, &sep_, &labChip_, &chipSel_,
+                                                                  &rec_, &clear_, &labTake_, &takev_,
                                                                   &labExport_, &exports_[0], &exports_[1], &exports_[2]})
         add(*w);
 }
 
 void RecorderWindow::wire() {
     onClose = [this] { m_.syncWindowButtons(); };
-    for (int k = 0; k < 2; ++k)
-        chips_[size_t(k)].onClick = [this, k] {
-            chip_ = k;
-            refresh();
-        };
+    // The chip of the next take: a pop-up of the chips of the Authentic mode.
+    chipSel_.onClick = [this] {
+        std::vector<gemui::MenuItem> items;
+        for (int k = 0; k < m_.chips(); ++k) {
+            gemui::MenuItem it;
+            it.label = "Chip " + std::to_string(k + 1);
+            it.pick = [this, k] {
+                chip_ = k;
+                refresh();
+            };
+            items.push_back(std::move(it));
+        }
+        m_.popup(chipSel_, std::move(items), chip_);
+    };
     // Rec: idle, arms a take on the chosen chip; armed or rolling, stops it. The state is read back at once.
     rec_.onClick = [this] {
         if (m_.host_.recorder().state == Host::Recorder::State::Idle) m_.host_.armRecorder(chip_);
@@ -94,6 +100,7 @@ void RecorderWindow::wire() {
 
 void RecorderWindow::confirmClear() {
     gemui::Alert::Spec spec;
+    spec.icon = gemui::AlertIcon::Stop;
     spec.lines = {{"Delete the recorded take?"}, {"It cannot be undone."}};
     spec.confirmButtons("Delete");  // the safest choice (Cancel) is the default
     gemui::Alert::open(m_.desk_, std::move(spec), [this](int button, const std::string&) {
@@ -103,6 +110,7 @@ void RecorderWindow::confirmClear() {
     });
 }
 
+// The state is read at once so that refresh does not show the last one read before the window was closed.
 void RecorderWindow::show() {
     open();
     last_ = m_.host_.recorder();
@@ -110,6 +118,7 @@ void RecorderWindow::show() {
     m_.syncWindowButtons();
 }
 
+// Host::Recorder is a small value (state, chip, frames, take); the window is redrawn only when it changes.
 void RecorderWindow::poll() {
     if (!isOpen()) return;
     const Host::Recorder r = m_.host_.recorder();
@@ -118,36 +127,36 @@ void RecorderWindow::poll() {
     refresh();
 }
 
+// Maps the recorder state to the controls: the chip pop-up, the status line, Rec lit while armed or rolling, the take
+// line, and Clear and the exports enabled only when a take is kept.
 void RecorderWindow::refresh() {
     if (!isOpen()) return;
     using State = Host::Recorder::State;
     const Host::Recorder& r = last_;
     const bool regs = m_.mode3();
-    const bool dual = m_.chips() > 1;
-    if (!dual) chip_ = 0;
-    // Idle, the chip buttons show the choice for the next take; armed or rolling, the take's chip, locked.
+    const bool several = m_.chips() > 1;
+    chip_ = std::clamp(chip_, 0, m_.chips() - 1);
+    // Idle, the chip pop-up shows the choice for the next take; armed or rolling, the take's chip, locked.
     const int shown = r.state == State::Idle ? chip_ : r.chip;
-    for (int k = 0; k < 2; ++k) {
-        chips_[size_t(k)].setOn(k == shown);
-        chips_[size_t(k)].setEnabled(r.state == State::Idle && (k == 0 || dual));
-    }
-    chips_[1].setTip(dual ? "Record the second chip" : "Dual chip (2x3ch) only");
+    chipSel_.setText(std::to_string(shown + 1));
+    chipSel_.setEnabled(r.state == State::Idle && several);
+    chipSel_.setTip(several ? "Chip recorded by the next take" : "Several chips: Multi-PSG 2 to 16 only");
     // A take rolling is timed at the current replay rate (VBL Rate parameter); a kept take at its own (takeHz).
-    const int vbl = plugin::kVblRates[size_t(std::clamp(m_.iv(Global::VblRate), 0, int(plugin::kVblRates.size()) - 1))];
+    const int vbl = int(plugin::vblHz(m_.values_));
     const char* who = m_.host_.standalone() ? "the sequencer plays" : "the host plays";
     std::string text;
     if (r.state == State::Rolling)
         text = "Recording chip " + std::to_string(r.chip + 1) + ": " + duration(r.frames, uint32_t(vbl)) + ", " +
                std::to_string(r.frames) + " frames.";
     else if (!regs)
-        text = "16 and 32 ch have no YM registers: switch to 3ch or 2x3ch.";
+        text = "16 to 64 ch have no YM registers: switch to Authentic 3ch or Multi-PSG.";
     else if (r.state == State::Armed)
         text = std::string("Armed: the take starts when ") + who + ".";
     else
         text = "Ready.";
     status_.setText(text);
     rec_.setOn(r.state != State::Idle);
-    rec_.setEnabled(regs || r.state != State::Idle);  // in 16 and 32 ch, still able to stop a take armed before
+    rec_.setEnabled(regs || r.state != State::Idle);  // in 16 to 64 ch, still able to stop a take armed before
     takev_.setText(r.takeFrames ? std::to_string(r.takeFrames) + " frames, " + duration(r.takeFrames, r.takeHz) +
                                       " at " + std::to_string(r.takeHz) + " Hz, chip " + std::to_string(r.takeChip + 1)
                                 : std::string("none"));
@@ -177,7 +186,7 @@ void RecorderWindow::layout() {
     y += 2 + 8;
 
     const double lw = std::max({Font::width("Chip", 14), Font::width("Take", 14), Font::width("Export", 14)});
-    std::vector<FlexItem> ch = {lab(labChip_, lw), btn(chips_[0]), btn(chips_[1])};
+    std::vector<FlexItem> ch = {lab(labChip_, lw), btn(chipSel_)};
     std::vector<FlexItem> act = {btn(rec_), btn(clear_)};
     act.front().marginLeft = 24;  // Rec and Clear on the chip row, set apart from the chip buttons
     for (FlexItem& f : act) ch.push_back(f);
@@ -194,11 +203,11 @@ void RecorderWindow::layout() {
     repaint();
 }
 
+// Ids of the header: "recYm6", "recSndh", "recVbl" for the exports in the order of kExports.
 std::optional<Rect> RecorderWindow::rectOf(std::string_view id) const {
     if (!isOpen()) return std::nullopt;
     if (id == "recWin") return bounds();
-    if (id == "recChip0") return chips_[0].bounds();
-    if (id == "recChip1") return chips_[1].bounds();
+    if (id == "recChip") return chipSel_.bounds();
     if (id == "recRec") return rec_.bounds();
     if (id == "recClear") return clear_.bounds();
     for (size_t k = 0; k < exports_.size(); ++k)

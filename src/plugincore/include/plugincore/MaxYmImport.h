@@ -1,5 +1,5 @@
 // STYM2149 — plugincore: import of maxYMiser songs (.MYS + .MYV) as editable patterns
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The song is played once through by our model of maxYMiser's replay routine (ymio/MaxYmPlayer.h), and the register
@@ -36,9 +36,12 @@ namespace stym::plugin {
 
 // The frames of a maxYMiser song played once through (10 minutes at most) and the rows that place them.
 struct MaxYmTune {
+    // tune: the register frames played; layout: where each row, pattern and note attack falls in them.
     RegisterTune tune;
     RegisterLayout layout;
 };
+// Plays the song once through with the maxYMiser replay model, its samples taken from `voices`. Allocates; message
+// thread.
 MaxYmTune maxYmTune(const ymio::MysSong& song, const ymio::MyvVoiceset& voices);
 
 // Replaces patterns, Song, instruments, timing and the length of tracks 1 to 3 as importRegisters does.

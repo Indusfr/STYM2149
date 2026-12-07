@@ -1,17 +1,28 @@
 // STYM2149 — plugin: JUCE audio processor (MIDI instrument)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// Implementation of PluginProcessor.h, in this order: JUCE parameters made from the table, the service timer,
+// construction, buses, prepareToPlay and processBlock (the audio thread), the editor's queues, the non-automatable
+// state, the recorder, host programs, serviceMessageThread, the YM Player commands and the host state.
 #include "PluginProcessor.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <utility>
 
+#include "DataFolders.h"
 #include "PluginEditor.h"
 #include "StandaloneSlot.h"
+#include "plugincore/FactoryPatches.h"
+#include "plugincore/Mapping.h"
+#include "plugincore/Patches.h"
 
 namespace stym::plugin {
 namespace {
 
+// UTF-8 text of the core as a juce::String.
 juce::String str(std::string_view s) { return juce::String::fromUTF8(s.data(), int(s.size())); }
 
 // JUCE parameter of an entry of the JUCE-free table (Parameters.h). Bool, Choice and an Int of step 1 on a linear
@@ -81,17 +92,24 @@ private:
     StymProcessor* owner_;
 };
 
+// The buses the processor declares (see kTrackBusFirst, kChipBusFirst): main stereo enabled, the mono outputs disabled
+// until the host enables them.
 juce::AudioProcessor::BusesProperties StymProcessor::makeBuses() {
     auto b = BusesProperties().withOutput("Main", juce::AudioChannelSet::stereo(), true);
     for (int t = 0; t < kTracks; ++t)
         b = b.withOutput("Track " + juce::String(t + 1), juce::AudioChannelSet::mono(), false);
-    for (int c = 0; c < 2; ++c) b = b.withOutput("Chip " + juce::String(c + 1), juce::AudioChannelSet::mono(), false);
+    for (int c = 0; c < ymengine::kMaxChips; ++c)
+        b = b.withOutput("Chip " + juce::String(c + 1), juce::AudioChannelSet::mono(), false);
     return b;
 }
 
+// Any host thread. Allocates everything the audio thread will need from the start (midi_ capacity) and starts the 30 Hz
+// service timer.
 StymProcessor::StymProcessor() : AudioProcessor(makeBuses()) {
-    // Parameters in the table's order, grouped as "global" and "t01" to "t32"; params_ keeps a pointer to each one
-    // (JUCE owns them), indexed like the table.
+    // The Assets folder first: the factory sounds of the program list, the demo songs, the replays.
+    findAssets();
+    // Parameters in the table's order, grouped as "global" and "t01" to "t64" (one per track, kTracks); params_ keeps a
+    // pointer to each one (JUCE owns them), indexed like the table.
     auto global = std::make_unique<juce::AudioProcessorParameterGroup>("global", "Global", "|");
     std::array<std::unique_ptr<juce::AudioProcessorParameterGroup>, kTracks> tracks;
     for (int t = 0; t < kTracks; ++t)
@@ -105,14 +123,22 @@ StymProcessor::StymProcessor() : AudioProcessor(makeBuses()) {
     }
     addParameterGroup(std::move(global));
     for (auto& g : tracks) addParameterGroup(std::move(g));
+#if STYM_PLAYER_APP
+    driver_.ymPlayerApp(true);  // its projects with Timer MFP and Quantize to VBL On
+#endif
     values_ = defaultValues();
     extras_.global.seqClock = defaultSeqClock();
+    // STYM2149 Synth: the Synth view, written with its projects so that STYM2149 opens them in it too.
+    if (STYM_SYNTH_APP) extras_.view = kViewSynth;
     midi_.reserve(4096);
     serviceTimer_ = std::make_shared<ServiceTimer>(*this);
     serviceTimer_->startTimerHz(30);
 }
 
+// Any host thread: the length worker is joined, then the timer detached so that no callback reaches a half-destroyed
+// processor.
 StymProcessor::~StymProcessor() {
+    stopMeasure();
     serviceTimer_->detach();
     // Outside the message thread, a call already taken from the JUCE queue can still target the timer object: it is
     // destroyed by a message, after that call (without a message manager, at once).
@@ -138,13 +164,14 @@ bool StymProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const {
 }
 
 // Bit t set when the host has enabled the output of track t.
-uint32_t StymProcessor::enabledTrackOutputs() const {
-    uint32_t mask = 0;
+uint64_t StymProcessor::enabledTrackOutputs() const {
+    uint64_t mask = 0;
     for (int t = 0; t < kTracks; ++t)
-        if (const auto* bus = getBus(false, kTrackBusFirst + t); bus && bus->isEnabled()) mask |= 1u << t;
+        if (const auto* bus = getBus(false, kTrackBusFirst + t); bus && bus->isEnabled()) mask |= uint64_t(1) << t;
     return mask;
 }
 
+// Reads the JUCE parameters (atomics inside JUCE): safe on any thread, no lock. Clamped to the table's ranges.
 ParamValues StymProcessor::currentValues() const {
     ParamValues v{};
     for (int i = 0; i < kParamCount; ++i) {
@@ -154,10 +181,13 @@ ParamValues StymProcessor::currentValues() const {
     return v;
 }
 
+// Free run in the standalone application (no host transport), Host sync in a plugin.
 ymengine::SeqClock StymProcessor::defaultSeqClock() const noexcept {
     return wrapperType == wrapperType_Standalone ? ymengine::SeqClock::Internal : ymengine::SeqClock::Host;
 }
 
+// What the audio thread receives (Driver::publish): a copy of the state, with the versions it compares to redo only the
+// costly parts, and the sequencer data. Allocates: message or host thread, under controlLock_.
 std::unique_ptr<Snapshot> StymProcessor::makeSnapshot() const {
     auto s = std::make_unique<Snapshot>();
     s->state = extras_;
@@ -165,7 +195,12 @@ std::unique_ptr<Snapshot> StymProcessor::makeSnapshot() const {
     // Standalone: no host transport, a state set to Host sync plays in Free run.
     if (wrapperType == wrapperType_Standalone && s->state.global.seqClock == ymengine::SeqClock::Host)
         s->state.global.seqClock = ymengine::SeqClock::Internal;
+    // Synth view: the patterns stay silent; always in STYM2149 Synth, which has no other view.
+    s->state.global.sequencer =
+        !STYM_SYNTH_APP && !stym::plugin::synthView(extras_, wrapperType == wrapperType_Standalone);
     fillSequence(s->state.seq, s->seq);
+    // Loop from Start: the Song heard again from its first entry; the exports keep its loop point.
+    if (s->state.global.songFromStart) s->seq.songRestart = 0;
     s->patternSerial = patternSerial_;
     return s;
 }
@@ -186,8 +221,12 @@ void StymProcessor::prepareToPlay(double sampleRate, int maxBlock) {
     setLatencySamples(int(driver_.latencySamples()));
 }
 
+// Nothing to free: the driver keeps its buffers for the next prepareToPlay.
 void StymProcessor::releaseResources() {}
 
+// AUDIO THREAD. Order matters: parameters, then the editor's on-screen notes and commands, then the host MIDI (monitor,
+// MIDI learn, engine, editor), the host transport, the render, the engine status capture, the YM Player's apart output,
+// and the metronome added last. Every queue is a fixed-size JUCE AbstractFifo: a full queue drops, it never grows.
 void StymProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuffer& midi) {
     juce::ScopedNoDenormals noDenormals;
     const int n = buffer.getNumSamples();
@@ -198,10 +237,26 @@ void StymProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
         midi.clear();
         return;
     }
-    // Host parameters (atomics) → plain values in table units, clamped; the driver applies what changed.
+    // No stereo main bus (disabled by the host): nothing is rendered, so the on-screen queue is not read either and its
+    // notes and commands wait for a block that plays them.
+    auto main = getBusBuffer(buffer, false, 0);
+    if (main.getNumChannels() < 2) {
+        midi.clear();
+        return;
+    }
+    // Host parameters (atomics) → plain values in table units, clamped; the driver applies what changed. The plain
+    // value is a function of the normalised one alone: converted again only when that moved (its bits), the rest
+    // copied, since the driver writes values_ (automation, MIDI) and each block starts from the host's values
+    // (optimisation review, 2 574 conversions a block, about 25 µs, down to about 2 µs).
     for (int i = 0; i < kParamCount; ++i) {
         const auto* p = params_[size_t(i)];
-        values_[size_t(i)] = clampToSpec(paramSpec(i), p->convertFrom0to1(p->getValue()));
+        const float norm = p->getValue();
+        const auto bits = std::bit_cast<uint32_t>(norm);
+        if (bits != lastNorm_[size_t(i)]) {
+            lastNorm_[size_t(i)] = bits;
+            lastPlain_[size_t(i)] = clampToSpec(paramSpec(i), p->convertFrom0to1(norm));
+        }
+        values_[size_t(i)] = lastPlain_[size_t(i)];
     }
 
     midi_.clear();
@@ -233,8 +288,11 @@ void StymProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
         const int st = m.data[0] & 0xF0;
         const bool claimed = capture_.claim(m.data, m.numBytes);
         if (claimed) {
-            learnFifo_.write(1).forEach(
-                [&](int slot) { std::copy(m.data, m.data + 3, learnBuffer_[size_t(slot)].begin()); });
+            learnFifo_.write(1).forEach([&](int slot) {
+                auto& out = learnBuffer_[size_t(slot)];
+                out = {};
+                std::copy(m.data, m.data + m.numBytes, out.begin());
+            });
             if (m.numBytes != 3 || !(st == 0x80 || (st == 0x90 && m.data[2] == 0))) continue;
         }
         if (midi_.size() == midi_.capacity()) break;      // no allocation on this thread
@@ -276,16 +334,14 @@ void StymProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
     // Output pointers: the stereo main bus, then the mono track and chip buses; a null pointer (bus disabled, or a
     // track output not prepared) is not rendered.
     ymengine::Outputs out;
-    auto main = getBusBuffer(buffer, false, 0);
-    if (main.getNumChannels() < 2) return;
     out.left = main.getWritePointer(0);
     out.right = main.getWritePointer(1);
     for (int t = 0; t < kTracks; ++t) {
-        if ((preparedOutputs_ & (1u << t)) == 0) continue;  // output not prepared: left at zero
+        if ((preparedOutputs_ & (uint64_t(1) << t)) == 0) continue;  // output not prepared: left at zero
         auto bus = getBusBuffer(buffer, false, kTrackBusFirst + t);
         if (bus.getNumChannels() > 0) out.track[size_t(t)] = bus.getWritePointer(0);
     }
-    for (int c = 0; c < 2; ++c) {
+    for (int c = 0; c < ymengine::kMaxChips; ++c) {
         auto bus = getBusBuffer(buffer, false, kChipBusFirst + c);
         if (bus.getNumChannels() > 0) out.chip[size_t(c)] = bus.getWritePointer(0);
     }
@@ -297,7 +353,9 @@ void StymProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
     }
     driver_.process(values_, midi_, out, uint32_t(n), isNonRealtime(), this);
     // A host that calls process before prepareToPlay (FL Studio's Patcher): silence, and no engine to look at yet.
-    if (driver_.prepared()) engineStatus_.capture(driver_.engine(), values_, out.left, out.right, uint32_t(n));
+    if (driver_.prepared())
+        engineStatus_.capture(driver_.engine(), values_, out.left, out.right, uint32_t(n), &driver_.playerMeters());
+    driver_.renderYmApart(values_, out, uint32_t(n));  // Listen of the subsong box, out of the oscilloscope
     if (out.click)
         for (int i = 0; i < n; ++i) {
             out.left[i] += click_[size_t(i)];
@@ -305,6 +363,8 @@ void StymProcessor::processBlock(juce::AudioBuffer<float>& buffer, juce::MidiBuf
         }
 }
 
+// Message thread (single writer): one 4-byte record in screenFifo_, read by the audio thread at the next block; dropped
+// if the queue is full.
 void StymProcessor::pushScreenMidi(uint8_t status, uint8_t data1, uint8_t data2) noexcept {
     screenFifo_.write(1).forEach([&](int slot) {
         screenBuffer_[size_t(slot)] = {uint8_t(UiCommand::None), status, data1, data2};
@@ -315,6 +375,24 @@ void StymProcessor::pushSeqCommand(UiCommand command, uint8_t a, uint8_t b, uint
     screenFifo_.write(1).forEach([&](int slot) { screenBuffer_[size_t(slot)] = {uint8_t(command), a, b, c}; });
 }
 
+bool StymProcessor::pushSeqCommandPair(const std::array<uint8_t, 4>& first,
+                                       const std::array<uint8_t, 4>& second) noexcept {
+    if (screenFifo_.getFreeSpace() < 2) return false;  // single writer: the room cannot shrink before the write
+    int k = 0;
+    screenFifo_.write(2).forEach([&](int slot) { screenBuffer_[size_t(slot)] = k++ == 0 ? first : second; });
+    return true;
+}
+
+bool StymProcessor::pushSeqCommands(std::initializer_list<std::array<uint8_t, 4>> commands) noexcept {
+    const int n = int(commands.size());
+    if (screenFifo_.getFreeSpace() < n) return false;  // single writer: the room cannot shrink before the write
+    auto it = commands.begin();
+    screenFifo_.write(n).forEach([&](int slot) { screenBuffer_[size_t(slot)] = *it++; });
+    return true;
+}
+
+// Message thread (single reader) for the pop and drop functions below: one message at a time out of the FIFO the audio
+// thread fills.
 bool StymProcessor::popHostNote(std::array<uint8_t, 3>& message) noexcept {
     bool got = false;
     hostNoteFifo_.read(1).forEach([&](int slot) {
@@ -337,7 +415,60 @@ bool StymProcessor::popMonitorMidi(MonitorMessage& message) noexcept {
 
 void StymProcessor::dropMonitorMidi() noexcept { monitorFifo_.read(monitorFifo_.getNumReady()).forEach([](int) {}); }
 
-void StymProcessor::setMidiMap(std::string_view json) { capture_.set(midiKeys(parseMidiMap(json)), false); }
+void StymProcessor::setMidiMap(std::string_view json) {
+    const std::lock_guard<std::recursive_mutex> lock(closedLock_);
+    globalMap_ = std::string(json);
+    rebuildClosedMap();
+}
+
+void StymProcessor::setEditorOpen(bool open, std::string_view globalMap) {
+    const std::lock_guard<std::recursive_mutex> lock(closedLock_);
+    editorOpen_ = open;
+    if (!open) setMidiMap(globalMap);
+}
+
+// The map in use while the editor is closed: the project's first or the user's first (NonParamState::midiFirst); its
+// keys caught (the learned controls never reach the engine, as with the editor open).
+void StymProcessor::rebuildClosedMap() {
+    readExtras([&](const NonParamState& s) {
+        closedProject_ = s.midiMap;
+        closedFirst_ = s.midiFirst;
+    });
+    closedExtras_ = extrasVersion();
+    const MidiMap global = parseMidiMap(globalMap_), project = parseMidiMap(closedProject_);
+    closedMap_ = closedFirst_ ? mergeMidiMaps(project, global) : mergeMidiMaps(global, project);
+    closedFollow_.assign(closedMap_.size(), MidiFollow{});
+    closedDecoder_.reset();
+    if (!editorOpen_) capture_.set(midiKeys(closedMap_), false);
+}
+
+// A learned message with the editor closed: the sliders whose binding knows its host parameter move it, in a gesture
+// (the buttons, menus and commands need the editor).
+void StymProcessor::applyClosedMidi(const std::array<uint8_t, 3>& m) {
+    for (const LearnEvent& e : closedDecoder_.decode(m))
+        for (const int i : findAllMidi(closedMap_, e.key, e.channel)) {
+            const MidiBinding& b = closedMap_[size_t(i)];
+            // Its range finite and not empty, or the parameter would be written a NaN.
+            if (!b.range || b.param < 0 || b.param >= kParamCount || !(b.smax > b.smin) ||
+                !std::isfinite(b.smax - b.smin))
+                continue;
+            MidiFollow& f = closedFollow_[size_t(i)];
+            auto* p = params_[size_t(b.param)];
+            const double cur = std::clamp((p->convertFrom0to1(p->getValue()) - b.smin) / (b.smax - b.smin), 0.0, 1.0);
+            std::optional<double> t;
+            if (e.step != 0) t = midiRelative(b, f, cur, e.step);
+            else if (b.encoder != MidiEncoder::Absolute && e.raw >= 0)
+                t = midiRelative(b, f, cur, midiEncoderStep(b.encoder, e.raw));
+            else t = midiAbsolute(b, f, cur, e.value);
+            if (!t) continue;
+            const float want = p->convertTo0to1(float(b.smin + *t * (b.smax - b.smin)));
+            if (p->getValue() == want) continue;
+            p->beginChangeGesture();
+            p->setValueNotifyingHost(want);
+            p->endChangeGesture();
+            f.landed = std::clamp((p->convertFrom0to1(p->getValue()) - b.smin) / (b.smax - b.smin), 0.0, 1.0);
+        }
+}
 
 bool StymProcessor::popLearnMidi(std::array<uint8_t, 3>& message) noexcept {
     bool got = false;
@@ -350,9 +481,15 @@ bool StymProcessor::popLearnMidi(std::array<uint8_t, 3>& message) noexcept {
 
 void StymProcessor::dropLearnMidi() noexcept { learnFifo_.read(learnFifo_.getNumReady()).forEach([](int) {}); }
 
+// Message thread: a copy of the state under controlLock_ (hundreds of KB; prefer readExtras for one field).
 NonParamState StymProcessor::extras() const {
     const std::lock_guard<std::mutex> lock(controlLock_);
     return extras_;
+}
+
+void StymProcessor::readExtras(const std::function<void(const NonParamState&)>& read) const {
+    const std::lock_guard<std::mutex> lock(controlLock_);
+    read(extras_);
 }
 
 // Copy, edit, sanitize, then publish a new Snapshot to the audio thread: the audio thread never sees extras_ itself.
@@ -364,6 +501,7 @@ void StymProcessor::editExtras(const std::function<void(NonParamState&)>& edit) 
         NonParamState& next = *nextPtr;
         edit(next);
         sanitize(next);
+        if (STYM_SYNTH_APP) next.view = kViewSynth;  // STYM2149 Synth: its one view, saved as such
         // The kit is rebuilt by the audio thread only if it changes (setKit is costly); the samples are given again
         // when their buffer changes (SharedSamples).
         bool kitChanged = false;
@@ -380,11 +518,26 @@ void StymProcessor::editExtras(const std::function<void(NonParamState&)>& edit) 
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
 
+bool StymProcessor::followPattern(int idx) {
+    {
+        const std::lock_guard<std::mutex> lock(controlLock_);
+        ymseq::Project& p = extras_.seq;
+        if (idx < 0 || idx >= ymseq::kPatterns || !p.used[size_t(idx)]) return false;
+        p.applied(idx);
+    }
+    extrasVersion_.fetch_add(1, std::memory_order_acq_rel);
+    updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));  // as editExtras
+    return true;
+}
+
+// Message thread.
 bool StymProcessor::armRecorder(int chip) {
     collectTake();  // a take finished but not collected yet would block the arming
     return driver_.armRecorder(chip);
 }
 
+// Message thread (timer): a take that the audio thread finished becomes the kept take, and the host is told the project
+// changed.
 void StymProcessor::collectTake() {
     std::unique_ptr<RegisterTake> t = driver_.takeRecording();
     if (!t || t->empty()) return;
@@ -423,7 +576,68 @@ void StymProcessor::parameterChangedByMidi(int index, float plainValue) noexcept
     notifyFifo_.write(1).forEach([&](int slot) { notifyBuffer_[size_t(slot)] = index; });
 }
 
+// Program list (FactoryPatches.h). setCurrentProgram may come from any host thread: it only records the request, which
+// serviceMessageThread applies on the message thread.
+int StymProcessor::getNumPrograms() { return programCount(); }
+
+const juce::String StymProcessor::getProgramName(int index) { return str(programName(index)); }
+
+void StymProcessor::setCurrentProgram(int index) {
+    if (index < 0 || index >= programCount() || index == program_.load(std::memory_order_acquire)) return;
+    program_.store(index, std::memory_order_release);
+    pendingProgram_.store(index, std::memory_order_release);
+}
+
+// Message thread (serviceMessageThread).
+void StymProcessor::applyProgram(int index) {
+    // Like a click in the Patches window (libApply): the parameters of the sound in host gestures, the rest in the
+    // non-automatable state of the focused track.
+    const ParamValues values = currentValues();
+    const int t = std::clamp(int(std::lround(values[size_t(paramIndex(Global::FocusTrack))])), 1, kTracks) - 1;
+    // Read in place: make_unique of extras() built the copy on the stack anyway, then copied it again.
+    PatchChange c;
+    readExtras([&](const NonParamState& state) { c = patchChange(programEntry(index), state, t); });
+    for (const auto& [i, v] : c.params) {
+        auto* p = params_[size_t(i)];
+        const float want = p->convertTo0to1(v);
+        if (p->getValue() == want) continue;
+        p->beginChangeGesture();
+        p->setValueNotifyingHost(want);
+        p->endChangeGesture();
+    }
+    editExtras([&](NonParamState& s) {
+        s.tracks[size_t(t)] = c.track;
+        s.program = uint16_t(index);
+    });
+}
+
+// Message thread: the editor already loaded the sound; only the program number is recorded and shown.
+void StymProcessor::programLoaded(int index) {
+    if (index < 0 || index >= programCount()) return;
+    pendingProgram_.store(-1, std::memory_order_release);
+    program_.store(index, std::memory_order_release);
+    editExtras([index](NonParamState& s) { s.program = uint16_t(index); });
+    updateHostDisplay(ChangeDetails().withProgramChanged(true));
+}
+
+// Message thread, 30 times a second (ServiceTimer), editor open or not: the host's program request, the host
+// notifications of parameters changed by MIDI CCs, Driver::service (builds the engines the audio thread asked for,
+// frees what it retired), the recorder's take and the latency.
 void StymProcessor::serviceMessageThread() {
+    // MIDI learn with the editor closed: the map follows a project loaded since; the learned messages move
+    // their parameters.
+    if (const std::lock_guard<std::recursive_mutex> lock(closedLock_); !editorOpen_) {
+        if (extrasVersion() != closedExtras_) {
+            bool same = true;
+            readExtras([&](const NonParamState& s) { same = s.midiMap == closedProject_ && s.midiFirst == closedFirst_; });
+            closedExtras_ = extrasVersion();
+            if (!same) rebuildClosedMap();
+        }
+        std::array<uint8_t, 3> m{};
+        for (int i = 0; i < 256 && popLearnMidi(m); ++i) applyClosedMidi(m);
+    }
+    // Program chosen by the host.
+    if (const int prog = pendingProgram_.exchange(-1, std::memory_order_acq_rel); prog >= 0) applyProgram(prog);
     // Parameters changed by a CC: the host receives them as a user gesture.
     notifyFifo_.read(notifyFifo_.getNumReady()).forEach([&](int slot) {
         auto* p = params_[size_t(notifyBuffer_[size_t(slot)])];
@@ -442,22 +656,98 @@ void StymProcessor::serviceMessageThread() {
     if (latency != getLatencySamples()) setLatencySamples(latency);
 }
 
+// Message thread: parses the file (allocates) and hands the tune to the driver, which posts it to the audio thread.
 std::string StymProcessor::loadYm(std::span<const uint8_t> bytes, std::string fileName) {
     YmTuneLoad r = loadYmTune(bytes, std::move(fileName));
     if (!r.tune) return r.error;
+    // The measure of a project played before stops: its loop frame would land on this tune.
+    stopMeasure();
     const std::lock_guard<std::mutex> lock(controlLock_);
     driver_.ymLoad(std::move(r.tune));
     return {};
 }
 
-void StymProcessor::playProject(const ParamValues& values, const NonParamState& extras, bool song, std::string name) {
+// Message thread: File > Play of a project. The driver builds its OfflineRender and posts it; its length is
+// measured on a worker thread.
+void StymProcessor::playProject(const ParamValues& values, const NonParamState& extras, bool song, std::string name,
+                                PlayerFileTags tags) {
     auto p = std::make_shared<Driver::PlayerProject>();
     p->values = values;
     p->extras = extras;
     p->song = song;
     p->name = std::move(name);
-    const std::lock_guard<std::mutex> lock(controlLock_);
-    driver_.ymLoadProject(std::move(p));
+    p->tags = std::move(tags);
+    {
+        const std::lock_guard<std::mutex> lock(controlLock_);
+        driver_.ymLoadProject(p);
+    }
+    measureProject(std::move(p));
+}
+
+// Message thread (or the destructor): cancels the length worker and waits for it (it checks the flag between chunks).
+void StymProcessor::stopMeasure() {
+    measureCancel_.store(true, std::memory_order_relaxed);
+    if (measure_.joinable()) measure_.join();  // the render stops within a frame
+}
+
+// Starts the length worker for `project` (one at a time). The worker renders a copy at 8 kHz without sound and stores
+// the result under lengthLock_; the loop frame goes to the driver through an atomic.
+void StymProcessor::measureProject(std::shared_ptr<const Driver::PlayerProject> project) {
+    stopMeasure();
+    driver_.ymProjectLoopFrame(0);  // the last project's, until this one is measured
+    measureCancel_.store(false, std::memory_order_relaxed);
+    measure_ = std::thread([this, project = std::move(project)] {
+        std::optional<ProjectLength> l =
+            plugin::measureProject(project->values, project->extras, project->song, measureCancel_);
+        if (!l) return;
+        driver_.ymProjectLoopFrame(l->loopFrame);  // Loop from loop point resumes there
+        const std::lock_guard<std::mutex> lock(lengthLock_);
+        measured_ = project;
+        length_ = std::move(*l);
+    });
+}
+
+uint32_t StymProcessor::projectFrames(const Driver::PlayerProject* project) const {
+    const std::lock_guard<std::mutex> lock(lengthLock_);
+    return project && measured_.get() == project ? length_.frames : 0;
+}
+
+void StymProcessor::ymApart(bool on) { driver_.ymApart(on); }
+
+// The Information box plays the demo songs in the YM Player: on, what the Player held is remembered; off, it
+// is loaded back where it was (tune, subsong, position, loop, speed).
+void StymProcessor::ymBorrow(bool on) {
+    std::shared_ptr<const Driver::PlayerProject> project;
+    if (!on && borrowed_.on) stopMeasure();  // the borrowed file comes back: the measure of the other one stops
+    {
+        const std::lock_guard<std::mutex> lock(controlLock_);
+        if (on) {
+            if (borrowed_.on) return;
+            borrowed_ = {true,
+                         driver_.ymTune(),
+                         driver_.ymProject(),
+                         driver_.ymSubsong(),
+                         driver_.ymFramesPlayed(),
+                         driver_.ymLooping(),
+                         driver_.ymPitchFollows(),
+                         driver_.ymSpeedCenti()};
+            return;
+        }
+        if (!borrowed_.on) return;
+        const Borrowed b = std::exchange(borrowed_, {});
+        driver_.ymClose();
+        if (b.tune) {
+            driver_.ymLoad(b.tune);
+            if (b.tune->subsongs() > 1) driver_.ymSubsong(b.subsong);
+            if (b.frame > 0) driver_.ymSeek(b.frame);
+        } else if (b.project) {
+            driver_.ymLoadProject(b.project);  // from its start
+            project = b.project;
+        }
+        driver_.ymLoop(b.loop);
+        driver_.ymSpeedCenti(b.speedCenti, b.follows);
+    }
+    if (project) measureProject(std::move(project));
 }
 
 void StymProcessor::ymPlay(bool on) {
@@ -476,8 +766,63 @@ void StymProcessor::ymSubsong(int subsong) {
 }
 
 void StymProcessor::ymClose() {
+    stopMeasure();  // no loop frame of the closed project afterwards
     const std::lock_guard<std::mutex> lock(controlLock_);
     driver_.ymClose();
+}
+
+void StymProcessor::ymLoop(bool on) { driver_.ymLoop(on); }  // an atomic flag
+
+void StymProcessor::ymSpeedCenti(int centi, bool follows) {
+    const std::lock_guard<std::mutex> lock(controlLock_);
+    driver_.ymSpeedCenti(centi, follows);
+}
+
+void StymProcessor::ymCrossfade(double seconds) {
+    const std::lock_guard<std::mutex> lock(controlLock_);
+    driver_.ymCrossfade(seconds);
+}
+
+void StymProcessor::ymSkip(int d) {
+    // The position counted from the start of the Song once its length is known.
+    std::vector<uint32_t> starts;
+    {
+        const std::lock_guard<std::mutex> lock(lengthLock_);
+        if (measured_ && measured_ == driver_.ymProject()) starts = length_.starts;
+    }
+    const std::lock_guard<std::mutex> lock(controlLock_);
+    driver_.ymSkip(d, starts);
+}
+
+void StymProcessor::ymSeek(uint32_t frame) {
+    const std::lock_guard<std::mutex> lock(controlLock_);
+    driver_.ymSeek(frame);
+}
+
+// Message thread: a job (run later on the export worker) that renders what the YM Player holds, with copies of
+// everything it needs, so that the job never touches the processor.
+pluginui::Host::YmExportJob StymProcessor::ymExportJob() {
+    const ParamValues values = currentValues();
+    std::shared_ptr<const YmTune> tune;
+    std::shared_ptr<const Driver::PlayerProject> project;
+    int subsong = 1;
+    {
+        const std::lock_guard<std::mutex> lock(controlLock_);
+        tune = driver_.ymTune();
+        project = driver_.ymProject();
+        subsong = driver_.ymSubsong();
+    }
+    if (tune)
+        return [tune, subsong, values](const PlayerExportSettings& s, ymio::ByteSink& sink,
+                                       const std::atomic<bool>& cancel) {
+            return exportTune(tune, subsong, values, s, sink, &cancel);
+        };
+    if (project)
+        return [project](const PlayerExportSettings& s, ymio::ByteSink& sink, const std::atomic<bool>& cancel) {
+            return exportProject(project->song ? OfflineRender::Source::Song : OfflineRender::Source::Pattern,
+                                 project->values, project->extras, s, project->tags, sink, &cancel);
+        };
+    return {};
 }
 
 juce::AudioProcessorEditor* StymProcessor::createEditor() { return new StymEditor(*this); }
@@ -496,11 +841,14 @@ void StymProcessor::getStateInformation(juce::MemoryBlock& dest) {
     dest.replaceAll(bytes.data(), bytes.size());
 }
 
+// Message or host thread: replaces the whole non-automatable state and publishes it; every version is bumped so that
+// the audio thread rebuilds everything.
 void StymProcessor::applyExtras(const NonParamState& extras, const RegisterTake* take, bool hasSequencer) {
     {
         const std::lock_guard<std::mutex> lock(controlLock_);
         extras_ = extras;
         sanitize(extras_);
+        if (STYM_SYNTH_APP) extras_.view = kViewSynth;  // STYM2149 Synth has only the Synth view
         if (take) take_ = *take;
         // State from before the sequencer: default sequencer settings for this format.
         if (!hasSequencer) extras_.global.seqClock = defaultSeqClock();
@@ -513,6 +861,7 @@ void StymProcessor::applyExtras(const NonParamState& extras, const RegisterTake*
     extrasVersion_.fetch_add(1, std::memory_order_acq_rel);
 }
 
+// Message thread (File > Load): the parameters through host gestures (undoable in the host), then the state.
 void StymProcessor::loadProject(const ParamValues& values, const NonParamState& extras) {
     for (int i = 0; i < kParamCount; ++i) {
         auto* p = params_[size_t(i)];
@@ -527,16 +876,26 @@ void StymProcessor::loadProject(const ParamValues& values, const NonParamState& 
     updateHostDisplay(ChangeDetails{}.withNonParameterStateChanged(true));
 }
 
+// Any host thread (project load, undo of some hosts).
 void StymProcessor::setStateInformation(const void* data, int size) {
     if (data == nullptr || size <= 0) return;
-    const DecodeResult r = decodeState({static_cast<const uint8_t*>(data), size_t(size)});
+    // On the heap: over 200 KB, too much for the stack of some hosts' threads.
+    const std::unique_ptr<DecodeResult> decoded = decodeStateOnHeap({static_cast<const uint8_t*>(data), size_t(size)});
+    applyState(*decoded);
+}
+
+void StymProcessor::applyState(const DecodeResult& r) {
     // Unreadable or newer state, or a pattern, Song or kit file: the current state is kept.
     if (!r.ok || r.kind != StateKind::State) return;
+    stateLoads_.fetch_add(1, std::memory_order_acq_rel);  // the editor's Cancel snapshots are for another project
     for (int i = 0; i < kParamCount; ++i) {
         auto* p = params_[size_t(i)];
         p->setValueNotifyingHost(p->convertTo0to1(r.state.values[size_t(i)]));
     }
     applyExtras(r.state.extras, &r.state.take, r.hasSequencer);
+    // Program kept with the state; one the host asked for before reading the state is dropped.
+    pendingProgram_.store(-1, std::memory_order_release);
+    program_.store(std::clamp(int(r.state.extras.program), 0, programCount() - 1), std::memory_order_release);
     // CLAP: values changed by a state read back are announced by a rescan (CLAP_PARAM_RESCAN_VALUES), which
     // clap-juce-extensions sends for programChanged. The other formats follow setValueNotifyingHost; a programChanged
     // would wrongly announce a preset there (AU). Outside the lock: the host can call back into the plugin.
@@ -545,6 +904,7 @@ void StymProcessor::setStateInformation(const void* data, int size) {
 
 }  // namespace stym::plugin
 
+// The factory JUCE calls to create the plugin (every format and the standalone application). Any host thread.
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
     auto* p = new stym::plugin::StymProcessor();
     // MIDI learn map from the user's preferences, or from the settings of this copy of the standalone application:
@@ -553,5 +913,7 @@ juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() {
     const juce::String map = copy != nullptr ? copy->getValue("midiMap")
                                              : stym::plugin::StymEditor::userPreferences()->getValue("midiMap");
     p->setMidiMap(map.toStdString());
+    // Settings > YM mixing, a preference of the user: Hatari's model or the measured table.
+    stym::plugin::setYmMixing(stym::plugin::StymEditor::userPreferences()->getValue("ymMixing") == "model" ? 1 : 0);
     return p;
 }

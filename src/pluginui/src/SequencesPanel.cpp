@@ -1,6 +1,11 @@
-// STYM2149 — pluginui: sequences of the Modulation window (PER, NP, MIX, GEN, FIX rows; pitch settings; vibrato table)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// STYM2149 — pluginui: sequences of the Modulation window (PER, NP, MIX, GEN, FIX, ENV, EPR, TMR, SDP rows; pitch settings; vibrato
+// table)
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// SeqRowsGrid draws the rows of the instrument sequences from a copy of the focused track's patch and reports the mouse
+// through callbacks; SequencesPanel turns them into writes (editPatch: Host::editExtras, then pullExtras and the
+// track's undo step) and holds the settings below the table. Everything runs on the message thread.
 #include "pluginui/SequencesPanel.h"
 
 #include <algorithm>
@@ -36,7 +41,7 @@ namespace {
 constexpr double kGap = 8;
 constexpr double kDeadAlpha = 0.3;  // like #orngrid
 constexpr Color kBorder = gemui::rgb(0x99, 0x99, 0x99), kZero = gemui::rgb(0xDD, 0xDD, 0xDD);
-constexpr std::array<const char*, SeqRowsGrid::kRowCount> kRowNames = {"PER", "NP", "MIX", "GEN", "FIX", "OUT"};
+constexpr std::array<const char*, SeqRowsGrid::kRowCount> kRowNames = {"PER", "VIB", "NP", "MIX", "GEN", "FIX", "ENV", "EPR", "TMR", "SDP", "BFM", "OUT"};
 // Channel modes (YM-Tracker, Y40) and generators of the GEN row.
 constexpr std::array<const char*, ymengine::kChannelModes> kModes = {
     "Off", "Tone", "Noise", "Tone+Noise", "Env", "Tone+Env", "Noise+Env", "Tone+Noise+Env"};
@@ -80,36 +85,72 @@ int SeqRowsGrid::rowTop(Row row) const noexcept {
 
 Rect SeqRowsGrid::cellRect(Row row, int step) const noexcept {
     const Rect r = bounds();
-    return {r.x + kLabelW + kGap + step * (kCellW + kGap), r.y + rowTop(row), kCellW, kRowH[size_t(row)]};
+    return {r.x + kLabelW + kGap + (step - st_.first) * (kCellW + kGap), r.y + rowTop(row), kCellW, kRowH[size_t(row)]};
 }
 
+// Value of a row at a step, read from the patch's SeqRows; minValue and maxValue give each row's range (see the
+// header).
 int SeqRowsGrid::value(const ymengine::SeqRows& r, Row row, int step) noexcept {
     const size_t s = size_t(step);
     switch (row) {
     case Row::Period: return r.period[s];
+    case Row::ChipVib: return 0;  // not of the SeqRows (valueOf)
     case Row::Noise: return r.noise[s];
     case Row::Mix: return r.mix[s];
     case Row::Gen: return r.gen[s];
     case Row::Fix: return r.fix[s];
+    case Row::Env: return r.env[s];
+    case Row::EnvPer: return r.envPer[s];
+    case Row::Timer: return r.timer[s];
+    case Row::SidDepth: return r.sidDepth[s];
+    case Row::BuzzFm: return r.buzzFm[s];
     case Row::Out: return 0;
     }
     return 0;
 }
 
-int SeqRowsGrid::minValue(Row row) noexcept { return row == Row::Period ? -ymengine::kPeriodDeltaMax : 0; }
+int SeqRowsGrid::minValue(Row row) noexcept {
+    return row == Row::Period || row == Row::EnvPer || row == Row::ChipVib ? -ymengine::kPeriodDeltaMax
+           : row == Row::Env                        ? -ymengine::kEnvRowSemis
+           : row == Row::Timer                      ? -ymengine::kTimerRowCents
+           : row == Row::SidDepth                   ? -ymengine::kSidDepthMax
+           : row == Row::BuzzFm                     ? -ymengine::kBuzzFmMax
+                                                    : 0;
+}
 
 int SeqRowsGrid::maxValue(Row row) noexcept {
     switch (row) {
-    case Row::Period: return ymengine::kPeriodDeltaMax;
+    case Row::Period:
+    case Row::ChipVib: return ymengine::kPeriodDeltaMax;
     case Row::Noise: return 31;
     case Row::Mix: return ymengine::kChannelModes;
     case Row::Gen: return ymengine::kSeqGens - 1;
     case Row::Fix: return 1;
+    case Row::Env: return ymengine::kEnvRowSemis;
+    case Row::EnvPer: return ymengine::kPeriodDeltaMax;
+    case Row::Timer: return ymengine::kTimerRowCents;
+    case Row::SidDepth: return ymengine::kSidDepthMax;
+    case Row::BuzzFm: return ymengine::kBuzzFmMax;
     case Row::Out: return 0;
     }
     return 0;
 }
 
+int SeqRowsGrid::valueOf(Row row, int step) const noexcept {
+    if (row != Row::ChipVib) return value(st_.rows, row, step);
+    return step < kVibSteps ? st_.chip.delta[size_t(step)] : 0;
+}
+
+// The VIB row's scale: its cycles are a few period units deep, which bars of ±127 over 7 px would not show.
+int SeqRowsGrid::vibReach() const noexcept {
+    int top = 7;
+    for (int k = 0; k < std::min<int>(st_.chip.length, kVibSteps); ++k)
+        top = std::max(top, std::abs(int(st_.chip.delta[size_t(k)])));
+    return top;
+}
+
+// Each row in its own drawing: bars from the middle (signed rows), bars from the bottom (NP), cells with a text (MIX,
+// GEN, FIX), the OUT line; the steps beyond the table's length faded.
 void SeqRowsGrid::paint(gemui::Painter& p) {
     const Rect r = bounds();
     auto shadeOf = [](bool dead) {
@@ -128,22 +169,35 @@ void SeqRowsGrid::paint(gemui::Painter& p) {
         const double tw = Font::width(kRowNames[size_t(k)], 9, 0, Face::kSmall);
         const Color ink = shadeOf(off)(colors::kBlack);
         p.textAt(kRowNames[size_t(k)], r.x + kLabelW - 2 - tw, baselineIn(top, 9, 9), 9, ink, 0, Face::kSmall);
-        for (int c = 0; c < kSteps; ++c) {
-            const bool dead = c >= st_.length || !st_.live || off;
+        for (int c = st_.first; c < st_.first + kVisible; ++c) {
+            // The VIB row: the 32 steps of the cycle, those of its own length alive, the table on or not.
+            if (row == Row::ChipVib && c >= kVibSteps) break;
+            const bool dead = row == Row::ChipVib ? c >= st_.chip.length || !st_.chip.on || off
+                                                  : c >= st_.length || !st_.live || off;
             const auto shade = shadeOf(dead);
             const Rect cr = cellRect(row, c);
-            const int v = value(st_.rows, row, c);
+            const int v = valueOf(row, c);
             const bool black = row == Row::Fix && v;
             p.fill(cr, shade(black ? colors::kBlack : colors::kWhite));
             p.frame(cr, 1, shade(kBorder));
             const Rect in{cr.x + 1, cr.y + 1, cr.w - 2, cr.h - 2};
             switch (row) {
-            case Row::Period: {
-                // Grey middle, bar upwards (+) or downwards (-), |v| / 127 of the half height.
+            case Row::Period:
+            case Row::EnvPer: {
+                // Grey middle, bar upwards (+) or downwards (-), |v| / 127 of the half height (EPR as PER).
                 const int mid = in.y + in.h / 2;
                 p.fill({in.x, mid, in.w, 1}, shade(kZero));
                 const int half = in.h / 2;
                 const int bh = int(std::ceil(half * std::abs(v) / double(ymengine::kPeriodDeltaMax) - 0.5));
+                if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(colors::kBlack));
+                break;
+            }
+            case Row::ChipVib: {
+                // As PER, the half height worth the cycle's largest step (vibReach): a step that is not 0 shows.
+                const int mid = in.y + in.h / 2;
+                p.fill({in.x, mid, in.w, 1}, shade(kZero));
+                const int half = in.h / 2;
+                const int bh = v ? std::max(1, int(std::ceil(half * std::abs(v) / double(vibReach()) - 0.5))) : 0;
                 if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(colors::kBlack));
                 break;
             }
@@ -159,6 +213,20 @@ void SeqRowsGrid::paint(gemui::Painter& p) {
                 if (v > 0) small(kGenChars[size_t(std::min(v, ymengine::kSeqGens - 1))], in, in.y, shade(colors::kBlack));
                 break;
             case Row::Fix: break;
+            case Row::Env:
+            case Row::Timer:
+            case Row::SidDepth:
+            case Row::BuzzFm: {
+                // As PER: grey middle, bar upwards (higher, a shorter period) or downwards, |v| / 96 semitones of the
+                // half height (TMR alike, in cents: the timer's own rate higher or lower; SDP in levels, the
+                // SID's low steps higher or lower).
+                const int mid = in.y + in.h / 2;
+                p.fill({in.x, mid, in.w, 1}, shade(kZero));
+                const int half = in.h / 2;
+                const int bh = int(std::ceil(half * std::abs(v) / double(maxValue(row)) - 0.5));
+                if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(colors::kBlack));
+                break;
+            }
             case Row::Out: {
                 // Stroke at the pitch offset of the step (high at the top), ±12 semitones over the cell, in the table.
                 // Offset = 12 × log2(note period / step period): a shorter period is a higher pitch.
@@ -182,11 +250,14 @@ bool SeqRowsGrid::cellAt(gemui::Point p, Row* row, int* step) const noexcept {
     const int rx = int(std::floor(p.x)) - (r.x + kLabelW + kGap);
     const int ry = int(std::floor(p.y)) - r.y;
     if (rx < 0 || ry < 0) return false;
-    const int c = rx / (kCellW + kGap);
-    if (c >= kSteps || rx % (kCellW + kGap) >= kCellW) return false;
+    const int col = rx / (kCellW + kGap);
+    if (col >= kVisible || rx % (kCellW + kGap) >= kCellW) return false;
+    const int c = st_.first + col;
+    if (c >= kSteps) return false;
     for (int k = 0; k < kRowCount; ++k) {
         const int top = rowTop(Row(k));
         if (ry >= top && ry < top + kRowH[size_t(k)]) {
+            if (Row(k) == Row::ChipVib && c >= kVibSteps) return false;  // the cycle has 32 steps
             *row = Row(k);
             *step = c;
             return true;
@@ -195,24 +266,35 @@ bool SeqRowsGrid::cellAt(gemui::Point p, Row* row, int* step) const noexcept {
     return false;
 }
 
+// Value under height y of a bar cell: signed rows from -max (bottom) to +max (top), NP from 0 to 31.
 int SeqRowsGrid::valueAt(Row row, int step, double y) const noexcept {
     const Rect cr = cellRect(row, step);
     const double t = std::clamp(1 - (y - cr.y) / (cr.h - 1), 0.0, 1.0);  // 1 on the top line, 0 on the bottom one
-    if (row == Row::Period) {
-        const int v = int(std::round((t * 2 - 1) * ymengine::kPeriodDeltaMax));
-        return std::clamp(v, -ymengine::kPeriodDeltaMax, ymengine::kPeriodDeltaMax);
+    if (row == Row::ChipVib) {  // within what the row shows; the wheel and the slider go beyond
+        const int top = vibReach();
+        return std::clamp(int(std::round((t * 2 - 1) * top)), -top, top);
+    }
+    if (row == Row::Period || row == Row::Env || row == Row::EnvPer || row == Row::Timer || row == Row::SidDepth ||
+        row == Row::BuzzFm) {
+        const int top = maxValue(row);
+        int v = int(std::round((t * 2 - 1) * top));
+        if (row == Row::Timer) v = int(std::round(v / 100.0)) * 100;  // drawn by semitones; cents by the slider
+        return std::clamp(v, -top, top);
     }
     return std::clamp(int(std::round(t * 31)), 0, 31);
 }
 
+// Left press: starts a stroke (PER, NP, ENV, EPR, TMR, SDP, BFM, FIX) or opens the menu of a MIX or GEN cell. Right
+// press: a slider box, or the value back to 0.
 void SeqRowsGrid::mouseDown(const gemui::MouseEvent& e) {
     Row row{};
     int c = 0;
     if (!cellAt(e.pos, &row, &c)) return;
     if (row == Row::Out || !st_.off[size_t(row)].empty()) return;
     if (e.button == gemui::MouseButton::Right) {
-        // PER and NP: a slider; the other rows return to 0, the sound of the note.
-        if (row == Row::Period || row == Row::Noise) {
+        // PER, NP, ENV, EPR, TMR and SDP: a slider; the other rows return to 0, the sound of the note.
+        if (row == Row::Period || row == Row::Noise || row == Row::Env || row == Row::EnvPer || row == Row::Timer ||
+            row == Row::SidDepth || row == Row::BuzzFm || row == Row::ChipVib) {
             if (onSliderMenu) onSliderMenu(row, c, cellRect(row, c));
         } else if (onSet) {
             onSet(row, c, 0);
@@ -223,7 +305,13 @@ void SeqRowsGrid::mouseDown(const gemui::MouseEvent& e) {
     switch (row) {
     case Row::Out: break;  // read-only
     case Row::Period:
+    case Row::ChipVib:
     case Row::Noise:
+    case Row::Env:
+    case Row::EnvPer:
+    case Row::Timer:
+    case Row::SidDepth:
+    case Row::BuzzFm:
         paint_ = row;
         lastStep_ = c;
         if (onSet) onSet(row, c, valueAt(row, c, e.pos.y));
@@ -258,7 +346,7 @@ void SeqRowsGrid::mouseDrag(const gemui::MouseEvent& e) {
         return;
     }
     const int v = valueAt(row, c, e.pos.y);
-    if (v != value(st_.rows, row, c) && onSet) onSet(row, c, v);
+    if (v != valueOf(row, c) && onSet) onSet(row, c, v);
 }
 
 void SeqRowsGrid::mouseUp(const gemui::MouseEvent&) {
@@ -267,15 +355,20 @@ void SeqRowsGrid::mouseUp(const gemui::MouseEvent&) {
 }
 
 bool SeqRowsGrid::mouseWheel(const gemui::WheelEvent& e) {
-    // Wheel: one unit (ten with Shift on PER) up or down; MIX and GEN step through their values.
+    // Wheel: one unit (ten with Shift on PER and EPR, twelve on ENV) up or down; TMR a semitone (100 cents, an octave
+    // with Shift); MIX and GEN step through their values.
     Row row{};
     int c = 0;
     if (!cellAt(e.pos, &row, &c) || e.dy == 0 || row == Row::Fix || row == Row::Out) return false;
     if (!st_.off[size_t(row)].empty()) return true;  // greyed row: the notch is taken, nothing changes
     const int dir = e.dy < 0 ? 1 : -1;
-    const int stepBy = row == Row::Period && e.mods.shift ? 10 : 1;
-    const int v = std::clamp(value(st_.rows, row, c) + dir * stepBy, minValue(row), maxValue(row));
-    if (v == value(st_.rows, row, c)) return true;
+    const int stepBy = row == Row::Timer                       ? (e.mods.shift ? 1200 : 100)
+                       : !e.mods.shift                         ? 1
+                       : row == Row::Period || row == Row::EnvPer || row == Row::ChipVib ? 10
+                       : row == Row::Env                         ? 12
+                                                                 : 1;
+    const int v = std::clamp(valueOf(row, c) + dir * stepBy, minValue(row), maxValue(row));
+    if (v == valueOf(row, c)) return true;
     if (onWheel) onWheel(row, c, v);
     else if (onSet) onSet(row, c, v);
     return true;
@@ -288,18 +381,34 @@ gemui::Pointer SeqRowsGrid::pointerAt(gemui::Point p) const noexcept {
                                                                                    : gemui::Pointer::Arrow;
 }
 
+// Tooltip: the reason a row is off on this track, otherwise the step and its value in words.
 std::string SeqRowsGrid::tipAt(gemui::Point p) const {
     Row row{};
     int c = 0;
     if (!cellAt(p, &row, &c)) return {};
     if (!st_.off[size_t(row)].empty()) return st_.off[size_t(row)];
-    const int v = value(st_.rows, row, c);
+    const int v = valueOf(row, c);
     const std::string step = std::to_string(c + 1);
     switch (row) {
-    case Row::Period:
-        return "PER step " + step + ": " +
+    case Row::ChipVib:
+        return "VIB step " + step + " of the chip vibrato: " +
                (v ? signedText(v) + " tone period (" + (v > 0 ? "lower" : "higher") + ")" : "no offset") +
                ". Drag to draw, wheel to adjust (Shift: 10), right click for a slider.";
+    case Row::Period: {
+        // The interval that the offset gives the reference note, in cents: a period offset, so another note
+        // played moves by another interval.
+        std::string cents;
+        if (v) {
+            const double np = std::max<int>(1, st_.notePeriod);
+            const double p = std::max(1.0, np + v);
+            const ymseq::NoteNames names = st_.latin ? ymseq::NoteNames::Latin : ymseq::NoteNames::English;
+            cents = ", " + signedText(int(std::lround(1200 * std::log2(np / p)))) + " cents on " +
+                    ymseq::absNoteName(st_.refNote, names);
+        }
+        return "PER step " + step + ": " +
+               (v ? signedText(v) + " tone period (" + (v > 0 ? "lower" : "higher") + cents + ")" : "no offset") +
+               ". Drag to draw, wheel to adjust (Shift: 10), right click for a slider.";
+    }
     case Row::Noise:
         return "NP step " + step + ": " + (v ? "noise period " + std::to_string(v) : "the track's noise period") +
                ". Drag to draw, right click for a slider.";
@@ -308,6 +417,33 @@ std::string SeqRowsGrid::tipAt(gemui::Point p) const {
                ". Click to choose.";
     case Row::Gen: return "GEN step " + step + ": " + kGenNames[size_t(std::min(v, ymengine::kSeqGens - 1))] + ". Click to choose.";
     case Row::Fix: return "FIX step " + step + ": " + (v ? "plays the fixed note" : "plays the note") + ". Click to toggle.";
+    case Row::Env:
+        return "ENV step " + step + ": " +
+               (v ? "envelope " + signedText(v) + " semitone" + (std::abs(v) > 1 ? "s" : "") + " (" +
+                        (v > 0 ? "higher, a shorter period" : "lower, a longer period") + ")"
+                  : std::string("the sound's envelope period")) +
+               ". Drag to draw, wheel to adjust (Shift: 12), right click for a slider.";
+    case Row::EnvPer:
+        return "EPR step " + step + ": " +
+               (v ? signedText(v) + " envelope period (" + (v > 0 ? "lower" : "higher") + ", after ENV)"
+                  : std::string("no offset")) +
+               ". Drag to draw, wheel to adjust (Shift: 10), right click for a slider.";
+    case Row::Timer:
+        return "TMR step " + step + ": " +
+               (v ? "timer " + signedText(v) + " cents (" + (v > 0 ? "faster" : "slower") + ")"
+                  : std::string("the timer's own rate")) +
+               ". Drag to draw by semitones, wheel by a semitone (Shift: an octave), right click for a slider in "
+               "cents.";
+    case Row::SidDepth:
+        return "SDP step " + step + ": " +
+               (v ? "SID low levels " + signedText(v) + " (" + (v > 0 ? "shallower" : "deeper") + ")"
+                  : std::string("the SID's wave")) +
+               ". Drag to draw, wheel to adjust, right click for a slider.";
+    case Row::BuzzFm:
+        return "BFM step " + step + ": " +
+               (v ? "buzzer FM " + signedText(v) + " semitones (" + (v > 0 ? "wider" : "narrower") + ")"
+                  : std::string("the buzzer FM's steps")) +
+               ". Drag to draw, wheel to adjust, right click for a slider.";
     case Row::Out: {
         // YM-Tracker preview: period, nearest note and deviation in cents, frequency. The frequency is clock / 16 /
         // period (the inverse of ymengine::tonePeriodFor), the note 69 + 12 × log2(f / A4) (A4 = MIDI 69 at the Tuning
@@ -334,6 +470,7 @@ SequencesPanel::SequencesPanel(MainWindow& main) : m_(main) {
     wire();
 }
 
+// Ranges, tips and texts of the controls.
 void SequencesPanel::build() {
     fix_.setRange(0, 127, 1);
     fix_.setTip("Fixed note played by the FIX steps");
@@ -368,11 +505,12 @@ void SequencesPanel::build() {
     fixv_.setTip("Click to type a note (C#4, Sol3) or a MIDI note number");
 }
 
+// Adds every widget of the panel to the Modulation window (once, from its constructor).
 void SequencesPanel::addTo(gemui::Widget& window) {
     for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{
              &sep_, &grid_, &labFix_, &fix_, &fixv_, &labDet_, &det_, &detv_, &labAna_, &ana_, &anav_,
-             &sync_, &link_, &labMx_, &labVib_, &labMin_, &vibMin_, &minv_, &labMax_, &vibMax_, &maxv_, &labCyc_,
-             &vibCyc_, &cycv_, &labRamp_, &vibRamp_, &rampv_, &vibWrite_})
+             &labSync_, &sync_, &link_, &labMx_, &labVib_, &labMin_, &vibMin_, &minv_, &labMax_, &vibMax_, &maxv_,
+             &labCyc_, &vibCyc_, &cycv_, &labRamp_, &vibRamp_, &rampv_, &vibWrite_})
         window.add(*w);
     for (auto& l : labSrc_) window.add(l);
     for (auto& b : mx_) window.add(b);
@@ -386,10 +524,18 @@ void SequencesPanel::wire() {
             const size_t s = size_t(step);
             switch (row) {
             case Row::Period: p.rows.period[s] = int8_t(v); break;
+            case Row::ChipVib:
+                if (step < ymengine::kChipVibSteps) p.chipVib.delta[s] = int8_t(v);
+                break;
             case Row::Noise: p.rows.noise[s] = uint8_t(v); break;
             case Row::Mix: p.rows.mix[s] = uint8_t(v); break;
             case Row::Gen: p.rows.gen[s] = uint8_t(v); break;
             case Row::Fix: p.rows.fix[s] = uint8_t(v); break;
+            case Row::Env: p.rows.env[s] = int8_t(v); break;
+            case Row::EnvPer: p.rows.envPer[s] = int8_t(v); break;
+            case Row::Timer: p.rows.timer[s] = int16_t(v); break;
+            case Row::SidDepth: p.rows.sidDepth[s] = int8_t(v); break;
+            case Row::BuzzFm: p.rows.buzzFm[s] = int8_t(v); break;
             case Row::Out: break;  // read-only
             }
         });
@@ -407,7 +553,8 @@ void SequencesPanel::wire() {
         SliderPopupSpec spec;
         spec.min = SeqRowsGrid::minValue(row);
         spec.max = SeqRowsGrid::maxValue(row);
-        spec.value = SeqRowsGrid::value(patch().rows, row, step);
+        spec.value = row == Row::ChipVib ? patch().chipVib.delta[size_t(step)]
+                                         : SeqRowsGrid::value(patch().rows, row, step);
         spec.reset = 0;
         spec.set = [this, row, step, t0 = m_.cur_](int v) {
             if (m_.cur_ == t0) grid_.onSet(row, step, v);  // not into another track focused under the popup
@@ -449,6 +596,9 @@ void SequencesPanel::wire() {
     cycv_.onCommit = typeInto(vibCyc_);
     rampv_.onCommit = typeInto(vibRamp_);
     sync_.onClick = [this] { editPatch([](ymengine::TrackPatch& p) { p.hardSync = !p.hardSync; }); };
+    // Hard sync a check box after its name (Indus, 22/11/2026 15:04); a click on the name as on the box.
+    sync_.setCheckLook(true);
+    labSync_.bind(sync_);
     link_.setPopup(true);  // a GEM pop-up button, with its shadow
     link_.onClick = [this] { linkMenu(); };
     // Button k toggles bit k of the matrix: source k / 3 drives target k % 3 (ymengine::pitchBit).
@@ -485,21 +635,20 @@ std::array<int8_t, ymengine::kOrnamentSteps> SequencesPanel::vibratoTable(int lo
 
 bool SequencesPanel::drum() const noexcept { return m_.drumTrack(); }
 bool SequencesPanel::dma() const noexcept { return m_.generator() == int(ymengine::Generator::Dma); }
-const ymengine::TrackPatch& SequencesPanel::patch() const noexcept { return m_.extras_.tracks[size_t(m_.cur_)].patch; }
+// (on a pitch table of the bank, the sound with that table's PER and FIX rows: MainWindow::modPatch)
+const ymengine::TrackPatch& SequencesPanel::patch() const noexcept { return m_.modPatch(); }
 
 // No test of a percussion track here: on one, the settings are disabled and the rows hidden (refresh, placeRows).
 void SequencesPanel::editPatch(const std::function<void(ymengine::TrackPatch&)>& fn) {
-    const int t = m_.cur_;
-    m_.host_.editExtras([t, &fn](plugin::NonParamState& s) { fn(s.tracks[size_t(t)].patch); });
-    m_.pullExtras();
-    m_.pushCur();
+    m_.editModPatch(fn);
 }
 
 std::string SequencesPanel::noteName(int note) const {
-    const bool latin = m_.host_.preference("noteNames", "0") == "1";
+    const bool latin = m_.host_.prefOn("noteNames", false);
     return ymseq::absNoteName(note, latin ? ymseq::NoteNames::Latin : ymseq::NoteNames::English);
 }
 
+// Menu of the values of a MIX (channel modes) or GEN (generators) cell.
 void SequencesPanel::cellMenu(Row row, int step, const Rect& cell) {
     const int cur = SeqRowsGrid::value(patch().rows, row, step);
     std::vector<MenuItem> items;
@@ -520,6 +669,7 @@ void SequencesPanel::cellMenu(Row row, int step, const Rect& cell) {
     gemui::MenuList::open(m_.desktop(), std::move(items), cur, gemui::boxOf(cell), false);
 }
 
+// Menu of the instruments that Link can chain (the one that follows when a Hold table ends).
 void SequencesPanel::linkMenu() {
     const int cur = patch().link;
     std::vector<MenuItem> items;
@@ -531,8 +681,8 @@ void SequencesPanel::linkMenu() {
         m.pick = [this, v] { editPatch([v](ymengine::TrackPatch& p) { p.link = uint8_t(v); }); };
         items.push_back(std::move(m));
     };
-    // None, then the used instruments by their number (1 to 127 in decimal); an empty slot still linked is
-    // listed too, so that it shows as checked.
+    // None, then the used instruments by their number (1 to 255 in decimal); an empty slot still linked
+    // is listed too, so that it shows as checked.
     add("None", 0);
     const auto& ins = m_.extras_.instruments;
     for (int k = 0; k < plugin::kInstruments; ++k) {
@@ -543,10 +693,14 @@ void SequencesPanel::linkMenu() {
     m_.trackPopup(link_, std::move(items), checked, true);
 }
 
+// Reads the focused track's patch: enables the controls (not on a percussion track), the grid's state and the values
+// shown (a held slider is left alone).
 void SequencesPanel::refresh() {
-    const bool dr = drum();
+    // A pitch table of the bank shown: its PER and FIX rows are edited, what belongs to the sound is greyed.
+    const bool bank = m_.modTable() != 0;
+    const bool dr = drum() || bank;
     const ymengine::TrackPatch& p = patch();
-    const bool lv = p.ornamentOn && !dr;
+    const bool lv = p.ornamentOn && !drum();
     for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&fix_, &det_, &ana_, &link_, &vibMin_, &vibMax_,
                                                                   &vibCyc_, &vibRamp_, &vibWrite_})
         w->setEnabled(!dr);
@@ -557,7 +711,7 @@ void SequencesPanel::refresh() {
     const bool dm = dma();
     sync_.setEnabled(!dr && !dm);
     sync_.setTip(dm ? "Hard sync: a DMA track plays a sample, with no square or timer to restart"
-                    : "Hard sync: restart the square (16 and 32 ch) and the timer on tied and slid notes too");
+                    : "Hard sync: restart the square (16 to 64 ch) and the timer on tied and slid notes too");
     for (int k = 0; k < 9; ++k) {
         const int t = k % 3;
         const bool off = dm && t != 1;
@@ -568,13 +722,39 @@ void SequencesPanel::refresh() {
 
     SeqRowsGrid::State st;
     st.rows = p.rows;
+    st.chip = p.chipVib;
     st.length = p.ornamentLength;
+    st.first = std::clamp(m_.host_.session().ornFirst, 0, SeqRowsGrid::kSteps - SeqRowsGrid::kVisible);
     st.live = lv;
+    if (dm) {
+        st.off[size_t(Row::ChipVib)] = "VIB: a DMA track plays a sample, without the chip's square";
+        st.off[size_t(Row::Env)] = "ENV: a DMA track plays a sample, without the envelope";
+        st.off[size_t(Row::EnvPer)] = "EPR: a DMA track plays a sample, without the envelope";
+    }
+    // TMR: a timer at its own rate (SID, Sync Buzzer, FM Voice, the GEN row's included).
+    const bool ownTimer = p.timerHz > 0;
+    if (dm) st.off[size_t(Row::Timer)] = "TMR: a DMA track plays a sample, without a timer";
+    else if (!ownTimer) st.off[size_t(Row::Timer)] = "TMR: the timer follows the note: give it its own rate in GENERATOR";
+    // SDP: a SID's wave, the sound's or a step's of the GEN row.
+    const bool sid = p.generator == ymengine::Generator::Sid ||
+                     std::any_of(p.rows.gen.begin(), p.rows.gen.end(),
+                                 [](uint8_t g) { return g == uint8_t(ymengine::SeqGen::Sid); });
+    if (dm) st.off[size_t(Row::SidDepth)] = "SDP: a DMA track plays a sample, without a SID";
+    else if (!sid) st.off[size_t(Row::SidDepth)] = "SDP: the sound plays no SID (GENERATOR or the GEN row)";
+    // BFM: a Sync Buzzer whose steps carry semitones (the R13 / EP view of its steps).
+    const bool bfm = std::any_of(p.buzzSemis.begin(), p.buzzSemis.begin() + std::min<int>(p.buzzLen, ymengine::kBuzzSteps),
+                                 [](uint8_t s) { return s != 0; });
+    if (dm) st.off[size_t(Row::BuzzFm)] = "BFM: a DMA track plays a sample, without a Sync Buzzer";
+    else if (!bfm) st.off[size_t(Row::BuzzFm)] = "BFM: no Sync Buzzer step with an EP above the track's (GENERATOR, EP)";
     if (dm) {
         st.off[size_t(Row::Noise)] = "NP: a DMA track plays a sample, without noise";
         st.off[size_t(Row::Mix)] = "MIX: a DMA track plays a sample, without the chip's mixer";
         st.off[size_t(Row::Gen)] = "GEN: a DMA track keeps its sample";
     }
+    if (bank)
+        for (int k = 0; k < SeqRowsGrid::kRowCount; ++k)
+            if (Row(k) != Row::Period && Row(k) != Row::Fix && Row(k) != Row::Out && st.off[size_t(k)].empty())
+                st.off[size_t(k)] = "A row of the sound: choose Own as the pitch table to edit it";
     // OUT preview: the period that each step of the table gives the reference note, and that of the note alone, at
     // the chip clock of the parameters.
     const ymcore::MasterClock clock = plugin::chipClock(m_.values_);
@@ -583,7 +763,7 @@ void SequencesPanel::refresh() {
         st.periods[size_t(s)] = ymengine::tablePeriod(p, st.refNote, s, clock, st.a4Hz);
     st.notePeriod = ymengine::tonePeriodFor(ymengine::noteHz(st.refNote, st.a4Hz), clock);
     st.clockHz = clock.hz();
-    st.latin = m_.host_.preference("noteNames", "0") == "1";
+    st.latin = m_.host_.prefOn("noteNames", false);
     grid_.setState(st);
 
     if (m_.dragging_ != &fix_) fix_.setValue(p.fixedNote);
@@ -593,6 +773,7 @@ void SequencesPanel::refresh() {
     if (!detv_.editing()) detv_.setText(signedText(int(std::lround(p.detuneCents))) + "c");
     if (!anav_.editing()) anav_.setText(std::to_string(int(std::lround(p.analogCents))) + "c");
     sync_.setOn(p.hardSync);
+    labSync_.follow();
     // Link: the instrument's number, 1 to 127 in decimal.
     link_.setText(p.link ? "Link: " + std::to_string(p.link) : "Link: none");
     for (int k = 0; k < 9; ++k) mx_[size_t(k)].setOn((p.pitchMatrix >> k) & 1);
@@ -610,6 +791,7 @@ void SequencesPanel::placeRows(double x, double y, bool show) {
     grid_.setBox({x, y, double(SeqRowsGrid::kWidth), double(SeqRowsGrid::kHeight)});
 }
 
+// Places the rule, then the settings in three columns from `y` down; returns their bottom.
 double SequencesPanel::layout(double x, double y, double width, double pad) {
     auto btn = [](Button& b) { return FlexItem{&b, b.naturalWidth(), double(b.naturalHeight())}; };
     auto lab = [](gemui::Label& l, double w = 0) { return FlexItem{&l, w > 0 ? w : l.naturalWidth(), 16}; };
@@ -636,7 +818,16 @@ double SequencesPanel::layout(double x, double y, double width, double pad) {
     y1 += sliderRow(x, y1, labFix_, lw1, fix_, 120, fixv_, num) + 6;
     y1 += sliderRow(x, y1, labDet_, lw1, det_, 120, detv_, num) + 6;
     y1 += sliderRow(x, y1, labAna_, lw1, ana_, 120, anav_, num) + 6;
-    std::vector<FlexItem> pitch = {btn(sync_), btn(link_)};
+    // Hard sync: its name then its check box, Link 16 px after.
+    // Link's padding cut, a pixel a side at a time, when a translation would reach the matrix ("Enlace: ninguno").
+    link_.setPadCut(0);
+    for (int cut = 1; cut <= 6 && labSync_.naturalWidth() + kGap + sync_.naturalWidth() + 16 + link_.naturalWidth() >
+                                      kMatrixX - 8;
+         ++cut)
+        link_.setPadCut(cut);
+    FlexItem link = btn(link_);
+    link.marginLeft = 16;
+    std::vector<FlexItem> pitch = {lab(labSync_, labSync_.naturalWidth()), btn(sync_), link};
     y1 += flexRow(x, y1, lw1 + 120 + num + 2 * kGap, pitch, kGap, false);
 
     const double x2 = x + kMatrixX, srcW = Font::width("Vibrato", 14);
@@ -671,6 +862,7 @@ std::optional<Rect> SequencesPanel::rectOf(std::string_view id) const {
     };
     const Named named[] = {{"seqxGrid", &grid_},      {"seqxFix", &fix_},           {"seqxDetune", &det_},
                            {"seqxAnalog", &ana_},     {"seqxSync", &sync_},         {"seqxLink", &link_},
+                           {"seqxSyncName", &labSync_},
                            {"seqxVibMin", &vibMin_},  {"seqxVibMax", &vibMax_},     {"seqxVibCycles", &vibCyc_},
                            {"seqxVibRamp", &vibRamp_}, {"seqxVibWrite", &vibWrite_}, {"seqxFixV", &fixv_},
                            {"seqxDetuneV", &detv_},   {"seqxAnalogV", &anav_},      {"seqxVibMinV", &minv_},

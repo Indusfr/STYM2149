@@ -1,5 +1,5 @@
 // STYM2149 — ymio: reading Oktalyzer modules
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Oktalyzer OKT format (Amiga), from its public descriptions: "OKTASONG", then big-endian IFF chunks: CMOD (for each
@@ -21,7 +21,7 @@
 
 namespace stym::ymio {
 
-inline constexpr int kOktMaxChannels = 8;
+inline constexpr int kOktMaxChannels = 8;  // 4 Amiga channels, each split in two at most
 
 // "OKTASONG" at the start: the signature of an Oktalyzer module.
 bool looksLikeOkt(std::span<const uint8_t> file) noexcept;

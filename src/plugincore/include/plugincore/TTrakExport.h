@@ -1,5 +1,5 @@
 // STYM2149 — plugincore: export of the Song as a TTrak module (.TPM)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // What the Song plays in Authentic 3ch, frame by frame (the capture of the register exports, SongCapture.h), written
@@ -38,6 +38,7 @@
 
 namespace stym::plugin {
 
+// A TTrak module made from the project, with the counts the end-of-export alert shows.
 struct TtrakExport {
     ymio::TtrakModule module;
     int positions = 0;
@@ -45,16 +46,19 @@ struct TtrakExport {
     int instruments = 0;
     int notes = 0;        // rows that start a note
     int samples = 0;      // sample slots
-    uint32_t frameHz = 50;
+    uint32_t frameHz = 50;  // replay rate of the module, in Hz
     double seconds = 0;   // played once
     bool loops = false;   // the song goes back to the restart entry
     std::vector<std::string> remarks;  // what the routine does not play as heard
 };
+// Either a value or an error.
 struct TtrakExportResult {
     std::optional<TtrakExport> value;
     std::string error;  // why nothing is exported
 };
 
+// Renders the Song offline (captureSong) and plays the module back to compare: seconds of CPU, so the export worker
+// thread.
 // The Song as TTrak plays it (see above), in Authentic 3ch, `title` its name (16 characters kept); nullopt if
 // `cancel` becomes true.
 std::optional<TtrakExportResult> exportTtrak(const ParamValues& values, const NonParamState& extras,

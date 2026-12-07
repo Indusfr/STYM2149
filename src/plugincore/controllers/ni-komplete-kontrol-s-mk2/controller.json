@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "id": "ni-komplete-kontrol-s-mk2",
+  "name": "Komplete Kontrol S49 / S61 / S88 MK2 (MIDI mode)",
+  "vendor": "Native Instruments",
+  "ports": {
+    "in": [
+      "KONTROL S49 MK2",
+      "KONTROL S61 MK2",
+      "KONTROL S88 MK2"
+    ],
+    "out": [
+      "KONTROL S49 MK2",
+      "KONTROL S61 MK2",
+      "KONTROL S88 MK2"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC14",
+      "id": "vol",
+      "range": true
+    },
+    {
+      "key": "CC15",
+      "id": "ef",
+      "range": true
+    },
+    {
+      "key": "CC16",
+      "id": "np",
+      "range": true
+    },
+    {
+      "key": "CC17",
+      "id": "vibDepth",
+      "range": true
+    },
+    {
+      "key": "CC18",
+      "id": "vibRate",
+      "range": true
+    },
+    {
+      "key": "CC19",
+      "id": "chLevel",
+      "range": true
+    },
+    {
+      "key": "CC20",
+      "id": "atkNoise",
+      "range": true
+    },
+    {
+      "key": "CC21",
+      "id": "glide",
+      "range": true
+    }
+  ]
+}

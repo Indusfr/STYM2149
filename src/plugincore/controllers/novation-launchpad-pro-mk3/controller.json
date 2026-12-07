@@ -1,0 +1,123 @@
+{
+  "format": 1,
+  "id": "novation-launchpad-pro-mk3",
+  "name": "Launchpad Pro MK3",
+  "vendor": "Novation",
+  "ports": {
+    "in": [
+      "LPProMK3 MIDI",
+      "Launchpad Pro MK3"
+    ],
+    "out": [
+      "LPProMK3 MIDI",
+      "Launchpad Pro MK3"
+    ]
+  },
+  "init": [
+    "F0 00 20 29 02 0E 0E 01 F7"
+  ],
+  "exit": [
+    "F0 00 20 29 02 0E 0E 00 F7"
+  ],
+  "map": [
+    {
+      "key": "CC80",
+      "id": "cmd:prevPattern"
+    },
+    {
+      "key": "CC70",
+      "id": "cmd:nextPattern"
+    },
+    {
+      "key": "CC91",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC92",
+      "id": "cmd:nextTrack"
+    },
+    {
+      "key": "CC20",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "CC10",
+      "id": "cmd:record"
+    },
+    {
+      "key": "CC8",
+      "id": "cmd:stop"
+    },
+    {
+      "key": "CC101",
+      "id": "mixMute0"
+    },
+    {
+      "key": "CC102",
+      "id": "mixMute1"
+    },
+    {
+      "key": "CC103",
+      "id": "mixMute2"
+    },
+    {
+      "key": "CC104",
+      "id": "mixMute3"
+    },
+    {
+      "key": "CC105",
+      "id": "mixMute4"
+    },
+    {
+      "key": "CC106",
+      "id": "mixMute5"
+    },
+    {
+      "key": "CC107",
+      "id": "mixMute6"
+    },
+    {
+      "key": "CC108",
+      "id": "mixMute7"
+    }
+  ],
+  "grid": {
+    "rows": 8,
+    "cols": 8,
+    "channel": 1,
+    "notes": {
+      "first": 11,
+      "rowStep": 10
+    },
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 3,
+    "rgb": {
+      "message": "F0 00 20 29 02 0E 03 03 {note} {r} {g} {b} F7",
+      "max": 127
+    }
+  }
+}

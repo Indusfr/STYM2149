@@ -1,7 +1,9 @@
 // STYM2149 — ymio: reading XM modules
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymio/Xm.h"
+
+#include "LeReader.h"
 
 #include <algorithm>
 #include <cstring>
@@ -10,27 +12,9 @@ namespace stym::ymio {
 
 namespace {
 
-// Little-endian reads that return 0 beyond the end of the file; the parser checks each block with has() first.
-class Reader {
-public:
-    explicit Reader(std::span<const uint8_t> b) : b_(b) {}
-    size_t size() const noexcept { return b_.size(); }
-    bool has(size_t at, size_t n) const noexcept { return at <= b_.size() && n <= b_.size() - at; }
-    uint8_t u8(size_t at) const noexcept { return has(at, 1) ? b_[at] : 0; }
-    uint16_t u16(size_t at) const noexcept { return uint16_t(u8(at) | u8(at + 1) << 8); }
-    uint32_t u32(size_t at) const noexcept { return uint32_t(u16(at)) | uint32_t(u16(at + 2)) << 16; }
-    // Fixed-length text, cut at the first zero, trailing spaces removed.
-    std::string text(size_t at, size_t n) const {
-        std::string s;
-        for (size_t i = 0; i < n && has(at + i, 1) && b_[at + i]; ++i) s += char(b_[at + i]);
-        while (!s.empty() && s.back() == ' ') s.pop_back();
-        return s;
-    }
+using Reader = detail::LeReader;
 
-private:
-    std::span<const uint8_t> b_;
-};
-
+// A failed parse with its message.
 XmParseResult fail(std::string e) {
     XmParseResult r;
     r.error = std::move(e);
@@ -102,8 +86,18 @@ XmParseResult parseXm(std::span<const uint8_t> file) {
         m.patterns.push_back(std::move(pat));
         at = end;
     }
+    // A missing pattern: Fasttracker II plays an empty 64-row pattern, one added for them (not pattern 0, nor past the
+    // list when it is empty). The order numbers are bytes: below 256 patterns, there is room for it.
+    const size_t known = m.patterns.size();
     for (uint8_t& o : m.order)
-        if (o >= m.patterns.size()) o = 0;  // missing pattern: Fasttracker II then plays an empty 64-row pattern
+        if (o >= known) {
+            if (m.patterns.size() == known) {
+                XmPattern empty;
+                empty.cells.assign(size_t(empty.rows) * size_t(m.channels), XmCell{});
+                m.patterns.push_back(std::move(empty));
+            }
+            o = uint8_t(known);
+        }
 
     // Instrument: header size (4 bytes), name (22), type (1), sample count (2); with samples, the size of each sample
     // header (4) and the keymap (96 bytes), then envelopes and the rest, skipped. The sample headers follow the

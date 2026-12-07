@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: voice engine (32-channel, 3-channel and dual-chip modes)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Takes over the engine of the prototype (worklet YMProc: allocation and triggering of voices, generators, ADSR,
@@ -65,12 +65,24 @@ struct RegisterFrame {
         bool restart = false;
         std::array<uint8_t, 16> wave{};  // FM Voice: its steps; kFmMultiples indices, or semitones
         bool semis = false;
+        // Sync Buzzer: its Timer B, the shape that restarts the envelope at its rate (hzB), 0 when off.
+        uint8_t shapeB = 0;
+        double hzB = 0;
         bool operator==(const Effect&) const = default;
     };
     std::array<uint8_t, 14> reg{};
     bool r13 = false;
     std::array<Effect, 3> fx{};
     int16_t sync = -1;
+    // STE bass and treble playing at the frame, in dB (lmc1992Step), 0 = flat: the Settings or a bxx/txx command.
+    // Recorded with Computer STE and Output chain STE only, otherwise flat.
+    int8_t bass = 0, treble = 0;
+    // The LMC1992's master, left and right volumes and mix at the frame, as the data of their commands (gxx, lxx, rxx,
+    // mxx): the TOS setting, unless the machine plays them (Computer STE, Output chain STE).
+    uint8_t lmcMaster = kLmcMasterMax, lmcLeft = kLmcSideMax, lmcRight = kLmcSideMax, lmcMix = kLmcMixYm;
+    bool lmcDefault() const noexcept {
+        return lmcMaster == kLmcMasterMax && lmcLeft == kLmcSideMax && lmcRight == kLmcSideMax && lmcMix == kLmcMixYm;
+    }
     bool operator==(const RegisterFrame&) const = default;
 };
 
@@ -84,7 +96,15 @@ struct DmaFrame {
     float step = 1;        // pitch ratio (1: rate of the sample)
     float gain = 1;        // volume of the note, from 0 to 1
     uint32_t start = 0;    // first frame of the slot read at the attack (its Start, then Oxx)
+    float level = 1;       // per track only (DmaTracksFrame): the level of the note and its fade, from 0 to 1
     bool operator==(const DmaFrame&) const = default;
+};
+// The DMA voices of an STE at a frame of the recorder, track by track: what a routine that mixes the eight
+// DMA tracks plays, where DmaFrame keeps the one voice of the hardware channel. restart: the voice of the track
+// started since the previous frame.
+struct DmaTracksFrame {
+    std::array<DmaFrame, 8> track{};
+    bool operator==(const DmaTracksFrame&) const = default;
 };
 
 // Buffers of one render of n samples: left and right are required (the main mix); the separate outputs and the
@@ -93,20 +113,36 @@ struct Outputs {
     float* left = nullptr;
     float* right = nullptr;
     std::array<float*, kTracks> track{};
-    std::array<float*, 2> chip{};
+    std::array<float*, kMaxChips> chip{};  // one per chip of the Authentic modes
     // Metronome alone, mono, added to what is there; null: added to left and right. The plugin adds it to its output
     // after taking the oscilloscope and the output meters (third DAW test, item 27).
     float* click = nullptr;
 };
 
+// The ST trackers' volume table (GlobalParams::ymMix): the volumes of channels A, B and C (A the loudest) for
+// each level of the mix, 0 (the three at 0) to 255 (the three at 15), the mix rising evenly between them.
+const std::array<std::array<uint8_t, 3>, 256>& ymMixTable() noexcept;
+// The volumes of channels A, B and C that table t plays for level x of the mix: x is the sum of the channels'
+// bytes, signed, each × its volume / 64 × 64 / the main volume (0: silence), played at the table's nearest index
+// (ymTableIndex: its middle + x, its middle + 4x in Hextracker's 1024 finer levels), clamped at its ends. The tables
+// keep their routines' order: WizzCat's and DNT Crew's go from the loudest to silence (the wave turned over, as on
+// those STs).
+std::array<uint8_t, 3> ymTableVolumes(YmTable t, double x) noexcept;
+int ymTableIndex(YmTable t, double x) noexcept;
+int ymTableSize(YmTable t) noexcept;
+std::array<uint8_t, 3> ymTableAt(YmTable t, int index) noexcept;
+
 // The voice engine. Its owner (the plugin's Driver, an offline render, a test) prepares it outside the audio thread,
 // then makes every other call from the one thread that renders; the state lives in Impl (src/EngineImpl.h).
 class Engine {
 public:
-    // Voices: one per track, five sequencer chord voices per track, 16 free voices; 112 with the 16 tracks of the
-    // prototype, 208 with 32. Indices: voice t is the voice of track t, kTracks + 5t + k the chord voice of
-    // rank k of track t, then the free voices. In the 3-channel modes, voice 3 × chip + channel plays a channel of a
-    // chip, and voices 6 to 13 the DMA tracks of the STE machine.
+    // Voices: one per track, kSeqChordVoices sequencer chord voices per track (seven, five before),
+    // 16 free voices: 528 with the 64 tracks. With five chord voices it was 112 with the 16 tracks of the prototype,
+    // 208 with 32, 400 with 64. Indices: voice t is the voice of track t,
+    // kTracks + kSeqChordVoices × t + k the chord voice of rank k of track t, then the free voices. In the 3-channel
+    // modes, voice 3 × chip + channel plays a channel of a chip, and the voices from 3 × chips on (6 to 13 with two
+    // chips) the DMA tracks of the STE machines.
+    // Sizes of the three voice ranges above, and their total.
     static constexpr int kLaneVoices = kTracks;
     static constexpr int kChordVoices = kTracks * kSeqChordVoices;
     static constexpr int kPoolVoices = 16;
@@ -114,6 +150,7 @@ public:
     static constexpr uint32_t kMaxEvents = 1024;  // events per call to render()
     static constexpr uint32_t kChunk = 256;       // largest render slice, in samples
 
+    // Construction and destruction allocate and free: never on the audio thread. Not copyable (owns Impl).
     Engine();
     ~Engine();
     Engine(const Engine&) = delete;
@@ -126,7 +163,17 @@ public:
 
     // Change of voice mode: all the voices are cut. VBL rate: taken at the next frame.
     void setGlobal(const GlobalParams& g) noexcept;
-    const GlobalParams& global() const noexcept;
+    const GlobalParams& global() const noexcept;  // the settings as clamped and held by the engine
+    // Speed of the sequencer's rows (the YM/MOD Player's Speed with Pitch Fixed, Indus, 05/11/2026 13:41): 1
+    // plays them at their tempo, 2 twice as fast; the rows' BPM or ticks, their gates, slides and the tick commands
+    // (Cxx, Dxx, Rxx) follow, the voices' VBL frames and the notes' pitch do not. Internal clock only. Audio thread.
+    void setTempoScale(double scale) noexcept;
+    // The tempo of the Song's automation curve at this block, 0: none. Played while the Song plays, above the
+    // entries' tempos, under the commands of the BPM row and the host's tempo.
+    void setTempoCurve(double bpm) noexcept;
+    // The ticks per row of the Song's TK curve at this step, 0: none. In Ticks timing while the Song plays: a
+    // change of its value sets the speed at the row it reaches, before that row's own Sxx.
+    void setSpeedCurve(int ticks) noexcept;
     // Sound, arpeggio and mixer of a track. The sound is frozen in the voices at the attack (like the prototype); the
     // mixer (level, panning, mute, solo) applies live in 32-channel mode.
     void setTrack(int track, const TrackParams& t) noexcept;
@@ -145,6 +192,9 @@ public:
     void setUserSample(int slot, std::span<const uint8_t> nibbles);
     void shareUserSample(int slot, std::span<const uint8_t> nibbles) noexcept;
     std::span<const uint8_t> userSample(int slot) const noexcept;
+    // 8-bit source of a Digidrum slot, only for the editor's preview of the source: read where it is, as
+    // shareUserSample; a source that is not as long as the 4-bit values is not played.
+    void shareDigidrumSource(int slot, std::span<const int8_t> source) noexcept;
     // Playback of a Digidrum slot (rate, root note, fine tune, loop), read at the attack (the loop)
     // and at each pitch computation (the rate). Values brought within their ranges.
     void setDigidrumSlot(int slot, const DigidrumSlot& s) noexcept;
@@ -207,73 +257,149 @@ public:
     // (killTag 'man' and 'seq', without hard fade).
     void releaseForPlayer(uint32_t offset) noexcept;
     void midiClock(uint32_t offset) noexcept;     // MIDI clock pulse (24 per quarter note)
+    // MIDI Start, Stop and Continue real-time messages: they restart the arpeggiator's clock count and drive the
+    // sequencer, except in Host sync (GlobalParams::seqClock).
     void midiStart(uint32_t offset) noexcept;
     void midiStop(uint32_t offset) noexcept;
     void midiContinue(uint32_t offset) noexcept;
     void midiSongPosition(uint32_t offset, int sixteenths) noexcept;  // SPP, in sixteenth notes
     // Program Change: the track (`track` ≥ 0) or all the tracks (`track` < 0) from now on play
-    // instrument `program` (1 to 127) instead of their sound, or their sound again (0), like the INS row: notes
-    // played live (keyboard arpeggio included) and sequencer steps whose INS row is 00. The notes that are
-    // sounding keep their sound; a drum track has no instrument. Above 32: ignored.
+    // instrument `program` (1 to kInstruments; MIDI reaches 1 to 127) instead of their sound, or their sound
+    // again (0), like the INS row: notes played live (keyboard arpeggio included) and sequencer steps whose INS row
+    // is 00. The notes that are sounding keep their sound; a drum track has no instrument. Above kInstruments: ignored.
     void programChange(uint32_t offset, int program, int track = -1) noexcept;
 
     // Sequencer. The patterns and the Song come from an immutable snapshot, read by the audio thread: its
     // owner keeps it alive until another one has replaced it (next setSequence). nullptr: nothing.
     void setSequence(const SeqData* data) noexcept;
     // Instruments of the project, read like the patterns: its owner keeps the table alive until the
-    // next call. A melodic step whose INS row is n (1 to 127) plays instrument n instead of the sound of its track
+    // next call. A melodic step whose INS row is n (1 to 255) plays instrument n instead of the sound of its track
     // (sound, volume and arpeggio; level, panning, gate and role of the track stay those of the track);
     // an empty slot, or nullptr: the sound of the track.
     void setInstruments(const InstrumentBank* bank) noexcept;
+    // The sound played by a preview of instrument kAuditionIns (the Patches window's Alt+click), kept alive
+    // like the instruments; nullptr or not used: the track's sound.
+    void setAudition(const Instrument* ins) noexcept;
     // Transport of the host for the next block (Host sync), to give before render().
     struct HostTransport {
         bool playing = false;
         double ppq = 0;           // position in quarter notes at the first sample of the block
         double bpm = 120;
-        int sigNum = 4, sigDen = 4;
-        bool hasBar = false;
+        int sigNum = 4, sigDen = 4;  // time signature
+        bool hasBar = false;      // the host gave barPpq
         double barPpq = 0;        // start of the current bar, in quarter notes
     };
     void setHostTransport(const HostTransport& t) noexcept;
     // Playback (Play of the prototype): start at the current pattern, or at the first block of the Song. Stop: the
     // sequencer notes are released.
-    void seqPlay(uint32_t offset) noexcept;
+    // fromStep: 0 the start; n the step n - 1 of the pattern (Shift+Space), outside the Song.
+    // resume: in Song mode, from where the last Stop left the Song; otherwise from its start.
+    // countIn: bars of metronome (0 to 2) before the first step, internal clock only.
+    void seqPlay(uint32_t offset, int fromStep = 0, bool resume = false, int countIn = 0) noexcept;
     void seqStop(uint32_t offset) noexcept;
+    // Pause: the internal clock held and the notes cut, the position kept; pause false, or a Play, takes
+    // the playback up. No effect with an external clock (Host, MIDI).
+    void seqPause(uint32_t offset, bool pause) noexcept;
+    // Steps played in a loop outside the Song (the Piano Roll's Ctrl+Space): after step `to`, the pattern
+    // goes back to step `from` (every track by as many steps). from < 0 (or a Stop): no loop. No effect in Host sync.
+    void seqLoopSteps(uint32_t offset, int from, int to) noexcept;
     // Pattern played: when stopped, at once; during playback, at the end of the loop (queue of the prototype).
     void seqSelectPattern(uint32_t offset, int pattern) noexcept;
+    // Session view: the clip `pattern` (a pattern's lane; -1: stopped) launched on `track` (-1: on every
+    // track, a scene); when stopped at once, during playback at the next start of the pattern played. The first
+    // launch enters the session, the tracks going on with the pattern played; sessionOff goes back to the pattern
+    // or the Song at once.
+    // flip: launched with Alt, the clip plays the Song's curves the other way (SeqStatus::clipFlip).
+    void sessionLaunch(uint32_t offset, int track, int pattern, bool flip = false) noexcept;
+    void sessionOff(uint32_t offset) noexcept;
     // Jump to a Song entry (songStep, Enter in the Song window): its pattern becomes the pattern played at once,
     // the current step kept; during playback, the entry restarts at its first repeat and the next one is queued
     // again (songArm). When stopped, the next Play starts again from the first entry, as in the prototype. No
     // effect in Host sync playback (the host places the Song) or without a Song.
     void seqSongJump(uint32_t offset, int entry) noexcept;
+    // Playback from the start of Song entry `entry` (the first playable one from it), stopping first if it plays:
+    // the YM Player's Rewind and Fast Forward. The restart is not logged as a stop. No effect in Host sync
+    // or without a Song in Song mode.
+    void seqPlayFrom(uint32_t offset, int entry) noexcept;
+    // Playback taken to step `step` of Song entry `entry`, counted over its repeats (the Sequencer window's Bars
+    // clicked while it plays, Indus 18/11/2026 08:02): stopped and started again there, at the tempo of the BPM
+    // rows before it. Stopped, the next Play starts there. No effect in Host sync or without a Song.
+    // `pass`: the jumps already taken by the jump whose section holds the entry: a pass replayed plays only
+    // the jumps left after it (0: the first pass).
+    void seqLocate(uint32_t offset, int entry, int step, int pass = 0) noexcept;
+    // The pitch table of the bank (1 to kPitchTables; 0: none) that the notes played on `track` take from now on,
+    // those of the keyboard and of MIDI, not those of the sequencer, which take the table of their Mxx: the
+    // Modulation window's Listen with a table of the bank shown. A note sounding keeps its table.
+    void listenTable(uint32_t offset, int track, int table) noexcept;
     // Preview of a note written in the grid of a drum track (seqprev): same path as the sequencer.
-    void seqPreview(uint32_t offset, int track, int note, double accent) noexcept;
+    void seqPreview(uint32_t offset, int track, int note, double accent, int instrument = 0) noexcept;
     // Preview of an instrument of the Chipdrum kit (Audition button of the Drum Kit window, drumprev): its
     // 32-channel sample, played as is into the main output, whatever the track.
     void drumPreview(uint32_t offset, int slot) noexcept;
     // Preview of a Digidrum slot (editor): from Start to End, at its rate and fine tune, through the
     // level table of the chip (one channel alone), added to the mix like the preview of the kit. With the slot's Loop
     // on, the part repeats until digidrumStopPreview or until Loop goes off; otherwise it plays once.
-    void digidrumPreview(uint32_t offset, int slot) noexcept;
+    // `source`: the slot's 8-bit source instead of its 4-bit values, over the same part and loop, so that the
+    // conversion can be heard against what it came from.
+    void digidrumPreview(uint32_t offset, int slot, bool source = false) noexcept;
     void digidrumStopPreview(uint32_t offset) noexcept;
     // Preview of a DMA slot (DMA window): at its rate, centred, added to the mix like that of a Digidrum, whatever
     // the machine, once or in a loop as a Digidrum's; only one at a time. The panic (allNotesOff) stops both.
-    void dmaPreview(uint32_t offset, int slot) noexcept;
+    // `note`: played at this MIDI note against the slot's root note (-1: at its rate); `tone`: through the
+    // bass and treble of the Microwire of the first chip.
+    void dmaPreview(uint32_t offset, int slot, int note = -1, bool tone = false) noexcept;
     void dmaStopPreview(uint32_t offset) noexcept;
+    // Preview of frames [from, to) of a DMA (`dma`) or Digidrum slot, whatever its part, once or in a `loop` (the
+    // SAMPLE EDITOR); `source`: a Digidrum's 8-bit source; `joint` (Listen to the joint): it starts
+    // 200 ms before `to`, then loops from `from`. Stopped like the slot's own preview.
+    void samplePreview(uint32_t offset, bool dma, int slot, uint32_t from, uint32_t to, bool loop,
+                       bool source = false, bool joint = false) noexcept;
 
     // State of the sequencer for the interface (read between two renders). queued: -1 when nothing is queued;
     // pattern and queued are also -1 for a Rest or NoteOff entry of the Song.
     struct SeqStatus {
         bool playing = false;
         bool clockRunning = false;   // MIDI clock: SYNC (Start/Continue received) or STOP
+        bool paused = false;         // Pause pressed during the playback
         int pattern = 0, queued = -1;
         int step = -1;               // global step shown (-1 when stopped)
         int64_t stepAbs = -1;        // steps since the start (tracks with their own length)
-        int songPos = 0;
+        int countIn = 0;             // beats of the count-in left before the first step
+        // How far into the step played, 0 to 1 (Indus, 15/11/2026 23:04): the Tracker's Centered view
+        // scrolls by the pixel between two steps.
+        double stepFrac = 0;
+        int songPos = 0;             // Song entry played (index in SeqData::song)
+        // Song: repeat of the entry played (0 first), the entry queued after it (-1: not yet, from the start
+        // of its last repeat on) and whether that one is reached by going back to the restart point (the Song's end).
+        int songRep = 0, songQueued = -1;
+        bool songWraps = false;
+        // The pass of the entry played through the section its Loop entry replays (Indus, 26/11/2026 04:38):
+        // 0 the first time, 1 after one jump back, and so on; 0 outside a section. With songPos and songRep it tells
+        // which place of the Song as played is the current one, an entry replayed by a jump being played twice.
+        int songPass = 0;
+        // Where a resumed Play takes the Song up: its entry (-1: none, the Song's start), repeat and step
+        // (the Sequencer's cursor follows it, S-6).
+        int resumePos = -1, resumeRep = 0, resumeStep = 0;
+        // Session view: whether it plays, each track's clip (-1: stopped) and the clip launched next (-1: a
+        // stop, -2: nothing).
+        bool session = false;
+        std::array<int16_t, kTracks> clip{}, clipNext{};
+        // Alt+click: bit t, track t's clip (clipFlip) or the clip launched next (clipNextFlip) plays the
+        // Song's automation curves the other way from its trigger's rule, for that launch only.
+        uint64_t clipFlip = 0, clipNextFlip = 0;
+        // Where each track is in its clip and the clip's length, in steps (the progress of the cells; 0 outside it).
+        std::array<int16_t, kTracks> clipStep{}, clipLen{};
+        // Each track's step in its loop and the loop's length, in its own steps (polymetry; -1 when stopped).
+        std::array<int16_t, kTracks> trackStep{}, trackLen{};
         double bpm = 0;              // tempo played (Song block or free tempo)
+        int speed = 0;               // Ticks timing: ticks per row played, 0 otherwise
         double externalBpm = 0;      // MIDI clock: measured tempo
     };
     SeqStatus seqStatus() const noexcept;
+    // Called at the start of each step of the sequencer, its position already in seqStatus(), before the tracks play
+    // it (on the audio thread, within render): the Driver sets the automated parameters of that step there.
+    using StepHook = void (*)(void* user, Engine& engine) noexcept;
+    void setStepHook(StepHook hook, void* user) noexcept;
     // Step of the table played by the keyboard arpeggio (astep of the prototype: arpeggio of the focused track in
     // Table mode, of the held notes), -1 otherwise.
     int arpStep() const noexcept;
@@ -290,13 +416,65 @@ public:
     // voices), side half the difference of the right and left sides around scope, their mean (0 without one).
     // panL, panR: the constant-power gains of each track's panning at the read (mixer or PAN row), which take the
     // meters and the oscilloscope to the left and right outputs (Indus, 30/10/2026 03:29-03:39).
+    // reduction, masterReduction: the deepest gain reduction of the compressor of each track's effects and of the
+    // Master effects since the previous read, in dB (0 or less).
     struct TrackMeters {
         std::array<float, kTracks> peak{}, peakR{}, panL{}, panR{};
+        std::array<float, kTracks> reduction{};
+        float masterReduction = 0;
+        // the peaks before and after each track's effects since the previous read (0 while its effects bus
+        // is silent), and the tracks whose effects a cell of the FX row is playing (bit = track).
+        std::array<float, kTracks> fxIn{}, fxOut{};
+        uint64_t fxCells = 0;
+        // the peaks before and after MASTER FX, the reductions of its limiter and of the bands of its
+        // multiband compressor (dB, 0 or less), since the previous read.
+        float masterIn = 0, masterOut = 0, limiterReduction = 0;
+        std::array<float, kMultiBands> bandReduction{};
         std::array<std::array<float, kScopePoints>, kTracks> scope{}, side{};
         uint32_t scopePos = 0;  // next point written: the oldest
     };
     // Copies the meters and resets the peaks (audio thread, between two renders).
     void takeMeters(TrackMeters& out) noexcept;
+    // Copies the tracks' oscilloscopes alone, as takeMeters (the Player's projects in the Mixer).
+    void copyScopes(std::array<std::array<float, kScopePoints>, kTracks>& scope,
+                    std::array<std::array<float, kScopePoints>, kTracks>& side, uint32_t& pos) const noexcept;
+    // The focused track at the host rate: its voices' levels as the oscilloscope above sums them, every
+    // sample instead of kScopeRate points a second, for the main window's spectrum analyser when its source is the
+    // track (kScopeRate's 3 kHz cut its top off). setFocusScope (audio thread, between two renders): the track,
+    // -1 none (nothing gathered). focusScope: its last n samples (n ≤ kFocusSamples), oldest first; the track.
+    static constexpr int kFocusSamples = 2048;
+    void setFocusScope(int track) noexcept;
+    int focusScope(float* out, int n) const noexcept;
+    // The peaks alone, copied then reset, without the rest of the meters (VOICES of the YM/MOD Player).
+    void takePeaks(std::array<float, kTracks>& peak, std::array<float, kTracks>& peakR) noexcept;
+    // 3-channel modes: the lowest and highest 5-bit level of each channel of the chips (A, B, C of chip 1, then of
+    // chip 2...: chip k's channel c at 3k + c) since the previous read, after the chip's mixer, then reset; low > top:
+    // nothing rendered. The YM/MOD Player's meters of what the YM plays, every chip's VOICES.
+    using ChipLevels = std::array<uint8_t, 3 * kMaxChips>;
+    void takeChipLevels(ChipLevels& low, ChipLevels& top) noexcept;
+    // 3-channel modes: the channels of each chip seen playing a sample since the previous read (chip k's byte, bit c:
+    // channel c; ymcore::DigiDetect, every chip), then reset.
+    void takeChipDigi(std::array<uint8_t, kMaxChips>& seen) noexcept;
+    // What the Player view cuts, above the project's own mutes and solos: bit t of `tracks` track t, bit
+    // 3k + c of `channels` channel c of chip k (3-channel modes). Applied at the start of the next block.
+    void setPlayerMutes(uint64_t tracks, uint64_t channels) noexcept;
+    // What a track plays now (VOICES of the Player in 16 to 64 channels): its newest voice sounding (one not
+    // fading out first), its instrument (0: the track's sound), generator, MIDI note and flags. Commands may change
+    // the instrument and the generator during a song, hence read at each publication. Rendering thread.
+    struct TrackNow {
+        uint16_t ins = 0;
+        int8_t gen = -1;   // Generator, -1: no voice sounds
+        int8_t note = -1;
+        uint8_t flags = 0;  // kNowTone, kNowNoise, kNowEnvelope, kNowSample
+        bool operator==(const TrackNow&) const = default;
+    };
+    static constexpr uint8_t kNowTone = 1, kNowNoise = 2, kNowEnvelope = 4, kNowSample = 8;
+    void trackNow(std::array<TrackNow, kTracks>& out) const noexcept;
+    // The oscilloscope of track `t` (as takeMeters gives it), oldest point first, added to `scope` and `side` without
+    // reading the meters: the DMA oscilloscope of the YM/MOD Player's project.
+    void addTrackScope(int t, std::span<float> scope, std::span<float> side) const noexcept;
+    // The constant-power gains of each track's panning now, as takeMeters gives them.
+    void trackPans(std::array<float, kTracks>& left, std::array<float, kTracks>& right) const noexcept;
 
     // Log of the sequencer decisions (parity tests with the prototype): filled without allocation as long as the
     // capacity reserved by the caller allows.
@@ -314,6 +492,12 @@ public:
         int16_t entry = -1;  // '@' (step): Song entry played (maxYMiser export); -1 outside the Song
     };
     void setSeqLog(std::vector<SeqLogRecord>* log) noexcept;
+    // Chord voices of a track that a note of another rank or the tail of the track's note may take:
+    // all seven by default; the comparison with the prototype gives its five.
+    void setLentChordRanks(int n) noexcept;
+    // Voices cut on top of the tracks' mute and solo (the Player view): bit 0 A, 1 B, 2 C of every chip, in
+    // the chip modes; the studio modes leave it out.
+    void setVoiceMuteExtra(uint32_t mask) noexcept;
 
     // Stereo render of n samples (in 3-channel mode, left = right).
     void render(float* left, float* right, uint32_t n) noexcept;
@@ -321,7 +505,21 @@ public:
     void render(const Outputs& out, uint32_t n) noexcept;
 
     // Bass and treble settings of the STE chain, without reallocation: the filters keep their state.
-    void setBoardTone(int bassDb, int trebleDb) noexcept;
+    // `glide`: changed during playback, the shelves move to it over the time of setToneGlide (0 ms by default,
+    // at once as the LMC1992 does). The bass and treble commands of the sequencer override it from their step
+    // until the next setting or Play.
+    void setBoardTone(int bassDb, int trebleDb, bool glide = false) noexcept;
+    // The bass and treble of one machine of Multi-PSG, chip `chip`; chip 0 has every output in 16 to 64 ch.
+    void setMachineTone(int chip, int bassDb, int trebleDb, bool glide = false) noexcept;
+    // Glide of the bass and treble changed during playback, 0 to ymcore::kToneGlideMsMax ms (Settings).
+    void setToneGlide(double ms) noexcept;
+    // Bass and treble playing now (setting or command of the sequencer), in dB.
+    int boardBass(int chip = 0) const noexcept;
+    int boardTreble(int chip = 0) const noexcept;
+    // The LMC1992 commands of a machine: master, left, right and mix, as their data (gxx, lxx, rxx, mxx), and
+    // the gains they give its YM and its DMA sound on the left and right (1 when the machine does not play them).
+    std::array<int, 4> lmcSetting(int chip = 0) const noexcept;
+    std::array<float, 4> lmcGains(int chip = 0) const noexcept;  // YM left, YM right, DMA left, DMA right
 
     // Delay of the resampling, in samples (to report to the host).
     uint32_t latencySamples() const noexcept;
@@ -341,7 +539,7 @@ public:
         double timerHz = 0;           // frequency requested from the effect timer (0: no timer)
         double timerActualHz = 0;     // frequency actually played (quantised by the MFP or continuous)
         Generator gen = Generator::Chip;  // current generator (GEN row of the sequences included)
-        int slot = 0;                 // Chipdrum sound (0 to 7) or Digidrum sample (0 to 126) of a drum voice
+        int slot = 0;                 // Chipdrum sound (0 to 7) or Digidrum slot (0 to kDigidrumSlotsMax - 1)
         bool tone = false;            // tone in the mixer
         bool envelope = false;        // volume driven by the envelope (bit 4)
         uint8_t noisePeriod = 0;      // current noise period (LFO included)
@@ -350,11 +548,15 @@ public:
         uint8_t adsrStage = 0;        // 0: frozen, 1 attack, 2 decay, 3 sustain, 4 release
         double adsrLevel = 1;         // level at the start of the stage
         double adsrNow = 1;           // level at the end of the last render (envelope tracking on screen)
-        bool fading = false;
+        bool fading = false;          // in its short fade out (cut, stolen, or released without ADSR), about to go off
+        // Step of the Modulation table the voice plays, -1 without a table; NSE and VOL when they run on
+        // their own; whether its release part plays.
+        int ornStep = -1, ornNoiseStep = -1, ornVolStep = -1;
+        bool ornRelease = false;
     };
-    VoiceInfo voice(int index) const noexcept;
+    VoiceInfo voice(int index) const noexcept;  // index 0 to kVoices - 1; outside: a VoiceInfo with on = false
     // Notes played live that a sequencer or chord note took the voice of while they sounded, in the 3-channel modes or
-    // with no free voice in 16 and 32 channels: one counter per MIDI note, wrapping at 256. The interface lets
+    // with no free voice in 16 to 64 channels: one counter per MIDI note, wrapping at 256. The interface lets
     // go of their keys.
     const std::array<uint8_t, 128>& manualCuts() const noexcept;
     // DMA voice: its slot, its frame and its read step (frames of the sample per frame of the stream), at
@@ -362,42 +564,55 @@ public:
     struct DmaInfo {
         bool on = false;
         int slot = 0;
-        double position = 0;
+        double position = 0;        // frame of the sample being read (fractional)
         double step = 1;
+        int track = -1, note = -1;  // its track and note (the YM/MOD Player's VOICES)
+        uint64_t age = 0;           // attack rank, as VoiceInfo
     };
     DmaInfo dmaVoice(int index) const noexcept;
     int dmaPreviewSlot() const noexcept;
     int digidrumPreviewSlot() const noexcept;
+    // Frame being played by the preview (fractional; -1: none), the SAMPLE EDITOR's play head.
+    double dmaPreviewFrame() const noexcept;
+    double digidrumPreviewFrame() const noexcept;
     std::bitset<kDmaSlotsMax> dmaPlayingSlots() const noexcept;  // bit k: slot k played by a voice or the preview
     int program(int track) const noexcept;      // instrument chosen by Program Change (0: the sound of the track)
     // The right side has its own fader, mute and solo (TrackMix): a DMA track, unless Mono;
     // the other generators are mono.
     bool trackStereo(int track) const noexcept;
-    int activeVoices() const noexcept;
-    uint64_t droppedEvents() const noexcept;
-    uint64_t samplesRendered() const noexcept;
-    // Chips of the 3-channel mode (0 or 1).
+    int activeVoices() const noexcept;        // voices sounding now
+    uint64_t droppedEvents() const noexcept;  // events ignored because a block had more than kMaxEvents
+    uint64_t samplesRendered() const noexcept;  // since prepare() or reset()
+    // Chips of the 3-channel modes, 0 to kMaxChips - 1 (Multi-PSG; index clamped).
     const ymcore::ChipRenderer& chip(int index) const noexcept;
 
-    // Register recorder. Between two renders: start of a take on chip `chip` (0, or 1 in dual
-    // chip) at the current sample, one frame (RegisterFrame) per replay tick (GlobalParams::vblHz at the start,
-    // kept for the whole take), written to `frames`, which the caller keeps alive until stopCapture().
+    // Register recorder. Between two renders: start of a take on chip `chip` (0 to the number of
+    // chips of the mode - 1) at the current sample, one frame (RegisterFrame) per replay tick (GlobalParams::vblHz
+    // at the start, kept for the whole take), written to `frames`, which the caller keeps alive until stopCapture().
     // No effect in 32-channel mode, on an absent chip or without room (capturing() stays false). The take stops by
     // itself when `frames` is full and when the time base restarts (reset, change of mode or machine). A take in
     // progress is replaced. `dma`, if it is not empty, receives the DMA sound of each frame (DmaFrame, STE
-    // machine) and bounds the take like `frames`.
-    void startCapture(int chip, std::span<RegisterFrame> frames, std::span<DmaFrame> dma = {}) noexcept;
+    // machine) and bounds the take like `frames`; `dmaTracks` likewise, the DMA voices track by track.
+    void startCapture(int chip, std::span<RegisterFrame> frames, std::span<DmaFrame> dma = {},
+                      std::span<DmaTracksFrame> dmaTracks = {}) noexcept;
     // End of the take: number of frames written.
     uint32_t stopCapture() noexcept;
-    bool capturing() const noexcept;
-    uint32_t capturedFrames() const noexcept;
-    uint32_t captureHz() const noexcept;  // replay tick of the take
+    // A render whose sound is not kept (OfflineRender::advance: the register and MIDI exports, the length measured):
+    // the resamplers give silence without computing it; everything else, the registers and the notes, as played.
+    // While muted, the chips are not stepped and no effect runs (only the registers and the voices' events go on);
+    // muting is meant to last: unmuted, the chips' generators, the resamplers and the effects start again from
+    // silence (optimisation review 22/11/2026, O1).
+    void setOutputMuted(bool muted) noexcept;
+    bool capturing() const noexcept;           // a take is in progress
+    uint32_t capturedFrames() const noexcept;  // frames written so far in the take
+    uint32_t captureHz() const noexcept;  // replay tick of the take, rounded to the hertz (the files' rate)
+    uint32_t captureMilliHz() const noexcept;  // the same in frames per 1000 s (59.96 Hz: 59960)
 
     // Log of the register writes of the 3-channel mode (tests): filled without allocation as long as the capacity
     // reserved by the caller allows.
     struct WriteRecord {
         uint8_t chip;
-        uint64_t cycle;
+        uint64_t cycle;  // master-clock cycle of the write
         uint8_t reg;
         uint8_t value;
     };

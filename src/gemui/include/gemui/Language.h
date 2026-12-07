@@ -1,5 +1,5 @@
 // STYM2149 — gemui: interface language
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // The interface is written in English in the code. Every text the font measures (Font::width, length, lineBox) and
@@ -35,6 +35,9 @@ uint64_t uiLanguageGeneration() noexcept;
 // `english` in the interface language (the text itself when nothing translates it). The view stays valid until the
 // next call outside a RawText scope or the next setUiLanguage.
 std::string_view uiText(std::string_view english);
+// Same for the font and the painter, whose functions are noexcept: a translation that throws (no memory)
+// gives the English text instead of stopping the program.
+std::string_view uiTextOrSame(std::string_view english) noexcept;
 // Same, as a string to keep.
 inline std::string uiString(std::string_view english) { return std::string(uiText(english)); }
 
@@ -50,7 +53,6 @@ public:
 private:
     bool on_;
 };
-bool uiRaw() noexcept;  // a RawText scope is open
 
 // Every text that reaches uiText outside a RawText scope and has an ASCII letter is passed to `sink` (empty: none),
 // translated or not: the tests collect the interface's texts this way (tools/tipcatalog/README.md). Returns the sink

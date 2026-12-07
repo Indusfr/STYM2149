@@ -1,10 +1,11 @@
 // STYM2149 — ymengine: timers of the MFP 68901
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // MfpTimerAtariAudio follows Mk68901::Timer of AtariAudio 1.26 (© 2026 Arnaud Carré, MIT licence).
 #include "ymengine/Mfp68901.h"
 
+#include <algorithm>
 #include <cmath>
 #include <initializer_list>
 
@@ -58,27 +59,41 @@ uint64_t MfpClockMap::toMfp(uint64_t masterCycle) const noexcept {
     return mulDivCeil(masterCycle, uint64_t(kMfpClockHz) * ym_.den, ym_.num);
 }
 
-void MfpTimer::write(uint64_t t, MfpSetting s) noexcept {
-    if (!s.running()) {
-        setting_ = {};
-        next_ = UINT64_MAX;
-        return;
-    }
-    if (!running()) {
-        // Timer stopped: writing the data register also loads the main counter.
-        setting_ = s;
-        next_ = t + s.periodTicks();
+void MfpTimer::writeData(uint64_t t, uint16_t data) noexcept {
+    (void)t;
+    data_ = data == 0 || data > 256 ? 256 : data;
+    if (!running()) counter_ = data_;  // stopped: the main counter is loaded too
+}
+
+void MfpTimer::writeControl(uint64_t t, uint8_t prescaler) noexcept {
+    prescaler &= 7;
+    if (prescaler == prescaler_) return;
+    if (!running()) {  // start: the count held, from the data register if written while stopped
+        prescaler_ = prescaler;
+        next_ = t + uint64_t(counter_) * kMfpPrescalers[prescaler];
         return;
     }
     if (next_ <= t) next_ = t + 1;
-    if (s.prescaler != setting_.prescaler) {
-        // The main counter keeps its value; its countdowns now follow the new prescaler. remaining: counts left
-        // before the interrupt, the one in progress included.
-        const uint64_t pOld = kMfpPrescalers[setting_.prescaler];
-        const uint64_t remaining = (next_ - t + pOld - 1) / pOld;
-        next_ = t + remaining * kMfpPrescalers[s.prescaler];
+    // Countdowns left before the interrupt, the one in progress included.
+    const uint64_t pOld = kMfpPrescalers[prescaler_];
+    const uint64_t remaining = std::clamp<uint64_t>((next_ - t + pOld - 1) / pOld, 1, 256);
+    if (prescaler == 0) {  // stop: the main counter keeps its value
+        counter_ = uint16_t(remaining);
+        prescaler_ = 0;
+        next_ = UINT64_MAX;
+        return;
     }
-    setting_ = s;  // new reload value, taken at the next interrupt
+    prescaler_ = prescaler;
+    next_ = t + remaining * kMfpPrescalers[prescaler];
+}
+
+void MfpTimer::write(uint64_t t, MfpSetting s) noexcept {
+    if (!s.running()) {
+        writeControl(t, 0);
+        return;
+    }
+    if (s.data != data_) writeData(t, s.data);
+    writeControl(t, s.prescaler);
 }
 
 void MfpTimerAtariAudio::reset(uint32_t hostRate) noexcept {

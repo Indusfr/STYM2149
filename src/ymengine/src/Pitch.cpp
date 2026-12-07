@@ -1,5 +1,5 @@
 // STYM2149 — ymengine: pitches, slide curves, chords
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymengine/Pitch.h"
 
@@ -91,6 +91,30 @@ uint16_t tonePeriodFor(double hz, ymcore::MasterClock clock) noexcept {
     return uint16_t(std::clamp(jsRound(clock.hz() / 16 / hz), 1.0, 4095.0));
 }
 
+uint16_t tonePeriodFor(double hz, ymcore::MasterClock clock, const NoteTable& table, double a4) noexcept {
+    if (!table.on()) return tonePeriodFor(hz, clock);
+    if (!(hz > 0) || !(a4 > 0)) return 4095;
+    // The pitch in 1/256 semitone, as STYMREPL counts it; below the lowest note or above the highest: theirs.
+    const double pitch = (69 + 12 * std::log2(hz / a4)) * 256;
+    long p = std::lround(std::clamp(pitch, -1.0, 128.0 * 256));
+    long n = p >> 8, f = p & 255;
+    if (p < 0) n = 0, f = 0;
+    if (n > 127) n = 127, f = 0;
+    double tp = table.period[size_t(n)];
+    if (clock.hz() != table.clockHz) tp = tp * clock.hz() / table.clockHz;  // another PSG's clock
+    if (f) tp *= std::exp2(-double(f) / 3072);
+    return uint16_t(std::clamp(jsRound(tp), 1.0, 4095.0));
+}
+
+NoteTable equalNoteTable(ymcore::MasterClock clock, double a4) noexcept {
+    NoteTable t;
+    t.clockHz = clock.hz();
+    // Beyond the 12 bits of the chip too (the lowest notes): a pitch between two notes is read from the note below.
+    for (int n = 0; n < 128; ++n)
+        t.period[size_t(n)] = uint16_t(std::clamp(jsRound(clock.hz() / 16 / noteHz(n, a4)), 1.0, 65535.0));
+    return t;
+}
+
 // Constants and formulas of SLIDE_CURVES of the prototype, unchanged. Some curves leave [0, 1] on purpose: Overshoot
 // passes the target before settling, Bounce swings around it with a damped cosine.
 double slideShape(double t, SlideCurve curve, uint32_t seed, std::span<const float> table) noexcept {
@@ -150,6 +174,7 @@ double slideShape(double t, SlideCurve curve, uint32_t seed, std::span<const flo
     case SlideCurve::Linear:
     case SlideCurve::Chromatic:
     case SlideCurve::ScaleLocked:
+    case SlideCurve::Period:  // the share of the interval in periods (glideStep)
         break;
     }
     return t;

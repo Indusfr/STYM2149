@@ -1,13 +1,14 @@
 // STYM2149 — plugincore: export of the Song as a YM-Tracker song (.ymt)
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
-// The Song of Authentic 3ch as rows of YM-Tracker, the other way of YmtImport.h: from the steps of the sequencer, as
+// The Song of Authentic 3ch, or of Multi-PSG 2 as a song of two chips, as rows of YM-Tracker, the other way of YmtImport.h: from the steps of the sequencer, as
 // it plays them, rather than from frames.
 // - Song: the entries in play order (repeats and Loop jumps unrolled, 256 positions at most), each one a pattern of its
 //   steps (a Rest or Note-off entry a pattern of its length), the identical ones written once; when Loop is on, the
 //   restart entry is the restart position; otherwise the song ends on a silent pattern that jumps to itself.
-// - Channels: tracks 1 to 3 on channels 1 to 3 (a muted track, or one that a solo leaves out, stays empty); the hits of
+// - Channels: tracks 1 to 3 on channels 1 to 3 (and, in Multi-PSG 2, tracks 5 to 7 on channels 4 to 6, the hits of
+//   track 8 on the channel of chip 2 that they take) (a muted track, or one that a solo leaves out, stays empty); the hits of
 //   the Digidrum track on the channel that they take, as Zxx with a C-5 and the silent "Digidrums" instrument (as in
 //   the demo songs); channel 4, the digidrum channel, carries the Fxx.
 // - Notes: NOTE and OCT (C4, MIDI note 60, is 37) and the instrument on each attack; the volume column where the
@@ -39,8 +40,9 @@
 
 namespace stym::plugin {
 
+// A YM-Tracker song made from the project, with the counts the end-of-export alert shows.
 struct YmtExport {
-    ymio::YmtSong song;
+    ymio::YmtSong song;  // ready for ymio's YM-Tracker writer
     int positions = 0;    // of the order table
     int patterns = 0;
     int instruments = 0;  // used (the others are empty slots)
@@ -49,12 +51,14 @@ struct YmtExport {
     bool loops = false;   // the song goes back to the restart entry
     std::vector<std::string> remarks;  // what YM-Tracker does not play as the sequencer does
 };
+// Either a value or an error.
 struct YmtExportResult {
     std::optional<YmtExport> value;
     std::string error;  // why nothing is exported
 };
 
-// The Song as YM-Tracker rows (see above), in Authentic 3ch; `title` names the song.
+// The Song as YM-Tracker rows (see above), in Authentic 3ch or Multi-PSG 2; `title` names the song.
+// Walks the sequencer data without rendering audio. Allocates; message thread or export worker.
 YmtExportResult exportYmt(const ParamValues& values, const NonParamState& extras, const std::string& title);
 // Lines of the "YM-Tracker song exported" alert.
 std::vector<std::string> ymtExportMessage(const YmtExport& x, const std::string& fileName);

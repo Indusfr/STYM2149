@@ -1,5 +1,5 @@
 // STYM2149 — plugin: the copies of the standalone application, each with its own settings
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Several copies of the standalone application may run at once, one MIDI controller each (Indus, 31/10/2026 10:14
@@ -17,6 +17,7 @@
 
 namespace stym::plugin {
 
+// Everything here runs on the message thread (application start, editor); none of it is used by the audio thread.
 inline constexpr int kStandaloneSlots = 64;  // copies running at once, at most
 
 // The lowest number from 1 to kStandaloneSlots that `take` takes (true); 0 when every one is taken.
@@ -62,7 +63,8 @@ bool usesAsio(const juce::PropertySet& settings);
 // another output, or none (`anyOpen` false).
 std::vector<std::string> asioNotice(bool asioOpen, bool anyOpen);
 
-// The number of this copy of the standalone application, held while it lives.
+// The number of this copy of the standalone application, held while it lives. Made by StandaloneApp before the
+// settings file is opened (its number names the file); the destructor releases the number for the next copy.
 class StandaloneSlot {
 public:
     explicit StandaloneSlot(const juce::String& app);
@@ -72,8 +74,8 @@ public:
     int number() const noexcept { return number_; }
 
 private:
-    int number_ = 1;
-    std::unique_ptr<juce::InterProcessLock> lock_;
+    int number_ = 1;  // 1 to kStandaloneSlots
+    std::unique_ptr<juce::InterProcessLock> lock_;  // held for the copy's lifetime (null: no number could be taken)
 };
 
 }  // namespace stym::plugin

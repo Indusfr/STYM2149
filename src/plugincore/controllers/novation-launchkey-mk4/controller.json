@@ -1,0 +1,66 @@
+{
+  "format": 1,
+  "id": "novation-launchkey-mk4",
+  "name": "Launchkey MK4 (25 to 88)",
+  "vendor": "Novation",
+  "ports": {
+    "in": [
+      "Launchkey MK4",
+      "Launchkey 25 MK4",
+      "Launchkey 37 MK4",
+      "Launchkey 49 MK4",
+      "Launchkey 61 MK4",
+      "Launchkey 88 MK4"
+    ],
+    "out": [
+      "Launchkey MK4",
+      "Launchkey 25 MK4",
+      "Launchkey 37 MK4",
+      "Launchkey 49 MK4",
+      "Launchkey 61 MK4",
+      "Launchkey 88 MK4"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC21",
+      "id": "vol",
+      "range": true
+    },
+    {
+      "key": "CC22",
+      "id": "ef",
+      "range": true
+    },
+    {
+      "key": "CC23",
+      "id": "np",
+      "range": true
+    },
+    {
+      "key": "CC24",
+      "id": "vibDepth",
+      "range": true
+    },
+    {
+      "key": "CC25",
+      "id": "vibRate",
+      "range": true
+    },
+    {
+      "key": "CC26",
+      "id": "chLevel",
+      "range": true
+    },
+    {
+      "key": "CC27",
+      "id": "atkNoise",
+      "range": true
+    },
+    {
+      "key": "CC28",
+      "id": "glide",
+      "range": true
+    }
+  ]
+}

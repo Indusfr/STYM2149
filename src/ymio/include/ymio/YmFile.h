@@ -1,5 +1,5 @@
 // STYM2149 — ymio
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Reading Arnaud Carré's YM files (formats YM2!, YM3!, YM3b, YM5!, YM6!), from the format documentation
@@ -27,19 +27,22 @@ const char* formatName(YmFormat format) noexcept;
 struct YmFile {
     static constexpr unsigned kStride = 16;  // registers per frame after deinterleaving (YM2/3: 14 used)
 
-    YmFormat format = YmFormat::YM3;
-    uint32_t frameCount = 0;
+    YmFormat format = YmFormat::YM3;  // the mark the file starts with
+    uint32_t frameCount = 0;  // frames (one per player tick, playerRate per second)
     uint32_t loopFrame = 0;   // frame played after the last one (0 if the file's value is out of range)
     uint32_t attributes = 0;  // YM5/6: bit 0 interleaved, bit 1 signed samples, bit 2 4-bit samples
     ymcore::MasterClock clock = ymcore::clocks::kDefault;  // YM2/3: implicit 2 MHz
     uint16_t playerRate = 50;                               // frames per second; YM2/3: implicit 50 Hz
     std::string title, author, comment;
+    std::string source;  // a tune read from another format and played as a dump: "PT3", "VGM"
     std::vector<std::vector<uint8_t>> digidrums;  // YM5/6, played by YmPlayer
     std::vector<uint8_t> frames;                  // frameCount × kStride, frame by frame
 
+    // Register r (0-15) of a frame; no bound check (frame < frameCount, r < kStride).
     uint8_t reg(uint32_t frame, unsigned r) const noexcept { return frames[size_t(frame) * kStride + r]; }
 };
 
+// Result of parseYm: the tune, or the reason it was refused.
 struct YmParseResult {
     std::optional<YmFile> file;
     std::string error;  // empty if file is present

@@ -1,5 +1,5 @@
 // STYM2149 — ymcore: analogue filters of the board
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "ymcore/BoardFilters.h"
 
@@ -44,6 +44,17 @@ FirstOrder FirstOrder::highPass(double fc, double fs) noexcept {
     return f;
 }
 
+FirstOrder FirstOrder::lowPass(double fc, double fs) noexcept {
+    FirstOrder f;
+    if (!(fc > 0) || fc >= 0.45 * fs) return f;
+    // 1 / (s + 1).
+    const Coefficients c = bilinear(0, 1, 1, warp(fc, fs));
+    f.b0_ = c.b0;
+    f.b1_ = c.b1;
+    f.a1_ = c.a1;
+    return f;
+}
+
 FirstOrder FirstOrder::lowShelf(double gainDb, double fc, double fs) noexcept {
     FirstOrder f;
     if (gainDb == 0 || !(fc > 0)) return f;
@@ -66,6 +77,35 @@ FirstOrder FirstOrder::highShelf(double gainDb, double fc, double fs) noexcept {
     f.b1_ = c.b1;
     f.a1_ = c.a1;
     return f;
+}
+
+Biquad Biquad::lowPass(double fc, double q, double fs) noexcept {
+    Biquad b;
+    if (fc <= 0 || fs <= 0 || fc >= 0.45 * fs || q <= 0) return b;
+    const double k = std::tan(std::numbers::pi * fc / fs);  // pre-warped ωc / (2 fs)
+    const double n = 1.0 / (1.0 + k / q + k * k);
+    b.b0_ = k * k * n;
+    b.b1_ = 2 * b.b0_;
+    b.b2_ = b.b0_;
+    b.a1_ = 2 * (k * k - 1) * n;
+    b.a2_ = (1 - k / q + k * k) * n;
+    return b;
+}
+
+// Butterworth of the fourth order (the MF4): two sections of Q 1 / (2 cos(π/8)) and 1 / (2 cos(3π/8)).
+void SteDmaFilter::prepare(double hostRate) noexcept {
+    fs_ = hostRate;
+    rate_ = 0;
+    stage_[0] = stage_[1] = Biquad{};
+    pole_ = FirstOrder::lowPass(kFixedHz, fs_);
+}
+
+void SteDmaFilter::setRate(double sampleHz) noexcept {
+    if (sampleHz == rate_) return;
+    rate_ = sampleHz;
+    const double fc = kSwitchedRatio * sampleHz;
+    stage_[0].retune(Biquad::lowPass(fc, 1 / (2 * std::cos(std::numbers::pi / 8)), fs_));
+    stage_[1].retune(Biquad::lowPass(fc, 1 / (2 * std::cos(3 * std::numbers::pi / 8)), fs_));
 }
 
 }  // namespace stym::ymcore

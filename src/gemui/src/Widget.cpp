@@ -1,6 +1,9 @@
 // STYM2149 — gemui: widget tree
-// Programming: Pascal "Indus" Nowak (with Claude's help).
+// Programming: Pascal 'Indus' Nowak (with Claude's help).
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
+//
+// The widget tree of Widget.h: adding and removing children, moving, showing and enabling, with the desktop told
+// what to repaint and which widgets to forget.
 #include "gemui/Widget.h"
 
 #include <algorithm>
@@ -11,6 +14,7 @@ namespace stym::gemui {
 
 // The children are owned elsewhere: they stay alive, without a parent, until their owner destroys them.
 Widget::~Widget() {
+    if (parent_ || !children_.empty()) ++treeGeneration_;
     if (Desktop* d = desktop()) {
         d->invalidate(drawnBounds());
         d->forget(this);
@@ -36,6 +40,11 @@ void Widget::setBox(const Box& b) {
 
 void Widget::moveBy(int dx, int dy) {
     if (dx == 0 && dy == 0) return;
+    // A window of the desktop: its pixels copied when possible, only what it uncovers repainted.
+    if (Desktop* d = desktop(); d && d->moveWindow(*this, {dx, dy})) {
+        translate(dx, dy);
+        return;
+    }
     repaint();
     bounds_ = bounds_.translated(dx, dy);
     box_.x += dx;
@@ -56,7 +65,7 @@ void Widget::setVisible(bool v) {
     if (v == visible_) return;
     visible_ = v;
     if (Desktop* d = desktop()) {
-        d->invalidate(drawnBounds());
+        d->invalidate(extent());  // the descendants that overflow it too
         // A hidden widget keeps neither the hover, the press nor the focus (nor do its descendants: forget goes up).
         if (!v) {
             d->release(this);
@@ -75,8 +84,9 @@ bool Widget::enabled() const noexcept {
 void Widget::setEnabled(bool e) {
     if (e == enabled_) return;
     enabled_ = e;
-    repaint();
-    for (Widget* c : children_) c->repaint();
+    // A disabled widget keeps neither the press nor the focus.
+    if (Desktop* d = desktop(); d && !e) d->release(this);
+    if (Desktop* d = desktop()) d->invalidate(extent());
 }
 
 bool Widget::showing() const noexcept {
@@ -85,8 +95,18 @@ bool Widget::showing() const noexcept {
     return true;
 }
 
+void Widget::setId(std::string id) {
+    if (id == id_) return;
+    id_ = std::move(id);
+    ++treeGeneration_;
+}
+
 void Widget::add(Widget& child) {
     if (child.parent_ == this) return;
+    // Never into itself or one of its own descendants: the tree would loop.
+    for (const Widget* w = this; w; w = w->parent_)
+        if (w == &child) return;
+    ++treeGeneration_;
     if (child.parent_) child.parent_->remove(child);
     child.parent_ = this;
     // Behind the children kept in front (setOnTop), like toFront.
@@ -98,6 +118,7 @@ void Widget::add(Widget& child) {
 
 void Widget::remove(Widget& child) {
     if (child.parent_ != this) return;
+    ++treeGeneration_;
     child.repaint();
     if (Desktop* d = desktop()) {
         d->release(&child);
@@ -116,7 +137,10 @@ void Widget::toFront() {
     const auto at = onTop_ ? v.end() : std::find_if(v.begin(), v.end(), [](const Widget* w) { return w->onTop_; });
     const auto now = at - v.begin();
     v.insert(at, this);
-    if (now != was) repaint();
+    if (now != was) {
+        ++treeGeneration_;
+        repaint();
+    }
 }
 
 // Only a root knows its desktop (owner_): walk up to it.
@@ -144,7 +168,7 @@ Rect Widget::extent() const noexcept {
 }
 
 void Widget::repaint(const Rect& r) noexcept {
-    if (Desktop* d = desktop()) d->invalidate(r);
+    if (Desktop* d = desktop()) d->invalidateFrom(*this, r);  // less what windows above hide
 }
 
 }  // namespace stym::gemui
