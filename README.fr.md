@@ -89,7 +89,7 @@ Paquets : `packaging/linux/make_tarball.sh`, `make_player_tarball.sh` et `make_s
 - [Manuel d'utilisation](docs/MANUAL.fr.md) ([English](docs/MANUAL.md))
 - [Guide d'architecture](docs/ARCHITECTURE.md) (en anglais), [format de fichier](docs/FILE_FORMAT.md) (en anglais), [contrôleurs MIDI](docs/CONTROLLERS.fr.md)
 - Manuels PDF : [français](docs/MANUAL.fr.pdf), [English](docs/MANUAL.pdf) ; pages man dans `docs/man`
-- [Comparatif avec ymVST, YM520, Plogue chipsounds et AYUNA](docs/comparison/comparison.fr.md), état au 3 décembre 2026 ([PDF](docs/comparison/comparison.fr.pdf) ; [English](docs/comparison/comparison.md))
+- [Comparatif avec ymVST, YM520, Plogue chipsounds et AYUNA](docs/comparison/comparison.fr.md), état au 7 décembre 2026 ([PDF](docs/comparison/comparison.fr.pdf) ; [English](docs/comparison/comparison.md))
 - [Journal des modifications](CHANGELOG.md)
 
 ## Licence
