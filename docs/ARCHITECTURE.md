@@ -409,7 +409,7 @@ every file stays in English. Native-speaker review of the translations is still 
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSTYM_BUILD_PLUGIN=ON   # presets: cmake --preset linux | windows | windows-x86
-cmake --build build --parallel --target STYM2149_All STYM2149_CLAP
+cmake --build build --parallel --target STYM2149_All STYM2149_CLAP STYM2149Player_All STYM2149PlayerCli STYM2149Synth_All STYM2149Synth_CLAP
 ```
 
 | Option | Default | Effect |

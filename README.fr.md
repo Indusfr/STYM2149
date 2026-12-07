@@ -2,23 +2,27 @@
 
 *[English version](README.md)*
 
-Instrument logiciel (VST3, VST2, CLAP, LV2 et Standalone ; AU et AAX à venir) qui émule la puce sonore YM2149F de l'Atari ST, avec une interface GEM de l'Atari.
+Instrument logiciel et station musicale qui émule la puce sonore YM2149F de l'Atari ST (et du STE), avec une interface GEM de l'Atari : un plugin (VST3, VST2, CLAP, LV2) et une application autonome. Trois programmes viennent des mêmes sources :
+
+- **STYM2149** : l'instrument complet, avec ses vues Synth, Studio et Player.
+- **STYM2149 Player** : la vue Player seule, un lecteur de musique Atari ST (SNDH, SC68, YM, trackers, modules) avec liste de lecture, et sa ligne de commande `stym2149-player-cli` ([manuel, 1.4](docs/MANUAL.fr.md#14-stym2149-player)).
+- **STYM2149 Synth** : la vue Synth seule, en plugin d'instrument et en application autonome, sans séquenceur, Song, Tracker, Mixer ni Player ([manuel, 1.5](docs/MANUAL.fr.md#15-stym2149-synth)).
 
 Programming: Pascal 'Indus' Nowak (with Claude's help) — Copyright © 2026 Indus / PRISM. Licence : AGPLv3.
 
-- Jusqu'à 64 pistes : une puce à 3 voix, deux puces (2 × 3 voix), 16, 32, 48 ou 64 pistes ; horloges de l'Atari ST, du ZX Spectrum et de l'Amstrad CPC ; chaînes de sortie Raw, ST et STE.
-- Effets de timer de l'Atari ST (SID, Sync Buzzer, FM, Digidrums), buzzer accordé, son DMA du STE, ADSR, vibrato, un LFO par piste, arpèges synchronisés au tempo, glissés, un écho des notes dans tous les modes et un delay en 16 et 32 voies.
-- Séquenceur pas à pas de 64 pistes avec Song, mixeur, 127 instruments et séquences d'instrument, MIDI learn.
-- 1102 paramètres d'hôte, à identifiants stables ; motifs, morceaux et réglages enregistrés avec le projet.
-- Fichiers : lecteur YM, SNDH, SC68, PT3 et VGM, import et export MIDI, export WAV et stems, export VBL, YM3, YM6, SNDH et SC68 pour un vrai ST ou STE, import XM, MOD, S3M et OKT, import Arkos Tracker 2 et 3 (son lecteur porté, MIT), import YM, SNDH, SC68, PT3 et VGM en motifs éditables.
+- **Modes de voix** : Authentic 3ch (un YM, sa piste Digidrum et, sur un STE, sa piste DMA : ce que joue un vrai Atari), Multi-PSG 2 à 16 (plusieurs Atari, chacun un ST ou un STE avec ses propres réglages), 16, 32, 48 ou 64 pistes polyphoniques ; horloges de l'Atari ST, du STE, du ZX Spectrum et de l'Amstrad CPC ; chaînes de sortie Raw, ST et STE, graves et aigus du STE.
+- **Sons** : effets de timer de l'Atari ST (SID, Sync Buzzer avec YM Pad, FM, Digidrums), buzzer accordé, son DMA du STE et Sample Mix (huit pistes de samples mixées par le 68000), FM Voice, ADSR, tables de hauteur et de Modulation, deux LFO par son, arpégiateur, glissés avec courbes, retrigger, écho des notes et delay ; 1024 sons d'usine.
+- **Studio** : séquenceur pas à pas avec Piano Roll, Tracker, Sequencer (le Song sur une ligne de temps), vue Session avec contrôleurs à grille (Launchpad, Push, APC, Fire…), Song avec marqueurs et boucles, polymétrie, Euclid, automation ; 4096 instruments, Patches, Drum Kit, éditeurs de samples Digidrums et DMA avec la mémoire de l'Atari ; Mixer, Track FX et Master FX avec mastering.
+- **MIDI** : routage par piste, MPE, courbes de vélocité et d'aftertouch, MIDI learn, scripts de contrôleurs (Lua) et Mackie Control ; 2285 paramètres d'hôte à identifiants stables ; motifs, morceaux et réglages enregistrés avec le projet.
+- **Fichiers** : lecteur de morceaux SNDH, SC68, YM, PT3, VGM, maxYMiser, YM-Tracker, Arkos Tracker et TTrak et de modules XM, MOD, S3M et OKT ; import de fichiers MIDI, de morceaux de trackers et de modules (Quartet aussi), et des morceaux SNDH, SC68 et YM en motifs éditables ; export MIDI, WAV et stems, FLAC et MP3 (Player), VBL, YM3, YM6, SNDH et SC68 pour un vrai ST ou STE, morceaux maxYMiser, YM-Tracker, TTrak et Arkos Tracker, et Replay BIN : la routine de replay 68000 STYMREPL avec les Songs, pour une démo ou un jeu.
+- Interface en anglais, français, allemand, espagnol, portugais et italien ; six morceaux de démonstration.
 - Aucun accès réseau, aucune télémétrie : STYM2149 ne se connecte jamais à rien.
-- **STYM2149 Synth** : la vue Synth seule, en plugin d'instrument et en application autonome, sans séquenceur, Song, Tracker, Mixer ni Player ([manuel, 1.5](docs/MANUAL.fr.md#15-stym2149-synth)).
 
 Le [manuel d'utilisation](docs/MANUAL.fr.md) explique l'installation et chaque fenêtre.
 
 ## Installer
 
-La version 0.9.0 est la première version publique, pour Windows (x64, et x86 pour les hôtes 32 bits) et Linux (x64). macOS et l'AAX arrivent avec la 1.0.0.
+La version 0.9.0 est la première version publique, pour Windows (x64, et x86 pour les hôtes 32 bits) et Linux (x64). macOS et l'AAX arrivent avec la 1.0.0. STYM2149, le STYM2149 Player et STYM2149 Synth ont chacun leur installateur et leurs paquets, et s'installent côte à côte.
 
 ### Windows 10 ou 11 (x64 ou x86)
 
@@ -54,22 +58,26 @@ cd STYM2149-0.9.0-linux-x86_64
 ./install.sh --uninstall   # les supprime
 ```
 
+### STYM2149 Player et STYM2149 Synth
+
+De la même façon : `STYM2149-Player-0.9.0-windows-x64-setup.exe` (ou le `.zip` portable) et `STYM2149-Synth-0.9.0-windows-x64-setup.exe` sous Windows ; les paquets `stym2149-player` et `stym2149-synth` (`.deb`, `.rpm`) ou leurs archives sous Linux. Détails dans le manuel, sections [1.4](docs/MANUAL.fr.md#14-stym2149-player) et [1.5](docs/MANUAL.fr.md#15-stym2149-synth).
+
 ## Construire
 
 Prérequis : CMake 3.22 ou ultérieur, un compilateur C++20 (GCC 11 ou ultérieur, Clang 16, MSVC 2022 ou Xcode 15), Git. Ninja pour le preset `linux`.
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DSTYM_BUILD_PLUGIN=ON
-cmake --build build --parallel --target STYM2149_All STYM2149_CLAP
+cmake --build build --parallel --target STYM2149_All STYM2149_CLAP STYM2149Player_All STYM2149PlayerCli STYM2149Synth_All STYM2149Synth_CLAP
 ```
 
 Avec les presets : `cmake --preset linux` (Ninja, Release, dossier `build-linux`), `cmake --preset windows` (Visual Studio 2022 x64, dossier `build-windows`) ou `cmake --preset windows-x86` (Visual Studio 2022 Win32, dossier `build-windows-x86`), puis `cmake --build --preset` avec le même nom ; ajoutez `-DSTYM_BUILD_PLUGIN=ON` à la configuration pour construire les programmes. Sans cette option, seules les bibliothèques du cœur sont construites.
 
 ### Plugin et programmes
 
-CMake télécharge JUCE 8.0.15 et clap-juce-extensions à des commits vérifiés. Formats : VST3, VST2, LV2, CLAP et Standalone sous Linux ; VST3, VST2, CLAP et Standalone sous Windows x64 et x86 (`-A Win32` ; l'AAX est compilé en x64 mais pas encore livré) ; AU, VST3, VST2, CLAP et Standalone sous macOS. Le format VST2 est construit sans le SDK VST2 de Steinberg, avec les en-têtes de `third_party/vst2-juce`, vérifiés contre le SDK « clean room » de Xaymar (`third_party/vst2sdk`, BSD-3-Clause). Fichiers produits dans `build-plugin/src/plugin/STYM2149_artefacts/Release/`. Sous Linux, JUCE demande les paquets de développement d'ALSA, JACK, FreeType, Fontconfig et X11.
+CMake télécharge JUCE 8.0.15 et clap-juce-extensions à des commits vérifiés. Cibles : `STYM2149` et `STYM2149Synth` (plugins et applications autonomes), `STYM2149Player` et `STYM2149PlayerCli` (applications). Formats : VST3, VST2, LV2, CLAP et Standalone sous Linux ; VST3, VST2, CLAP et Standalone sous Windows x64 et x86 (`-A Win32` ; l'AAX est compilé en x64 mais pas encore livré) ; AU, VST3, VST2, CLAP et Standalone sous macOS. Le format VST2 est construit sans le SDK VST2 de Steinberg, avec les en-têtes de `third_party/vst2-juce`, vérifiés contre le SDK « clean room » de Xaymar (`third_party/vst2sdk`, BSD-3-Clause). Fichiers produits dans `build/src/plugin/STYM2149_artefacts/Release/` (et `STYM2149Player_artefacts`, `STYM2149Synth_artefacts`). Sous Linux, JUCE demande les paquets de développement d'ALSA, JACK, FreeType, Fontconfig et X11.
 
-Paquets : `packaging/linux/make_tarball.sh` construit l'archive Linux ; `packaging/windows/STYM2149.iss` est le script Inno Setup 6 de l'installateur Windows.
+Paquets : `packaging/linux/make_tarball.sh`, `make_player_tarball.sh` et `make_synth_tarball.sh` construisent les archives Linux, `packaging/linux/make_packages.py` les paquets RPM et DEB des trois programmes (le RPM demande rpmbuild) ; `packaging/windows/STYM2149.iss`, `STYM2149Player.iss` et `STYM2149Synth.iss` sont les scripts Inno Setup 6 des installateurs Windows.
 
 ### Ressources et routine de replay
 
@@ -79,7 +87,8 @@ Paquets : `packaging/linux/make_tarball.sh` construit l'archive Linux ; `packagi
 ## Documentation
 
 - [Manuel d'utilisation](docs/MANUAL.fr.md) ([English](docs/MANUAL.md))
-- [Guide d'architecture](docs/ARCHITECTURE.md)
+- [Guide d'architecture](docs/ARCHITECTURE.md) (en anglais), [format de fichier](docs/FILE_FORMAT.md) (en anglais), [contrôleurs MIDI](docs/CONTROLLERS.fr.md)
+- Manuels PDF : [français](docs/MANUAL.fr.pdf), [English](docs/MANUAL.pdf) ; pages man dans `docs/man`
 - [Journal des modifications](CHANGELOG.md)
 
 ## Licence
