@@ -89,6 +89,7 @@ Packages: `packaging/linux/make_tarball.sh`, `make_player_tarball.sh` and `make_
 - [User manual](docs/MANUAL.md) ([français](docs/MANUAL.fr.md))
 - [Architecture guide](docs/ARCHITECTURE.md), [file format](docs/FILE_FORMAT.md), [MIDI controllers](docs/CONTROLLERS.md) ([français](docs/CONTROLLERS.fr.md))
 - PDF manuals: [English](docs/MANUAL.pdf), [français](docs/MANUAL.fr.pdf); man pages in `docs/man`
+- [Comparison with ymVST, YM520, Plogue chipsounds and AYUNA](docs/comparison/comparison.md), as of 3 December 2026 ([PDF](docs/comparison/comparison.pdf); [français](docs/comparison/comparison.fr.md))
 - [Changelog](CHANGELOG.md)
 
 ## Licence
