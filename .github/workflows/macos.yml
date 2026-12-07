@@ -23,11 +23,13 @@ concurrency:
 
 jobs:
   plugin:
-    name: Plugin macOS universal (AU, VST3, VST2, CLAP, AAX, Standalone)
+    name: Plugin macOS universal (STYM2149, Synth and Player)
     if: github.repository == 'Indusfr/STYM2149'
     runs-on: macos-15
     env:
       ARTEFACTS: build/src/plugin/STYM2149_artefacts/Release
+      SYNTH: build/src/plugin/STYM2149Synth_artefacts/Release
+      PLAYER: build/src/plugin/STYM2149Player_artefacts/Release
     steps:
       - uses: actions/checkout@v4
 
@@ -40,18 +42,23 @@ jobs:
 
       # A bare --parallel gives make an unbounded -j: dozens of clang at once on the runner.
       - name: Build
-        run: cmake --build build --config Release --parallel "$(sysctl -n hw.ncpu)" --target STYM2149_AU STYM2149_VST3 STYM2149_VST STYM2149_AAX STYM2149_CLAP STYM2149_Standalone
+        run: >
+          cmake --build build --config Release --parallel "$(sysctl -n hw.ncpu)" --target
+          STYM2149_AU STYM2149_VST3 STYM2149_VST STYM2149_AAX STYM2149_CLAP STYM2149_Standalone
+          STYM2149Synth_AU STYM2149Synth_VST3 STYM2149Synth_VST STYM2149Synth_CLAP STYM2149Synth_Standalone
+          STYM2149Player_Standalone STYM2149PlayerCli
 
       - name: Universal binaries
         run: |
-          for bin in "$ARTEFACTS"/AU/STYM2149.component/Contents/MacOS/STYM2149 \
-                     "$ARTEFACTS"/VST3/STYM2149.vst3/Contents/MacOS/STYM2149 \
-                     "$ARTEFACTS"/VST/STYM2149.vst/Contents/MacOS/STYM2149 \
-                     "$ARTEFACTS"/CLAP/STYM2149.clap/Contents/MacOS/STYM2149 \
-                     "$ARTEFACTS"/Standalone/STYM2149.app/Contents/MacOS/STYM2149; do
-            lipo -info "$bin"
-            lipo "$bin" -verify_arch arm64 x86_64
+          check() { lipo -info "$1"; lipo "$1" -verify_arch arm64 x86_64; }
+          for f in AU/STYM2149.component VST3/STYM2149.vst3 VST/STYM2149.vst CLAP/STYM2149.clap Standalone/STYM2149.app; do
+            check "$ARTEFACTS/$f/Contents/MacOS/STYM2149"
           done
+          for f in "AU/STYM2149 Synth.component" "VST3/STYM2149 Synth.vst3" "VST/STYM2149 Synth.vst" "CLAP/STYM2149 Synth.clap" "Standalone/STYM2149 Synth.app"; do
+            check "$SYNTH/$f/Contents/MacOS/STYM2149 Synth"
+          done
+          check "$PLAYER/Standalone/STYM2149 Player.app/Contents/MacOS/STYM2149 Player"
+          check "$PLAYER/stym2149-player-cli"
 
       # Ad hoc signing: enough for the validators and for a local install (no Apple Developer certificate).
       - name: Ad hoc signing
@@ -59,14 +66,20 @@ jobs:
           for b in AU/STYM2149.component VST3/STYM2149.vst3 VST/STYM2149.vst CLAP/STYM2149.clap AAX/STYM2149.aaxplugin Standalone/STYM2149.app; do
             codesign --force --deep -s - "$ARTEFACTS/$b"
           done
+          for b in "AU/STYM2149 Synth.component" "VST3/STYM2149 Synth.vst3" "VST/STYM2149 Synth.vst" "CLAP/STYM2149 Synth.clap" "Standalone/STYM2149 Synth.app"; do
+            codesign --force --deep -s - "$SYNTH/$b"
+          done
+          codesign --force --deep -s - "$PLAYER/Standalone/STYM2149 Player.app"
+          codesign --force -s - "$PLAYER/stym2149-player-cli"
 
-      # The AU must be installed to be found by auval.
+      # The AUs must be installed to be found by auval.
       - name: auval
         run: |
           mkdir -p ~/Library/Audio/Plug-Ins/Components
-          cp -R "$ARTEFACTS/AU/STYM2149.component" ~/Library/Audio/Plug-Ins/Components/
+          cp -R "$ARTEFACTS/AU/STYM2149.component" "$SYNTH/AU/STYM2149 Synth.component" ~/Library/Audio/Plug-Ins/Components/
           killall -9 AudioComponentRegistrar || true
           auval -strict -v aumu Stym Inds
+          auval -strict -v aumu StyS Inds
 
       - name: pluginval 1.0.4
         run: |
@@ -76,7 +89,8 @@ jobs:
 
       - name: pluginval level 10 (VST3 and AU)
         run: |
-          for path in "$ARTEFACTS/VST3/STYM2149.vst3" "$HOME/Library/Audio/Plug-Ins/Components/STYM2149.component"; do
+          for path in "$ARTEFACTS/VST3/STYM2149.vst3" "$HOME/Library/Audio/Plug-Ins/Components/STYM2149.component" \
+                      "$SYNTH/VST3/STYM2149 Synth.vst3" "$HOME/Library/Audio/Plug-Ins/Components/STYM2149 Synth.component"; do
             echo "::group::pluginval $path"
             "$PLUGINVAL" --strictness-level 10 --timeout-ms 300000 --output-dir pluginval-logs --validate "$path"
             echo "::endgroup::"
@@ -97,27 +111,60 @@ jobs:
             --git https://github.com/free-audio/clap-validator --rev 152b9823e992d782c5c1fd33bca0295478b919aa
 
       - name: clap-validator
-        run: clap-validator-bin/bin/clap-validator validate "$ARTEFACTS/CLAP/STYM2149.clap"
+        run: |
+          clap-validator-bin/bin/clap-validator validate "$ARTEFACTS/CLAP/STYM2149.clap"
+          clap-validator-bin/bin/clap-validator validate "$SYNTH/CLAP/STYM2149 Synth.clap"
 
-      # Downloadable package: the bundles, kept with ditto so that signatures and links survive.
+      - name: Player command line
+        run: |
+          "$PLAYER/stym2149-player-cli" --version
+          "$PLAYER/stym2149-player-cli" --help
+
+      # Downloadable packages, one per program: the bundles, kept with ditto so that signatures and links survive, the
+      # licence, the manual (Markdown and PDF) and the man pages.
       - name: Package
         run: |
-          mkdir -p package/STYM2149-macOS
+          docs() {  # $1 package folder, then the man pages
+            local p=$1; shift
+            cp LICENSE "$p/"
+            mkdir -p "$p/docs" "$p/man/man1" "$p/man/fr/man1"
+            cp docs/MANUAL.md docs/MANUAL.fr.md docs/MANUAL.pdf docs/MANUAL.fr.pdf "$p/docs/"
+            for m in "$@"; do cp "docs/man/$m.1" "$p/man/man1/"; cp "docs/man/fr/$m.1" "$p/man/fr/man1/"; done
+          }
+          p=package/STYM2149-macOS; mkdir -p "$p"
           for b in AU/STYM2149.component VST3/STYM2149.vst3 VST/STYM2149.vst CLAP/STYM2149.clap AAX/STYM2149.aaxplugin Standalone/STYM2149.app; do
-            ditto "$ARTEFACTS/$b" "package/STYM2149-macOS/$(basename "$b")"
+            ditto "$ARTEFACTS/$b" "$p/$(basename "$b")"
           done
-          cp LICENSE package/STYM2149-macOS/
-          # The manual (Markdown and PDF) and the man pages.
-          mkdir -p package/STYM2149-macOS/docs package/STYM2149-macOS/man/man1 package/STYM2149-macOS/man/fr/man1
-          cp docs/MANUAL.md docs/MANUAL.fr.md docs/MANUAL.pdf docs/MANUAL.fr.pdf package/STYM2149-macOS/docs/
-          cp docs/man/stym2149.1 package/STYM2149-macOS/man/man1/
-          cp docs/man/fr/stym2149.1 package/STYM2149-macOS/man/fr/man1/
-          ditto -c -k --keepParent package/STYM2149-macOS STYM2149-macOS-universal.zip
+          docs "$p" stym2149
+          p="package/STYM2149-Synth-macOS"; mkdir -p "$p"
+          for b in "AU/STYM2149 Synth.component" "VST3/STYM2149 Synth.vst3" "VST/STYM2149 Synth.vst" "CLAP/STYM2149 Synth.clap" "Standalone/STYM2149 Synth.app"; do
+            ditto "$SYNTH/$b" "$p/$(basename "$b")"
+          done
+          docs "$p" stym2149-synth
+          p="package/STYM2149-Player-macOS"; mkdir -p "$p"
+          ditto "$PLAYER/Standalone/STYM2149 Player.app" "$p/STYM2149 Player.app"
+          ditto "$PLAYER/stym2149-player-cli" "$p/stym2149-player-cli"
+          [ ! -d "$PLAYER/Assets" ] || ditto "$PLAYER/Assets" "$p/Assets"  # the command line's fonts, demos and routines (the app has its own)
+          docs "$p" stym2149-player stym2149-player-cli
+          cd package
+          for d in STYM2149-macOS STYM2149-Synth-macOS STYM2149-Player-macOS; do
+            ditto -c -k --keepParent "$d" "../${d/-macOS/-macOS-universal}.zip"
+          done
 
       - uses: actions/upload-artifact@v4
         with:
           name: STYM2149-macOS-universal
           path: STYM2149-macOS-universal.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STYM2149-Synth-macOS-universal
+          path: STYM2149-Synth-macOS-universal.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STYM2149-Player-macOS-universal
+          path: STYM2149-Player-macOS-universal.zip
 
       - name: pluginval logs
         if: failure()
