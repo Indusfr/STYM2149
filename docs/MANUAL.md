@@ -1480,7 +1480,20 @@ In the Piano Roll, **Launch** and the **Bank** (A to D) and **Pattern** (1 to 8)
 
 ### 7.7 Host automation and parameters
 
-STYM2149 exposes 2285 host parameters: 173 global ones (Master, Voice Mode, Chip Clock, Output Chain, Resampling, STE Bass, STE Treble, VBL Rate, Soft Clip, Timer, Focus Track, MIDI Routing, Velocity, Bend Range, Wheel Depth, Arp Clock, Free Tempo, Swing, Gate, Gate All, Computer, Chip Clock Hz, Arp Sync, Master 2, Master Pan, Master Link, Delay On, Delay Sync, Delay Division, Delay Time, Delay Feedback, Delay Hi Cut, Delay Level, Delay Ping-Pong, Tuning A4, Bend Target, Wheel Target, Aftertouch, MPE, MPE Bend Range, MPE Slide, Drum Pads, Velocity Curve, Aftertouch Curve, Master Mono, then those of MASTER FX and the Custom VBL rate, then the Computer, Chip Clock, Output Chain, STE Bass and STE Treble of machines 2 to 16 of Multi-PSG, "M2 Computer" to "M16 STE Treble") and 33 for each of the 64 tracks, named "T1 Level", "T2 Env Period", and so on (On, Level, Pan, Mute, Solo, Tone, Noise, Noise Period, Volume, Vol Mode, Env Period, Env Shape, Generator, Timer Ratio, SID Min Vol, Vibrato Depth, Vibrato Rate, Attack, Decay, Sustain, Release, ADSR Mode, Voicing, Arp On, Arp Rate, Gate, Vibrato On, Send, Level R, Mute R, Solo R, Link, Mono). The fourteen MIDI settings (MIDI Routing, Velocity, Bend Range, Wheel Depth, Arp Clock, Bend Target, Wheel Target, Aftertouch, MPE, MPE Bend Range, MPE Slide, Drum Pads, Velocity Curve, Aftertouch Curve), Chip Clock Hz (the Custom clock's frequency) and Tuning A4 are not automatable.
+STYM2149 exposes 2285 host parameters:
+
+- 173 global ones:
+  - Master, Voice Mode, Chip Clock, Output Chain, Resampling, STE Bass, STE Treble, VBL Rate, Soft Clip, Timer, Focus Track, MIDI Routing, Velocity, Bend Range, Wheel Depth, Arp Clock, Free Tempo, Swing, Gate, Gate All, Computer, Chip Clock Hz, Arp Sync, Master 2, Master Pan, Master Link, Delay On, Delay Sync, Delay Division, Delay Time, Delay Feedback, Delay Hi Cut, Delay Level, Delay Ping-Pong, Tuning A4, Bend Target, Wheel Target, Aftertouch, MPE, MPE Bend Range, MPE Slide, Drum Pads, Velocity Curve, Aftertouch Curve, Master Mono
+  - those of MASTER FX and the Custom VBL rate
+  - the Computer, Chip Clock, Output Chain, STE Bass and STE Treble of machines 2 to 16 of Multi-PSG: "M2 Computer" to "M16 STE Treble"
+- 33 for each of the 64 tracks, named "T1 Level", "T2 Env Period" and so on:
+  - On, Level, Pan, Mute, Solo, Tone, Noise, Noise Period, Volume, Vol Mode, Env Period, Env Shape, Generator, Timer Ratio, SID Min Vol, Vibrato Depth, Vibrato Rate, Attack, Decay, Sustain, Release, ADSR Mode, Voicing, Arp On, Arp Rate, Gate, Vibrato On, Send, Level R, Mute R, Solo R, Link, Mono
+
+Not automatable:
+
+- the fourteen MIDI settings: MIDI Routing, Velocity, Bend Range, Wheel Depth, Arp Clock, Bend Target, Wheel Target, Aftertouch, MPE, MPE Bend Range, MPE Slide, Drum Pads, Velocity Curve, Aftertouch Curve
+- Chip Clock Hz (the Custom clock's frequency)
+- Tuning A4
 
 Patterns, the Song, instruments, sequences, kit and samples are not parameters: they are saved in the project state.
 
