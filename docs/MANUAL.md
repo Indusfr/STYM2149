@@ -223,7 +223,18 @@ Notes outside the chip range (B0 to C9) do not play on melodic tracks, from a MI
 
 ### 2.2 The demo songs
 
-File > Demo songs loads one of six songs of two to four minutes, project files of STYM2149 (.stym) built into the application, as a whole project (patterns, Song, instruments, samples and settings), to listen to and to take apart in the Tracker, the Piano Roll and the Song window. **Authentic YM**: **Jade Lancer** (ST / YM: the YM alone, its three square-wave voices, without Digidrum nor DMA), **Frost Moon** (pop, a pure ST tune: the YM voices and the Digidrums) and **Red Quartz** (techno, STE: with the DMA track), in Authentic 3ch, and **Binary Star** (ST+STE), in Multi-PSG 2: an STE plays the rhythm (bass, chords, DMA kick) and an ST the melodies, two Ataris synchronised by MIDI for the Replay BIN; what the 68000 replay routine plays. **Extended YM**: **Neon Tide (16ch)** (pop, 12 tracks) and **Pulse Engine (16ch)** (techno, 14 tracks). Each uses as many controls and effects as it can: the Arpeggiator, Modulation, LFOs, the Generators, the effect commands, and in Authentic YM the Digidrums, DMA samples and Chipdrums. Save it under a name of your own to keep your changes; the menu always loads the song as it came. In the standalone application, a project with work in it stays: the song opens in a new tab while one is free; otherwise STYM2149 asks before replacing it.
+File > Demo songs loads one of six songs of two to four minutes, project files of STYM2149 (.stym) built into the application, as a whole project (patterns, Song, instruments, samples and settings), to listen to and to take apart in the Tracker, the Piano Roll and the Song window:
+
+- **Authentic YM**, what the 68000 replay routine plays:
+  - **Jade Lancer** (Authentic 3ch, ST / YM): the YM alone, its three square-wave voices, without Digidrum nor DMA
+  - **Frost Moon** (Authentic 3ch, pop): a pure ST tune, the YM voices and the Digidrums
+  - **Red Quartz** (Authentic 3ch, techno, STE): with the DMA track
+  - **Binary Star** (Multi-PSG 2, ST+STE): an STE plays the rhythm (bass, chords, DMA kick) and an ST the melodies, two Ataris synchronised by MIDI for the Replay BIN
+- **Extended YM**:
+  - **Neon Tide (16ch)** (pop, 12 tracks)
+  - **Pulse Engine (16ch)** (techno, 14 tracks)
+
+Each uses as many controls and effects as it can: the Arpeggiator, Modulation, LFOs, the Generators, the effect commands, and in Authentic YM the Digidrums, DMA samples and Chipdrums. Save it under a name of your own to keep your changes; the menu always loads the song as it came. In the standalone application, a project with work in it stays: the song opens in a new tab while one is free; otherwise STYM2149 asks before replacing it.
 
 The six songs are by Pascal 'Indus' Nowak and are licensed under Creative Commons BY-NC-SA 4.0 (`docs/demos/LICENSE.md`): you may share and adapt them for non-commercial purposes, crediting him and sharing your adaptations under the same licence.
 

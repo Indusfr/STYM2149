@@ -223,7 +223,18 @@ Les notes hors de la plage de la puce (B0 à C9) ne jouent pas sur les pistes m�
 
 ### 2.2 Les morceaux de démonstration
 
-File > Demo songs charge l'un de six morceaux de deux à quatre minutes, des fichiers de projet STYM2149 (.stym) intégrés à l'application, comme un projet entier (motifs, Song, instruments, échantillons et réglages), à écouter et à décortiquer dans le Tracker, le Piano Roll et la fenêtre Song. **Authentic YM** : **Jade Lancer** (ST / YM : le YM seul, ses trois voix carrées, sans Digidrum ni DMA), **Frost Moon** (pop, un morceau pur ST : les voix du YM et les Digidrums) et **Red Quartz** (techno, STE : avec la piste DMA), en Authentic 3ch, et **Binary Star** (ST+STE), en Multi-PSG 2 : un STE joue la rythmique (basse, accords, kick DMA) et un ST les mélodies, deux Atari synchronisés par MIDI pour le Replay BIN ; ce que joue la routine de replay 68000. **Extended YM** : **Neon Tide (16ch)** (pop, 12 pistes) et **Pulse Engine (16ch)** (techno, 14 pistes). Chacun utilise autant de contrôles et d'effets que possible : l'Arpeggiator, la Modulation, les LFO, les Generators, les commandes d'effets et, en Authentic YM, les Digidrums, les échantillons DMA et les Chipdrums. Enregistrez-le sous un nom à vous pour garder vos modifications : le menu charge toujours le morceau d'origine. Dans l'application autonome, un projet qui contient du travail reste : le morceau s'ouvre dans un nouvel onglet tant qu'il en reste un ; sinon STYM2149 demande confirmation avant de le remplacer.
+File > Demo songs charge l'un de six morceaux de deux à quatre minutes, des fichiers de projet STYM2149 (.stym) intégrés à l'application, comme un projet entier (motifs, Song, instruments, échantillons et réglages), à écouter et à décortiquer dans le Tracker, le Piano Roll et la fenêtre Song :
+
+- **Authentic YM**, ce que joue la routine de replay 68000 :
+  - **Jade Lancer** (Authentic 3ch, ST / YM) : le YM seul, ses trois voix carrées, sans Digidrum ni DMA
+  - **Frost Moon** (Authentic 3ch, pop) : un morceau pur ST, les voix du YM et les Digidrums
+  - **Red Quartz** (Authentic 3ch, techno, STE) : avec la piste DMA
+  - **Binary Star** (Multi-PSG 2, ST+STE) : un STE joue la rythmique (basse, accords, kick DMA) et un ST les mélodies, deux Atari synchronisés par MIDI pour le Replay BIN
+- **Extended YM** :
+  - **Neon Tide (16ch)** (pop, 12 pistes)
+  - **Pulse Engine (16ch)** (techno, 14 pistes)
+
+Chacun utilise autant de contrôles et d'effets que possible : l'Arpeggiator, la Modulation, les LFO, les Generators, les commandes d'effets et, en Authentic YM, les Digidrums, les échantillons DMA et les Chipdrums. Enregistrez-le sous un nom à vous pour garder vos modifications : le menu charge toujours le morceau d'origine. Dans l'application autonome, un projet qui contient du travail reste : le morceau s'ouvre dans un nouvel onglet tant qu'il en reste un ; sinon STYM2149 demande confirmation avant de le remplacer.
 
 Les six morceaux sont de Pascal 'Indus' Nowak et placés sous licence Creative Commons BY-NC-SA 4.0 (`docs/demos/LICENSE.md`) : vous pouvez les partager et les adapter à des fins non commerciales, en le créditant et en partageant vos adaptations sous la même licence.
 
