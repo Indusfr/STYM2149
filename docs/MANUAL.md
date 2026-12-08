@@ -30,7 +30,7 @@ Notes in this manual marked **TO CONFIRM** describe points that have not been ve
 
 ### 1.1 Windows 10 or 11 (x64 or x86)
 
-Run `STYM2149-0.9.0-windows-setup.exe`. The same installer runs on 64-bit and on 32-bit Windows. It installs for all users and asks for administrator rights. It speaks English, French, German, Spanish, Portuguese (Brazil) and Italian, shows the licence (AGPLv3), and lets you choose the components, the plugins in two groups, 32-bit plugins and 64-bit plugins, each with VST2, VST3 and CLAP:
+Run `STYM2149-0.9.0-windows-setup.exe`. The same installer runs on 64-bit and on 32-bit Windows. It installs for all users and asks for administrator rights. It speaks English, French, German, Spanish, Portuguese and Italian, shows the licence (AGPLv3), and lets you choose the components, the plugins in two groups, 32-bit plugins and 64-bit plugins, each with VST2, VST3 and CLAP:
 
 | Component | Installed to |
 |---|---|
