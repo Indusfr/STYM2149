@@ -22,7 +22,7 @@ Le [manuel d'utilisation](docs/MANUAL.fr.md) explique l'installation et chaque f
 
 ## Installer
 
-La version 0.9.0 est la première version publique, pour Windows (x64, et x86 pour les hôtes 32 bits) et Linux (x64). macOS et l'AAX arrivent avec la 1.0.0. STYM2149, le STYM2149 Player et STYM2149 Synth ont chacun leur installateur et leurs paquets, et s'installent côte à côte.
+La version 0.9.0 est la première version publique, pour Windows (x64, et x86 pour les hôtes 32 bits), Linux (x64) et macOS 11 ou ultérieur (universel : Apple Silicon et Intel). L'AAX arrive avec la 1.0.0. STYM2149, le STYM2149 Player et STYM2149 Synth ont chacun leur installateur et leurs paquets, et s'installent côte à côte.
 
 ### Windows 10 ou 11 (x64 ou x86)
 
@@ -58,9 +58,29 @@ cd STYM2149-0.9.0-linux-x86_64
 ./install.sh --uninstall   # les supprime
 ```
 
+### macOS 11 ou ultérieur (Apple Silicon ou Intel)
+
+`STYM2149-macOS-universal.zip` contient les bundles, universels (arm64 et x86_64), construits et vérifiés sur les Mac de GitHub (auval, pluginval au niveau 10, clap-validator). Il n'y a pas d'installateur : copiez chaque bundle dans son dossier.
+
+| Bundle | Dossier |
+|---|---|
+| `STYM2149.component` (AU) | `~/Library/Audio/Plug-Ins/Components` |
+| `STYM2149.vst3` | `~/Library/Audio/Plug-Ins/VST3` |
+| `STYM2149.vst` (VST2) | `~/Library/Audio/Plug-Ins/VST` |
+| `STYM2149.clap` | `~/Library/Audio/Plug-Ins/CLAP` |
+| `STYM2149.app` (application autonome) | `/Applications` |
+
+Les bundles sont signés ad hoc mais pas notarisés. Avant le premier lancement, retirez la quarantaine que le téléchargement leur a mise, sinon macOS les dit endommagés :
+
+```sh
+xattr -dr com.apple.quarantine ~/Downloads/STYM2149-macOS
+```
+
+Faites ensuite relire ses plugins à votre hôte. Le zip contient aussi un bundle AAX, non signé pour Pro Tools, qui ne le charge pas.
+
 ### STYM2149 Player et STYM2149 Synth
 
-De la même façon : `STYM2149-Player-0.9.0-windows-x64-setup.exe` (ou le `.zip` portable) et `STYM2149-Synth-0.9.0-windows-x64-setup.exe` sous Windows ; les paquets `stym2149-player` et `stym2149-synth` (`.deb`, `.rpm`) ou leurs archives sous Linux. Détails dans le manuel, sections [1.4](docs/MANUAL.fr.md#14-stym2149-player) et [1.5](docs/MANUAL.fr.md#15-stym2149-synth).
+De la même façon : `STYM2149-Player-0.9.0-windows-x64-setup.exe` (ou le `.zip` portable) et `STYM2149-Synth-0.9.0-windows-x64-setup.exe` sous Windows ; les paquets `stym2149-player` et `stym2149-synth` (`.deb`, `.rpm`) ou leurs archives sous Linux ; `STYM2149-Player-macOS-universal.zip` et `STYM2149-Synth-macOS-universal.zip` sous macOS, installés comme ci-dessus. Détails dans le manuel, sections [1.4](docs/MANUAL.fr.md#14-stym2149-player) et [1.5](docs/MANUAL.fr.md#15-stym2149-synth).
 
 ## Construire
 
@@ -89,7 +109,7 @@ Paquets : `packaging/linux/make_tarball.sh`, `make_player_tarball.sh` et `make_s
 - [Manuel d'utilisation](docs/MANUAL.fr.md) ([English](docs/MANUAL.md))
 - [Guide d'architecture](docs/ARCHITECTURE.md) (en anglais), [format de fichier](docs/FILE_FORMAT.md) (en anglais), [contrôleurs MIDI](docs/CONTROLLERS.fr.md)
 - Manuels PDF : [français](docs/MANUAL.fr.pdf), [English](docs/MANUAL.pdf) ; pages man dans `docs/man`
-- [Comparatif avec ymVST, YM520, Plogue chipsounds et AYUNA](docs/comparison/comparison.fr.md), état au 7 décembre 2026 ([PDF](docs/comparison/comparison.fr.pdf) ; [English](docs/comparison/comparison.md))
+- [Comparatif avec ymVST, YM520, Plogue chipsounds et AYUNA](docs/comparison/comparison.fr.md), état au 8 décembre 2026 ([PDF](docs/comparison/comparison.fr.pdf) ; [English](docs/comparison/comparison.md))
 - [Journal des modifications](CHANGELOG.md)
 
 ## Licence

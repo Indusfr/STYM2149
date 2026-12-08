@@ -2,11 +2,12 @@
 
 Programming: Pascal 'Indus' Nowak (with Claude's help) — Copyright © 2026 Indus / PRISM. Licence: AGPLv3 (see LICENSE).
 
-Version 1.0.0 is kept for the complete release: Windows, macOS, Linux and AAX.
+Version 1.0.0 is kept for the complete release: Windows, macOS, Linux and AAX; macOS joined 0.9.0.
 
 ## [0.9.0] — unreleased (quality, installers, documentation)
 
 ### Added
+- **macOS**: STYM2149 (AU, VST3, VST2, CLAP, standalone application), STYM2149 Synth (AU, VST3, VST2, CLAP, application) and the STYM2149 Player (application and `stym2149-player-cli`) in 0.9.0, universal (arm64 and x86_64) for macOS 11 or later, built, checked (auval, pluginval level 10, clap-validator) and packaged, one zip per program, by the CI of this repository on GitHub's Macs; signed ad hoc, not notarised (manual, section 1.3). The tooltip languages go into each bundle. AAX stays for 1.0.0.
 - **STYM2149 Synth**: the Synth view of STYM2149 as an instrument of its own, VST3, VST2, CLAP, LV2 (Linux) and standalone application, sharing STYM2149's main window, engine, sounds and file formats; no Studio or Player view. It opens in the compact view, switched by its full box or Options > Compact view, an entry the Synth view of STYM2149 has too (off by default). Linux archive with install.sh in the CI; Windows installer (x64 plugins and application) and Linux .deb and .rpm packages. One Windows installer for STYM2149, STYM2149 Synth and the STYM2149 Player, `STYM2149-Suite-<version>-windows-setup.exe`, beside the three of their own.
 
 ### Changed

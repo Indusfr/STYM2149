@@ -22,7 +22,7 @@ The [user manual](docs/MANUAL.md) explains installation and every window.
 
 ## Install
 
-Version 0.9.0 is the first public build, for Windows (x64, and x86 for 32-bit hosts) and Linux (x64). macOS and AAX come with 1.0.0. STYM2149, the STYM2149 Player and STYM2149 Synth each have their installer and packages, and install side by side.
+Version 0.9.0 is the first public build, for Windows (x64, and x86 for 32-bit hosts), Linux (x64) and macOS 11 or later (universal: Apple Silicon and Intel). AAX comes with 1.0.0. STYM2149, the STYM2149 Player and STYM2149 Synth each have their installer and packages, and install side by side.
 
 ### Windows 10 or 11 (x64 or x86)
 
@@ -58,9 +58,29 @@ cd STYM2149-0.9.0-linux-x86_64
 ./install.sh --uninstall   # removes them
 ```
 
+### macOS 11 or later (Apple Silicon or Intel)
+
+`STYM2149-macOS-universal.zip` holds the bundles, universal (arm64 and x86_64), built and checked on GitHub's Macs (auval, pluginval at level 10, clap-validator). There is no installer: copy each bundle to its folder.
+
+| Bundle | Folder |
+|---|---|
+| `STYM2149.component` (AU) | `~/Library/Audio/Plug-Ins/Components` |
+| `STYM2149.vst3` | `~/Library/Audio/Plug-Ins/VST3` |
+| `STYM2149.vst` (VST2) | `~/Library/Audio/Plug-Ins/VST` |
+| `STYM2149.clap` | `~/Library/Audio/Plug-Ins/CLAP` |
+| `STYM2149.app` (standalone application) | `/Applications` |
+
+The bundles are signed ad hoc but not notarised. Before the first start, remove the quarantine that the download put on them, otherwise macOS says that they are damaged:
+
+```sh
+xattr -dr com.apple.quarantine ~/Downloads/STYM2149-macOS
+```
+
+Then let your host rescan its plugins. The zip also holds an AAX bundle, not signed for Pro Tools, which does not load it.
+
 ### STYM2149 Player and STYM2149 Synth
 
-The same way: `STYM2149-Player-0.9.0-windows-x64-setup.exe` (or the portable `.zip`) and `STYM2149-Synth-0.9.0-windows-x64-setup.exe` on Windows; the `stym2149-player` and `stym2149-synth` packages (`.deb`, `.rpm`) or their archives on Linux. Details in the manual, sections [1.4](docs/MANUAL.md#14-stym2149-player) and [1.5](docs/MANUAL.md#15-stym2149-synth).
+The same way: `STYM2149-Player-0.9.0-windows-x64-setup.exe` (or the portable `.zip`) and `STYM2149-Synth-0.9.0-windows-x64-setup.exe` on Windows; the `stym2149-player` and `stym2149-synth` packages (`.deb`, `.rpm`) or their archives on Linux; `STYM2149-Player-macOS-universal.zip` and `STYM2149-Synth-macOS-universal.zip` on macOS, installed as above. Details in the manual, sections [1.4](docs/MANUAL.md#14-stym2149-player) and [1.5](docs/MANUAL.md#15-stym2149-synth).
 
 ## Build
 
@@ -89,7 +109,7 @@ Packages: `packaging/linux/make_tarball.sh`, `make_player_tarball.sh` and `make_
 - [User manual](docs/MANUAL.md) ([français](docs/MANUAL.fr.md))
 - [Architecture guide](docs/ARCHITECTURE.md), [file format](docs/FILE_FORMAT.md), [MIDI controllers](docs/CONTROLLERS.md) ([français](docs/CONTROLLERS.fr.md))
 - PDF manuals: [English](docs/MANUAL.pdf), [français](docs/MANUAL.fr.pdf); man pages in `docs/man`
-- [Comparison with ymVST, YM520, Plogue chipsounds and AYUNA](docs/comparison/comparison.md), as of 7 December 2026 ([PDF](docs/comparison/comparison.pdf); [français](docs/comparison/comparison.fr.md))
+- [Comparison with ymVST, YM520, Plogue chipsounds and AYUNA](docs/comparison/comparison.md), as of 8 December 2026 ([PDF](docs/comparison/comparison.pdf); [français](docs/comparison/comparison.fr.md))
 - [Changelog](CHANGELOG.md)
 
 ## Licence

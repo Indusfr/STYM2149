@@ -239,7 +239,10 @@ clap_juce_extensions_plugin(TARGET STYM2149
 
 # The Assets folder: copied beside each product's artefacts, <base>_artefacts/<config>/Assets, where the
 # installers, archives and packages take it (packaging/); on macOS also into each bundle's Contents/Resources/Assets,
-# where the plugin finds it when no installer put it in /Library/Application Support (DataFolders.cpp).
+# where the plugin finds it when no installer put it in /Library/Application Support (DataFolders.cpp). The tooltip
+# languages (languages/*.po) go into Contents/Resources/Languages the same way: the macOS packages are zips of bundles,
+# with no installer to put them in /Library/Application Support.
+file(GLOB STYM_LANGUAGE_FILES CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/languages/*.po")
 foreach(base IN ITEMS STYM2149 STYM2149Player STYM2149Synth)
   if(TARGET ${base})
     set(_dest "${CMAKE_CURRENT_BINARY_DIR}/${base}_artefacts/$<CONFIG>/Assets")
@@ -253,6 +256,9 @@ foreach(base IN ITEMS STYM2149 STYM2149Player STYM2149Synth)
           add_custom_command(TARGET ${base}_${fmt} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_directory "${STYM_ASSETS_DIR}"
                     "$<TARGET_BUNDLE_CONTENT_DIR:${base}_${fmt}>/Resources/Assets"
+            COMMAND ${CMAKE_COMMAND} -E make_directory "$<TARGET_BUNDLE_CONTENT_DIR:${base}_${fmt}>/Resources/Languages"
+            COMMAND ${CMAKE_COMMAND} -E copy ${STYM_LANGUAGE_FILES}
+                    "$<TARGET_BUNDLE_CONTENT_DIR:${base}_${fmt}>/Resources/Languages"
             VERBATIM)
         endif()
       endforeach()
