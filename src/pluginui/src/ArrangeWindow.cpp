@@ -2391,6 +2391,23 @@ void ArrangeWindow::stripMenu(int item, gemui::Point at) {
         refresh();
     };
     list.push_back(std::move(rm));
+    // The loop point on this entry (Indus, 07/12/2026 22:02), as the Song window's menu: set, or cleared where
+    // it is already.
+    MenuItem lp;
+    const bool here = entry >= 0 && song.entries[size_t(entry)].restart && song.restartIndex() == entry;
+    lp.label = here ? "Clear loop point" : "Set loop point";
+    if (entry < 0) {
+        lp.disabled = true;
+        lp.why = "No entry of the Song here";
+    } else if (song.entries[size_t(entry)].kind == ymseq::SongKind::Loop) {
+        lp.disabled = true;
+        lp.why = "A loop entry cannot be the loop point";
+    } else lp.pick = [this, entry] {
+        m_.song_.edit([entry](ymseq::Song& s) { s.toggleRestart(entry); });
+        seenSong_ = m_.extras_.seq.song;
+        refresh();
+    };
+    list.push_back(std::move(lp));
     list.push_back(MenuItem::separatorItem());
     MenuItem one;
     one.label = "Loop this entry";

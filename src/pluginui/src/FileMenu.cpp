@@ -75,6 +75,35 @@ using plugin::Track;
 using namespace filetext;
 
 namespace {
+// Colours of the tracks of an import (Indus, 07/12/2026 22:04): the tracks that patterns `first` to
+// `first + n - 1` of `pats` fill take the colours of the palette drawn at random, none twice while the palette has some
+// left (16 tracks at least of other colours, so the three voices of each chip too). The draw is seeded with `seed`
+// (the file's name or the tune's title): the same file, the same colours. With `others`, the tracks the import leaves
+// empty lose theirs.
+void importTrackColors(std::array<uint8_t, plugin::kTracks>& colors, const std::vector<ymseq::Pattern>& pats, int first,
+                       int n, std::string_view seed, bool others) {
+    uint32_t x = 2166136261u;
+    for (const char c : seed) x = (x ^ uint8_t(c)) * 16777619u;
+    if (!x) x = 1;
+    auto draw = [&x] {  // xorshift32: the same draws on every platform
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        return x;
+    };
+    std::array<uint8_t, plugin::kTrackColors> palette{};
+    for (int k = 0; k < plugin::kTrackColors; ++k) palette[size_t(k)] = uint8_t(k + 1);
+    for (int k = plugin::kTrackColors - 1; k > 0; --k) std::swap(palette[size_t(k)], palette[draw() % uint32_t(k + 1)]);
+    int next = 0;
+    for (int t = 0; t < plugin::kTracks; ++t) {
+        bool filled = false;
+        for (int k = first; k < first + n && k < int(pats.size()) && !filled; ++k)
+            filled = !pats[size_t(k)].lane(t).empty();
+        if (filled) colors[size_t(t)] = palette[size_t(next++ % plugin::kTrackColors)];
+        else if (others) colors[size_t(t)] = 0;
+    }
+}
+
 // Why a subsong was not put with the first one (appendRegisterImport's reason), as a sentence.
 std::string appendRefusal(const std::string& why) {
     static const std::pair<const char*, const char*> kSentences[] = {
@@ -512,6 +541,11 @@ void MainWindow::applyMidiImport(const ymseq::Project& p, const plugin::MidiImpo
             if (r.on[size_t(t)]) s.seq.tracks[size_t(t)].length = p.tracks[size_t(t)].length;
         s.seq.used |= p.used;
         if (r.song) s.seq.song = p.song;
+        // Colours of the tracks filled: those of the tracks imported only.
+        std::array<uint8_t, plugin::kTracks> colors = s.trackColors;
+        importTrackColors(colors, p.patterns, r.first, r.patterns, fileName, false);
+        for (int t = 0; t < plugin::kTracks; ++t)
+            if (r.on[size_t(t)]) s.trackColors[size_t(t)] = colors[size_t(t)];
         s.seq.viewBank = r.first / ymseq::kBankSize;
         changed = s.seq.select(r.first, play);
     });
@@ -768,6 +802,7 @@ void MainWindow::applyXmImport(const plugin::NonParamState& x, const plugin::XmI
         for (int k = 0; k < m.patterns; ++k) s.seq.patterns[size_t(k)] = x.seq.patterns[size_t(k)];
         s.seq.used |= x.seq.used;
         s.seq.song = x.seq.song;
+        importTrackColors(s.trackColors, x.seq.patterns, 0, m.patterns, fileName, true);
         // The instruments replaced, not added to (Indus, 06/12/2026 03:32): those past the module's emptied.
         for (int k = m.instruments, n = usedInstruments(s); k < n; ++k) s.instruments[size_t(k)] = plugin::Instrument{};
         for (int k = 0; k < m.instruments; ++k) {
@@ -1613,6 +1648,7 @@ void MainWindow::commitRegisterImport(const plugin::NonParamState& x, const plug
         s.seq.used |= x.seq.used;
         if (m.songs > 1) s.seq.setSongs(x.seq.allSongs(), x.seq.songIndex);  // a Song per subsong
         else s.seq.song = x.seq.song;
+        importTrackColors(s.trackColors, x.seq.patterns, 0, m.patterns, m.title, true);
         // The instruments replaced, not added to those of the import before (Indus, 06/12/2026 03:32): those
         // past the tune's emptied.
         for (int k = 0, n = std::max(m.instruments, usedInstruments(s)); k < n; ++k)

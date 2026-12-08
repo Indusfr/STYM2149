@@ -208,6 +208,7 @@ struct UndoEntry {
     std::vector<ymseq::Pattern> patterns;  // Import: patterns 0 to index-1; Grid: all of them
     std::bitset<ymseq::kPatterns> used;    // Import: created patterns
     std::array<int, ymseq::kTracks> lengths{};  // Grid, Import: own lengths of the tracks (TrackSeq::length)
+    std::array<uint8_t, plugin::kTracks> trackColors{};  // Import: the colours of the tracks
     int current = 0;                       // Import: current pattern; Song, Grid: current Song
     // Import XM: instruments and DMA slots 0 to slots-1, sequencer rate (timing, speed).
     bool xm = false;

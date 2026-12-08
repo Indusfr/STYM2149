@@ -10,6 +10,7 @@
 #include <string>
 #include <vector>
 
+#include "gemui/Menu.h"
 #include "gemui/Widget.h"
 #include "ymseq/Project.h"
 
@@ -58,7 +59,8 @@ public:
     int width() const;  // kW for the Song, kSessionW for the Session
     // Reads the Song and the entry played through `w`: the Tracker, or the Piano Roll.
     explicit TrackerOrder(OrderHost& w) : w_(w) {}
-    // Draws the entries, a click jumps to one (TrackerWindow::jumpEntry), the wheel scrolls the list.
+    // Draws the entries; a click opens an entry's menu, Ctrl+click jumps to it (TrackerWindow::jumpEntry);
+    // the wheel scrolls the list.
     void paint(gemui::Painter& p) override;
     bool acceptsMouse() const noexcept override { return true; }
     void mouseDown(const gemui::MouseEvent& e) override;
@@ -87,6 +89,9 @@ public:
     // A column's clip launched, as a click on its square (with Merge Digi, the Digidrum track merged into it too;
     // both stopped when neither has notes there): the click and the grid controller.
     void launchColumn(int track, int pat);
+    // The menu of the entry at a point, or of the line after the last one (Indus, 07/12/2026 22:08).
+    void entryMenu(gemui::Point at);
+    std::vector<gemui::MenuItem> insertItems(int after);  // New pattern, then those created, inserted after `after`
 
 private:
     OrderHost& w_;

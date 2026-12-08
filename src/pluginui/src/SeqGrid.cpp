@@ -73,6 +73,7 @@ namespace {
 constexpr Color kQtr = rgb(0xE8, 0xE8, 0xE8), kOffsc = rgb(0x9C, 0x9C, 0x9C), kOffscQtr = rgb(0x8A, 0x8A, 0x8A),
                 kOffscPlay = rgb(0x00, 0x6B, 0x00), kOffscOncPlay = rgb(0x00, 0x33, 0x00),
                 kSelBg = rgb(0xBF, 0xE8, 0xBF), kOncPlay = rgb(0x00, 0x55, 0x00), kGhost = rgb(0x8C, 0x8C, 0x8C),
+                kGhostMuted = rgb(0xC8, 0xC8, 0xC8),
                 kStepNum = rgb(0x60, 0x60, 0x60), kVolPlayBar = rgb(0x00, 0x44, 0x00);
 // Label out of scale (.rl.dis, white at opacity .45 on black).
 constexpr Color kLabelDis = rgb(0x73, 0x73, 0x73);
@@ -808,6 +809,7 @@ void SeqGrid::refresh() {
             if (!on && !held && !drum_) {  // beside the current pattern too (16/11/2026)
                 const Ghost& g = ghosts_[size_t(c)][size_t(r)];
                 nc.ghost = g.on;
+                nc.gmute = g.on && !heard(g.track);
                 nc.gstart = g.on && g.start;
                 nc.gend = g.on && g.end;
             }
@@ -973,6 +975,16 @@ void SeqGrid::refresh() {
     }
     repaint();
     if (w_.ses().overview) w_.overMap_.repaint();  // the overview follows the grid (refreshOverview)
+}
+
+bool SeqGrid::heard(int track) const {
+    if (track < 0) return true;
+    const MainWindow& m = w_.m_;
+    if (m.iv(track, plugin::Track::Mute) != 0) return false;
+    if (m.iv(track, plugin::Track::Solo) != 0) return true;
+    for (int j = 0; j < m.voices(); ++j)
+        if (m.iv(j, plugin::Track::Solo) != 0) return false;
+    return true;
 }
 
 template <class Sides>
@@ -1477,7 +1489,7 @@ void SeqGrid::paintNoteCell(Painter& p, const Rect& r, const NoteCell& c, bool p
         Rect g{r.x, r.y + 2, r.w, r.h - 4};
         if (c.gstart) g = {g.x + 1, g.y, g.w - 1, g.h};
         if (c.gend) g = {g.x, g.y, g.w - 1, g.h};
-        p.fill(g, kGhost);
+        p.fill(g, c.gmute ? kGhostMuted : kGhost);  // a track not heard: paler
         p.fill({g.x, g.y, g.w, 1}, colors::kWhite);
         p.fill({g.x, g.bottom() - 1, g.w, 1}, colors::kWhite);
         if (c.gstart) p.fill({g.x, g.y, 1, g.h}, colors::kWhite);

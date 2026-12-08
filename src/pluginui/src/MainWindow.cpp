@@ -6194,6 +6194,7 @@ UndoEntry MainWindow::undoEntryLike(const UndoEntry& e) const {
         u.songs = extras_.seq.allSongs();  // every Song: an import of several subsongs replaces them
         u.songAt = extras_.seq.songIndex;
         for (int t = 0; t < ymseq::kTracks; ++t) u.lengths[size_t(t)] = extras_.seq.tracks[size_t(t)].length;
+        u.trackColors = extras_.trackColors;
         for (int t = 0; t < plugin::kTracks; ++t) {
             u.params.push_back(host_.param(paramIndex(t, Track::On)));
             u.params.push_back(host_.param(paramIndex(t, Track::Generator)));
@@ -6400,6 +6401,7 @@ void MainWindow::applyUndoEntry(const UndoEntry& e) {
             if (!d.songs.empty()) s.seq.setSongs(d.songs, d.songAt);
             else s.seq.song = d.song;
             for (int t = 0; t < ymseq::kTracks; ++t) s.seq.tracks[size_t(t)].length = d.lengths[size_t(t)];
+            s.trackColors = d.trackColors;
             s.seq.viewBank = d.current / ymseq::kBankSize;
             changed = s.seq.select(d.current, play);
             if (!d.xm && !d.registers) return;

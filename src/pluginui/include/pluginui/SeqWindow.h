@@ -32,6 +32,7 @@
 #include "pluginui/Session.h"
 #include "pluginui/ToolBar.h"
 #include "pluginui/KeysPanel.h"
+#include "pluginui/MixerWindow.h"
 #include "pluginui/Widgets.h"
 #include "ymseq/Edit.h"
 
@@ -283,6 +284,7 @@ private:
         bool on = false, held = false, nend = false, rz = false, mute = false, psel = false, offsc = false,
              sel = false, cur = false, qtr = false, bar = false, dead = false, nope = false;
         bool ghost = false, gstart = false, gend = false;
+        bool gmute = false;  // the ghost's track is not heard (its M, or the S of others): paler
         bool host = false, hstart = false, hend = false;  // a note the host plays there, its first, last step
         // Step of a note the selection box takes, its first and its last step: one green frame round the whole note.
         bool boxed = false, boxFirst = false, boxLast = false;
@@ -382,6 +384,7 @@ private:
         bool on = false, start = false, end = false;
         int8_t track = -1;  // the track it comes from (Alt+click opens it)
     };
+    bool heard(int track) const;  // not muted, and soloed when some track is
     std::vector<std::array<Ghost, kMaxRows>> ghosts_ = std::vector<std::array<Ghost, kMaxRows>>(kBuiltCols);
 
     // Selections (selA, selB, selRow, rectSel, noteSel) and gestures in progress (moving, sizing, paint, rightSel); the
@@ -980,7 +983,7 @@ private:
     TransportRow transportRow() {
         return {play_,    pause_,   rec_,     loop_,    start_,   prev_,    next_,     tbarSep_,
                 metro_,   launch_,  labLaunch_, labTrack_, trackSel_, insOpen_, insNum_, labBank_,
-                bankPrev_, banks_,  bankNext_,  labPattern_, pats_};
+                bankPrev_, banks_,  bankNext_,  labPattern_, pats_,  &mute_,  &solo_};
     }
     // Partial refreshes called by refresh(): the controls of rows 1 to 4, the transport, the pattern and bank buttons,
     // the clipboard buttons.
@@ -1198,6 +1201,10 @@ private:
     // Track edited, between Launch and Bank (Indus, 28/10/2026 10:31): its name; the menu lists the tracks.
     gemui::Label labTrack_{"Track"};
     gemui::Button trackSel_;
+    // M and S of the track edited (Indus, 08/12/2026 03:23): the Mute and Solo of the Mixer, with its Ctrl and
+    // Alt clicks and F9, F10 as in the Tracker.
+    MixButton mute_{"M"}, solo_{"S"};
+    void pressMix(bool solo, gemui::Modifiers mods);
     gemui::Label labBank_{"Bank"}, labPattern_{"Pattern"};
     std::array<gemui::Button, ymseq::kBankGroup> banks_;  // the banks of the group shown
     gemui::Button bankPrev_{"<"}, bankNext_{">"};          // the group before, after

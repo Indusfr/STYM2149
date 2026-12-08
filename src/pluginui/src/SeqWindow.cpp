@@ -179,7 +179,8 @@ void SeqWindow::build() {
             {&scaleSel_, "scaleSel"}, {&scaleSnap_, "scaleSnap"}, {&sig_, "seqSig"}, {&reso_, "seqReso"},
             {&fig_, "seqFig"}, {&chord_, "seqChord"}, {&poly_, "seqPolySel"}, {&ghost_, "seqGhost"},
             {&over_, "seqOver"}, {&play_, "trPlay"}, {&pause_, "trPause"}, {&rec_, "trRec"}, {&loop_, "trLoop"}, {&metro_, "seqMetro"},
-            {&launch_, "seqLaunch"}, {&trackSel_, "seqTrack"}, {&scroll_, "seqScroll"}})
+            {&launch_, "seqLaunch"}, {&trackSel_, "seqTrack"}, {&mute_, "seqMute"}, {&solo_, "seqSolo"},
+            {&scroll_, "seqScroll"}})
         w->setId(id);
     // Banks and Patterns: learnt keys replace the default ones of Launch (C2 to B2).
     for (int i = 0; i < ymseq::kBankGroup; ++i) banks_[size_t(i)].setId(std::string("seqBank") + char('A' + i));
@@ -333,6 +334,15 @@ void SeqWindow::build() {
     trackSel_.setRaw(true);  // a name the user gives, or the chip's
     trackSel_.setMinWidth(40);
     trackSel_.setTip("Track edited: the one the grid shows and the main window's tabs choose");
+    // M and S of the track edited, as small as the Tracker's.
+    for (gemui::Button* b : {&mute_, &solo_}) {
+        add(*b);
+        b->setPx(16);
+        b->setPadding(0, 0);
+        b->setMinWidth(18);
+    }
+    mute_.setTip("Mute the track, as in the Mixer (F9; Alt+click: every track)");
+    solo_.setTip("Solo the track, as in the Mixer (F10; Ctrl+click: this one alone; Alt+click: every track)");
     // The track's instrument between Track and Bank (Indus, 01/11/2026 20:21 and 20:43), as at the bottom of
     // the GENERATOR frame: the Instruments window, and the number, whose menu loads an instrument into the
     // track or opens the window. The name is in the menu: the row has no room for its 16 characters.
@@ -635,6 +645,10 @@ void SeqWindow::wire() {
     // The tracks of the mode, each with its generator; the one picked is edited, as a click on its tab does.
     trackSel_.setPopup(true);  // a GEM pop-up button, with its shadow
     trackSel_.onClick = [this] { popup(trackSel_, m_.trackItems(), cur()); };
+    mute_.onPress = [this](gemui::Modifiers mods) { pressMix(false, mods); };
+    solo_.onPress = [this](gemui::Modifiers mods) { pressMix(true, mods); };
+    mute_.onClick = [this] { pressMix(false, {}); };  // a press by keyboard or by a test
+    solo_.onClick = [this] { pressMix(true, {}); };
     launch_.onClick = [this] {
         ses().launch = !ses().launch;
         m_.pushCapture();  // the keys go to the editor rather than to the engine
@@ -2336,7 +2350,17 @@ void SeqWindow::refreshClips() {
     clips_[2].setEnabled(c.paste);
 }
 
+// M or S of the track edited: the Mixer's press, with its undo step and its Ctrl and Alt.
+void SeqWindow::pressMix(bool solo, gemui::Modifiers mods) {
+    m_.mixer().pressMs(cur(), solo ? plugin::Track::Solo : plugin::Track::Mute, mods);
+    m_.mixer().sweeping_ = false;  // no sweep along a row here
+    refreshTransport();
+    grid_.refresh();
+}
+
 void SeqWindow::refreshTransport() {
+    mute_.setOn(m_.iv(cur(), plugin::Track::Mute) != 0);
+    solo_.setOn(m_.iv(cur(), plugin::Track::Solo) != 0);
     // refreshTbars: Play becomes Stop during playback; in Host sync, the host drives the transport.
     const ymengine::GlobalParams& g = st().global;
     const bool host = m_.seqClock() == ymengine::SeqClock::Host;
@@ -2377,10 +2401,21 @@ void SeqWindow::refreshPatterns() {
     const ymseq::Project& p = proj();
     bankTexts();
     const int first = p.viewBank / ymseq::kBankGroup * ymseq::kBankGroup;
+    // The small square of an occupied pattern, and of a bank holding one (Indus, 08/12/2026 04:36).
+    const auto occupied = [&p](int idx) {
+        if (idx < 0 || idx >= ymseq::kPatterns || !p.used.test(size_t(idx))) return false;
+        const ymseq::Pattern& pt = p.patterns[size_t(idx)];
+        for (const ymseq::LanePtr& l : pt.lanes)  // the shared empty track skipped without a comparison
+            if (l && l != ymseq::emptyLane() && !l->empty()) return true;
+        return std::any_of(pt.bpm.begin(), pt.bpm.end(), [](uint8_t v) { return v != 0; });
+    };
     for (int i = 0; i < ymseq::kBankGroup; ++i) {
         const int b = first + i;
         banks_[size_t(i)].setOn(b == p.viewBank);
         banks_[size_t(i)].setPending(p.current / ymseq::kBankSize == b && b != p.viewBank);
+        bool any = false;
+        for (int k = 0; k < ymseq::kBankSize && !any; ++k) any = occupied(b * ymseq::kBankSize + k);
+        banks_[size_t(i)].setMarked(any);
     }
     // The group holding the current pattern, when another is shown: its arrow dotted.
     const int curGroup = p.current / ymseq::kBankSize / ymseq::kBankGroup, group = first / ymseq::kBankGroup;
@@ -2392,6 +2427,7 @@ void SeqWindow::refreshPatterns() {
         const int idx = p.viewBank * ymseq::kBankSize + i;
         pats_[size_t(i)].setOn(idx == p.current);
         pats_[size_t(i)].setPending(idx == p.pending);
+        pats_[size_t(i)].setMarked(occupied(idx));
         gemui::Color tint{};
         // The colour read before the call: the order in which a call's arguments are worked out is not fixed, and
         // GCC passed the colour before patternTint wrote it, so every coloured pattern came out black.
@@ -2911,6 +2947,10 @@ void SeqWindow::stepPattern(int by) {
 }
 
 bool SeqWindow::shortcutKey(const gemui::KeyEvent& e) {
+    if (e.key == Key::Function && (e.code == 9 || e.code == 10) && !e.mods.ctrl && !e.mods.alt) {
+        pressMix(e.code == 10, {});  // F9 Mute, F10 Solo of the mixer, as in the Tracker
+        return true;
+    }
     // Indus, 12/11/2026 18:13, as in the Tracker: Alt+Q and Alt+A transpose by a semitone (Shift: an octave)
     // the rectangle, the notes selected or the note under the cursor; ^Up and ^Down pick the previous or next pattern.
     if (e.mods.ctrl && !e.mods.shift && !e.mods.alt && (e.key == Key::Up || e.key == Key::Down)) {
@@ -4270,7 +4310,8 @@ const gemui::Widget* SeqWindow::widgetOf(std::string_view id) const {
         {"seqReso", &reso_},      {"seqFig", &fig_},      {"seqChord", &chord_},    {"seqPolySel", &poly_},
         {"seqGhost", &ghost_},  {"seqKeys", &keysBtn_}, {"seqKbd", &keys_.kbd}, {"seqPads", &keys_.pads}, {"seqKbdOctDown", &keys_.octDown}, {"seqKbdOctUp", &keys_.octUp}, {"seqKbdOctv", &keys_.octv}, {"seqKbdLatch", &keys_.latch}, {"seqKbdLayer", &keys_.layer}, {"seqKbdMap", &keys_.kbdMap},    {"seqOver", &over_},    {"trPlay", &play_}, {"trPause", &pause_}, {"trRec", &rec_},
         {"trLoop", &loop_},       {"seqMetro", &metro_},  {"seqLaunch", &launch_}, {"overMap", &overMap_},
-        {"seqTrack", &trackSel_}, {"seqInsOpen", &insOpen_}, {"seqInsNum", &insNum_},
+        {"seqTrack", &trackSel_}, {"seqMute", &mute_},  {"seqSolo", &solo_},
+        {"seqInsOpen", &insOpen_}, {"seqInsNum", &insNum_},
         {"bpmVal", &bpmv_},       {"swingVal", &swingv_}, {"seqScroll", &scroll_},
         {"seqClipLaunch", &clipLaunch_}, {"seqClipStop", &clipStop_}, {"seqClipRec", &clipRec_},
     };

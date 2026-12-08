@@ -68,6 +68,9 @@ struct TransportRow {
     gemui::Button& bankNext;
     gemui::Label& labPattern;
     std::span<gemui::Button> pats;  // the pattern buttons of the bank (1 to 8)
+    // M and S of the track, right after its button (the Piano Roll, Indus 08/12/2026 03:23); none: nullptr.
+    gemui::Button* mute = nullptr;
+    gemui::Button* solo = nullptr;
 };
 double placeTransportRow(const TransportRow& r, double x, double y, double width, bool nav, double trackW,
                          const std::string& curName);

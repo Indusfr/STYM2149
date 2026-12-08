@@ -377,6 +377,8 @@ private:
     int strips() const noexcept;  // strips shown: the number of tracks of the mode (NVOICES)
     friend class SessionWindow;  // M and S of its columns
     friend class SurfaceLink;    // M and S of a Mackie Control surface
+    friend class SeqWindow;      // M and S of the Piano Roll
+    friend class TrackerWindow;  // the same on the Tracker's transport row
     void pushUndo();              // pushes one mixer step (UndoEntry::Kind::Mix) before a change (pushMixUndo)
     void pushTrackUndo(int track);  // fader of a chip channel: its Volume, a setting of the track
     void setInsert(int track, double percent);  // the Insert, a setting of the track's sound

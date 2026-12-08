@@ -116,8 +116,15 @@ double placeTransportRow(const TransportRow& r, double x, double y, double w, bo
     r.insNum.setMinWidth(std::max(40.0, r.insNum.widthFor("127")));
     std::vector<FlexItem> rt = {{nullptr, tbarW, 38}, btn(r.metro, 14), lab(r.labLaunch, 14), btn(r.launch),
                                 lab(r.labTrack, 14), btn(r.trackSel)};
-    if (!nav) rt.push_back(btn(r.insOpen, 14));
-    rt.push_back(btn(r.insNum, nav ? 14 : 0));
+    // M over S of the track, in a column as wide as one of them, 2 px apart: placed by hand below.
+    constexpr double kMsW = 18, kMsH = 18;
+    const size_t msAt = rt.size();
+    if (r.mute && r.solo) rt.push_back({nullptr, kMsW, 2 * kMsH + 2});
+    const size_t insAt = rt.size();
+    // After M and S, the instrument 8 px away only: the row keeps its room.
+    const double insMargin = r.mute && r.solo ? 0 : 14;
+    if (!nav) rt.push_back(btn(r.insOpen, insMargin));
+    rt.push_back(btn(r.insNum, nav ? insMargin : 0));
     const size_t bankAt = rt.size();  // Bank's label, its buttons, Pattern's label, its buttons
     rt.insert(rt.end(), {lab(r.labBank), {nullptr, banksW, 31}, lab(r.labPattern, 8), {nullptr, patsW, 31}});
     rt[bankAt].autoMargin = true;
@@ -133,7 +140,7 @@ double placeTransportRow(const TransportRow& r, double x, double y, double w, bo
         return sum;
     };
     if (rowWidth() > w)
-        for (size_t i : {size_t(1), size_t(2), size_t(4), size_t(6)}) rt[i].marginLeft = 8;
+        for (size_t i : {size_t(1), size_t(2), size_t(4), insAt}) rt[i].marginLeft = std::min(rt[i].marginLeft, 8.0);
     rt[kTrackSel].width = std::max(r.trackSel.widthFor(""), trackW - std::max(0.0, rowWidth() - w));
     r.trackSel.setText(fitName(r.trackSel, curName, rt[kTrackSel].width));
     const double th = flexRow(x, y, w, rt);
@@ -152,6 +159,11 @@ double placeTransportRow(const TransportRow& r, double x, double y, double w, bo
             b->setBox({bx, by, kArrowW, 38});
             bx += kArrowW + 6;
         }
+    }
+    if (r.mute && r.solo) {
+        const gemui::Box ms = rt[msAt].box;
+        r.mute->setBox({ms.x, ms.y, kMsW, kMsH});
+        r.solo->setBox({ms.x, ms.y + kMsH + 2, kMsW, kMsH});
     }
     bx = rt[bankAt + 1].box.x;
     std::vector<gemui::Button*> row{&r.bankPrev};

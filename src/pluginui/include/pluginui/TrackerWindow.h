@@ -30,6 +30,7 @@
 #include "pluginui/Session.h"
 #include "pluginui/ToolBar.h"
 #include "pluginui/KeysPanel.h"
+#include "pluginui/MixerWindow.h"
 #include "pluginui/Widgets.h"
 #include "ymseq/Edit.h"
 #include "ymseq/Song.h"
@@ -186,6 +187,7 @@ public:
     std::optional<gemui::Rect> rectOf(std::string_view id) const;
     const TrackerGrid& grid() const noexcept { return grid_; }
     const TrackerOrder& order() const noexcept { return order_; }
+    TrackerOrder& order() noexcept { return order_; }  // tests
     void keysMod(int v) { keys_.kbd.setMod(v); }  // modulation wheel 0-127 drawn on the keys panel
     void keysBend(int v) { keys_.kbd.setBend(v); }  // pitch bend wheel -8192 to 8191 drawn there
     // The keys panel under the grid (tests).
@@ -448,6 +450,10 @@ public:
     // Settings > Tracker cursor Fixed (Indus, 13/11/2026 05:12): the cursor (the line played, with Follow)
     // stays in the middle of the lines, which scroll under it; above the first line and below the last, empty lines.
     bool fixedCursor() const;
+    // Centered: the loop's line that line s of track t repeats past its own length, -1 none; editRow, the
+    // line an edit at the cursor writes.
+    int repeatOf(int t, int s) const noexcept;
+    int editRow() const noexcept;
     bool toolbarShown() const;
     ToolBar& toolbar() noexcept { return toolbar_; }
     gemui::Button& followButton() noexcept { return follow_; }  // its menu (tests, captures)
@@ -498,7 +504,7 @@ private:
     TransportRow transportRow() {
         return {play_,    pause_,   rec_,     loop_,    start_,   prev_,    next_,     tbarSep_,
                 metro_,   launch_,  labLaunch_, labTrack_, trackSel_, insOpen_, insNum_, labBank_,
-                bankPrev_, banks_,  bankNext_,  labPattern_, pats_};
+                bankPrev_, banks_,  bankNext_,  labPattern_, pats_,  &rowMute_, &rowSolo_};
     }
     void refreshBar(bool layOut = true);  // layOut false: the caller lays the window out
     void mirror(gemui::Button& mine, gemui::Button& seq);  // a control of the Piano Roll's on its model
@@ -579,6 +585,8 @@ private:
         trOctUp_{"Oct+"};
     gemui::Button play_, pause_, rec_, loop_, start_, prev_, next_, metro_, trackSel_, insOpen_{"Instrument"}, insNum_,
         scaleRoot_, scaleSel_, scaleSnap_{"Snap"}, sig_, reso_, fig_, chord_, poly_;
+    // M and S of the cursor's track on the transport row, the Piano Roll's, so that the two rows stay one.
+    MixButton rowMute_{"M"}, rowSolo_{"S"};
     gemui::Label labSteps_{"Steps"}, labTrack_{"Track"}, labScale_{"Scale"}, labSig_{"Signature"},
         labReso_{"Resolution"}, labNote_{"Note"}, labChord_{"Chord"}, labPoly_{"Voicing"}, labBank_{"Bank"},
         labPattern_{"Pattern"};

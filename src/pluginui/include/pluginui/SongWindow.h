@@ -180,6 +180,7 @@ private:
     friend class TrackerWindow;
     friend class ArrangeWindow;
     friend class ArrangeView;
+    friend class TrackerOrder;  // the menu of its entries
 
     // The Song edited (the current one of the project's Songs) and the session.
     const ymseq::Song& song() const noexcept;

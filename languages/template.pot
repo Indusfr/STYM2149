@@ -631,6 +631,9 @@ msgstr ""
 msgid "Click: fold this Loop, a bracket with the times its entries play"
 msgstr ""
 
+msgid "Click: its menu (edit, insert, repeats, loop point...)"
+msgstr ""
+
 msgid "Click: jump to it"
 msgstr ""
 
@@ -785,6 +788,9 @@ msgid "Crossover between the mid and the high bands"
 msgstr ""
 
 msgid "Ctrl+click patches to select them"
+msgstr ""
+
+msgid "Ctrl+click: jump to it"
 msgstr ""
 
 msgid "Curve (16 to 64 channels): Up, Down and the shapes of the CRV row but Period, from this step to the next command of its kind"
@@ -2374,6 +2380,9 @@ msgstr ""
 msgid "Mute the track, as in the Mixer (F9)"
 msgstr ""
 
+msgid "Mute the track, as in the Mixer (F9; Alt+click: every track)"
+msgstr ""
+
 msgid "Mute the whole PSG"
 msgstr ""
 
@@ -3229,6 +3238,9 @@ msgstr ""
 msgid "Renumber the instruments from 1 without gaps; the INS rows and the tracks follow (one undo step)"
 msgstr ""
 
+msgid "Repeat of line {1} (own loop of {2} lines)"
+msgstr ""
+
 msgid "Repeat the part from Start to End while the note is held; at note off it plays on to End"
 msgstr ""
 
@@ -3767,6 +3779,9 @@ msgid "Solo the right side (both with Link)"
 msgstr ""
 
 msgid "Solo the track, as in the Mixer (F10)"
+msgstr ""
+
+msgid "Solo the track, as in the Mixer (F10; Ctrl+click: this one alone; Alt+click: every track)"
 msgstr ""
 
 msgid "Solo the whole PSG (with the other PSG soloed)"
@@ -8744,6 +8759,14 @@ msgid "Insert note-off"
 msgstr ""
 
 msgctxt "ui"
+msgid "Insert pattern after"
+msgstr ""
+
+msgctxt "ui"
+msgid "Insert pattern before"
+msgstr ""
+
+msgctxt "ui"
 msgid "Insert rest"
 msgstr ""
 
@@ -8905,6 +8928,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Jump"
+msgstr ""
+
+msgctxt "ui"
+msgid "Jump to it"
 msgstr ""
 
 msgctxt "ui"

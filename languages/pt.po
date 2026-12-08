@@ -632,6 +632,9 @@ msgstr "Clique: foca a pista. Clique direito: renomear, pista ligada, colunas de
 msgid "Click: fold this Loop, a bracket with the times its entries play"
 msgstr "Clique: recolher este retorno, um colchete com as vezes que suas entradas tocam"
 
+msgid "Click: its menu (edit, insert, repeats, loop point...)"
+msgstr "Clique: o seu menu (editar, inserir, repetições, ponto de loop...)"
+
 msgid "Click: jump to it"
 msgstr "Clique: saltar para ela"
 
@@ -787,6 +790,9 @@ msgstr "Divisão entre as bandas de médios e agudos"
 
 msgid "Ctrl+click patches to select them"
 msgstr "Ctrl+clique nos patches para selecioná-los"
+
+msgid "Ctrl+click: jump to it"
+msgstr "Ctrl+clique: saltar para ela"
 
 msgid "Curve (16 to 64 channels): Up, Down and the shapes of the CRV row but Period, from this step to the next command of its kind"
 msgstr "Curva (16 a 64 canais): Up, Down e as formas da linha CRV exceto Period, deste passo até ao próximo comando do seu tipo"
@@ -2375,6 +2381,9 @@ msgstr "Silencia o lado direito (os dois com Link)"
 msgid "Mute the track, as in the Mixer (F9)"
 msgstr "Silenciar a pista, como no Mixer (F9)"
 
+msgid "Mute the track, as in the Mixer (F9; Alt+click: every track)"
+msgstr "Silenciar a pista, como no Mixer (F9; Alt+clique: todas as pistas)"
+
 msgid "Mute the whole PSG"
 msgstr "Silenciar todo o PSG"
 
@@ -3230,6 +3239,9 @@ msgstr "Renderizador: como a janela chega à tela, Software, Direct2D (Windows) 
 msgid "Renumber the instruments from 1 without gaps; the INS rows and the tracks follow (one undo step)"
 msgstr "Renumerar os instrumentos a partir de 1 sem lacunas; as linhas INS e as faixas acompanham (um passo de desfazer)"
 
+msgid "Repeat of line {1} (own loop of {2} lines)"
+msgstr "Repetição da linha {1} (loop próprio de {2} linhas)"
+
 msgid "Repeat the part from Start to End while the note is held; at note off it plays on to End"
 msgstr "Repete a parte de Start a End enquanto a nota é mantida; ao soltar a nota, ela segue até End"
 
@@ -3769,6 +3781,9 @@ msgstr "Solo do lado direito (os dois com Link)"
 
 msgid "Solo the track, as in the Mixer (F10)"
 msgstr "Pôr a pista em solo, como no Mixer (F10)"
+
+msgid "Solo the track, as in the Mixer (F10; Ctrl+click: this one alone; Alt+click: every track)"
+msgstr "Pôr a pista em solo, como no Mixer (F10; Ctrl+clique: só esta; Alt+clique: todas as pistas)"
 
 msgid "Solo the whole PSG (with the other PSG soloed)"
 msgstr "Solo de todo o PSG (com os outros PSG em solo)"
@@ -8745,6 +8760,14 @@ msgid "Insert note-off"
 msgstr "Inserir note-off"
 
 msgctxt "ui"
+msgid "Insert pattern after"
+msgstr "Inserir um padrão depois"
+
+msgctxt "ui"
+msgid "Insert pattern before"
+msgstr "Inserir um padrão antes"
+
+msgctxt "ui"
 msgid "Insert rest"
 msgstr "Inserir pausa"
 
@@ -8907,6 +8930,10 @@ msgstr "Unir à seguinte J"
 msgctxt "ui"
 msgid "Jump"
 msgstr "Salto"
+
+msgctxt "ui"
+msgid "Jump to it"
+msgstr "Saltar para ela"
 
 msgctxt "ui"
 msgid "Keep"
