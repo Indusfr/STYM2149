@@ -345,9 +345,9 @@ Les onglets sélectionnent la **piste courante**, celle qu'éditent les panneaux
 
 Le titre Noise au-dessus de Period et Attack n'est jamais grisé. Sur une piste DMA, Digidrum ou Chipdrum, Source, Period, Attack, Volume et Mode sont grisés, ainsi que tout le cadre ENVELOPE : ces pistes jouent leur propre son (un sample, ou les trames du Drum Kit), sans l'onde carrée, le bruit, le volume fixe ni l'enveloppe matérielle de ce cadre. Voicing et Level agissent toujours.
 
-### 3.5 ENVELOPE (per channel ; « shared » en Authentic 3ch)
+### 3.5 ENVELOPE (per channel ; « shared » en Authentic 3ch et Multi-PSG)
 
-Le YM2149 n'a qu'une enveloppe matérielle. En Authentic 3ch, elle est partagée par les trois voix.
+Le YM2149 n'a qu'une enveloppe matérielle. En Authentic 3ch, elle est partagée par les trois voix ; en Multi-PSG, chaque PSG a la sienne, partagée par ses trois voix.
 
 | Commande | Effet |
 |---|---|

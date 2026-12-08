@@ -345,9 +345,9 @@ The tabs select the **focused track**, the one the panels below edit and the on-
 
 The Noise title over Period and Attack is never greyed. On a DMA, Digidrum or Chipdrum track, Source, Period, Attack, Volume and Mode are greyed out, and so is the whole ENVELOPE frame: these tracks play their own sound (a sample, or the frames of the Drum Kit), without the square wave, the noise, the fixed volume or the hardware envelope of this frame. Voicing and Level still act.
 
-### 3.5 ENVELOPE (per channel; "shared" in Authentic 3ch)
+### 3.5 ENVELOPE (per channel; "shared" in Authentic 3ch and Multi-PSG)
 
-The YM2149 has one hardware envelope. In Authentic 3ch it is shared by the three voices.
+The YM2149 has one hardware envelope. In Authentic 3ch it is shared by the three voices; in Multi-PSG each PSG has its own, shared by its three voices.
 
 | Control | Effect |
 |---|---|
