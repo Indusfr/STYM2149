@@ -1659,10 +1659,10 @@ Options > **Target format** écrit le projet pour un tracker, afin que sa Song s
 
 | Cible | Exporte |
 |---|---|
-| maxYMiser | Authentic 3ch ; Computer ST ou STE (ses graves et aigus, pas ses pistes DMA) ; l'horloge de l'Atari ST ; Timer MFP ; replay jusqu'à 255 Hz |
-| TTrak | Authentic 3ch ; Computer ST ; l'horloge de l'Atari ST ; Timer MFP ; replay à 50, 100, 150 ou 200 Hz |
-| YM-Tracker | Authentic 3ch ou Multi-PSG 2 ; Computer ST ; l'horloge de l'Atari ST ; replay jusqu'à 100 Hz ; La3 à 440 Hz ; pas de swing ; ni FM Voice ni Chipdrum ; écrit pas à pas, il laisse de côté les commandes Pxx, Bxx, Nxx, Oxx, Fxx, Lxx, Gxx, Kxx, Qxx, Zxx, bxx, txx, les lignes CND, RTG et SRC, les notes d'accord, LFO, Echo, Detune et Analog, YM Pad, Hard sync, Link, l'accord fin d'un buzzer accordé et les lignes NP, MIX, GEN, FIX, ENV, EPR et TMR de Modulation |
-| Arkos Tracker | Authentic 3ch et Multi-PSG 2 à 16 ; Computer ST ; toutes les horloges ; ni FM Voice ni Sync Buzzer |
+| maxYMiser | • Authentic 3ch<br>• Computer ST ou STE (ses graves et aigus, pas ses pistes DMA)<br>• l'horloge de l'Atari ST<br>• Timer MFP<br>• replay jusqu'à 255 Hz |
+| TTrak | • Authentic 3ch<br>• Computer ST<br>• l'horloge de l'Atari ST<br>• Timer MFP<br>• replay à 50, 100, 150 ou 200 Hz |
+| YM-Tracker | • Authentic 3ch ou Multi-PSG 2<br>• Computer ST<br>• l'horloge de l'Atari ST<br>• replay jusqu'à 100 Hz<br>• La3 à 440 Hz<br>• pas de swing<br>• ni FM Voice ni Chipdrum<br>• écrit pas à pas, il laisse de côté les commandes Pxx, Bxx, Nxx, Oxx, Fxx, Lxx, Gxx, Kxx, Qxx, Zxx, bxx, txx, les lignes CND, RTG et SRC, les notes d'accord, LFO, Echo, Detune et Analog, YM Pad, Hard sync, Link, l'accord fin d'un buzzer accordé et les lignes NP, MIX, GEN, FIX, ENV, EPR et TMR de Modulation |
+| Arkos Tracker | • Authentic 3ch et Multi-PSG 2 à 16<br>• Computer ST<br>• toutes les horloges<br>• ni FM Voice ni Sync Buzzer |
 
 maxYMiser, TTrak et YM-Tracker jouent un Digidrum une fois : sa boucle est perdue. Quand vous choisissez une cible alors que le projet contient des réglages qu'elle ne sait pas exporter, une alerte les liste : **Keep** les laisse en place, grisés et listés par l'indicateur jusqu'à ce que vous les changiez ; **Remove** les ramène à ce que la cible exporte (Computer ST, l'horloge de l'Atari ST, Timer MFP, la cadence permise la plus proche, La3 à 440 Hz, swing à 50 %, Chip Voice, les pas vidés, les fonctions coupées). Le mode Voices n'est jamais changé, puisqu'il déplace les pistes : choisissez-en un autre dans Voices.
 

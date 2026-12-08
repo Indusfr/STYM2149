@@ -1658,10 +1658,10 @@ Options > **Target format** writes the project for one tracker, so that its Song
 
 | Target | Exports |
 |---|---|
-| maxYMiser | Authentic 3ch; Computer ST or STE (its Bass and Treble, not its DMA tracks); the Atari ST clock; Timer MFP; replay up to 255 Hz |
-| TTrak | Authentic 3ch; Computer ST; the Atari ST clock; Timer MFP; replay at 50, 100, 150 or 200 Hz |
-| YM-Tracker | Authentic 3ch or Multi-PSG 2; Computer ST; the Atari ST clock; replay up to 100 Hz; A4 at 440 Hz; no swing; no FM Voice or Chipdrum; written step by step, so the commands Pxx, Bxx, Nxx, Oxx, Fxx, Lxx, Gxx, Kxx, Qxx, Zxx, bxx, txx, the rows CND, RTG and SRC, chord notes, LFO, Echo, Detune and Analog, YM Pad, Hard sync, Link, the fine tune of a tuned buzzer and the Modulation rows NP, MIX, GEN, FIX, ENV, EPR and TMR are left out |
-| Arkos Tracker | Authentic 3ch and Multi-PSG 2 to 16; Computer ST; every clock; no FM Voice or Sync Buzzer |
+| maxYMiser | • Authentic 3ch<br>• Computer ST or STE (its Bass and Treble, not its DMA tracks)<br>• the Atari ST clock<br>• Timer MFP<br>• replay up to 255 Hz |
+| TTrak | • Authentic 3ch<br>• Computer ST<br>• the Atari ST clock<br>• Timer MFP<br>• replay at 50, 100, 150 or 200 Hz |
+| YM-Tracker | • Authentic 3ch or Multi-PSG 2<br>• Computer ST<br>• the Atari ST clock<br>• replay up to 100 Hz<br>• A4 at 440 Hz<br>• no swing<br>• no FM Voice or Chipdrum<br>• written step by step, so the commands Pxx, Bxx, Nxx, Oxx, Fxx, Lxx, Gxx, Kxx, Qxx, Zxx, bxx, txx, the rows CND, RTG and SRC, chord notes, LFO, Echo, Detune and Analog, YM Pad, Hard sync, Link, the fine tune of a tuned buzzer and the Modulation rows NP, MIX, GEN, FIX, ENV, EPR and TMR are left out |
+| Arkos Tracker | • Authentic 3ch and Multi-PSG 2 to 16<br>• Computer ST<br>• every clock<br>• no FM Voice or Sync Buzzer |
 
 maxYMiser, TTrak and YM-Tracker play a Digidrum once: its loop is lost. When you pick a target while the project holds settings it cannot export, an alert lists them: **Keep** leaves them in place, greyed and listed by the indicator until you change them; **Remove** sets them back to what the target exports (Computer ST, the Atari ST clock, Timer MFP, the nearest allowed replay rate, A4 at 440 Hz, swing at 50 %, Chip Voice, the steps emptied, the features off). The Voices mode is never changed, since it moves the tracks: choose another one in Voices.
 
