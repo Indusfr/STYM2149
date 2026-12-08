@@ -3,7 +3,7 @@
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 //
 // Indus, 14/11/2026: while the Information box shows its demo (Options > Information demo On) and nothing else plays,
-// the five demo songs (plugincore/DemoSongs.h) play in turn, in STYM2149 and in the STYM2149 Player; 01:20: « c'est
+// the six demo songs (plugincore/DemoSongs.h) play in turn, in STYM2149 and in the STYM2149 Player; 01:20: « c'est
 // uniquement quand il y a la démo qu'il y a la musique et à condition qu'il n'y ait pas quelque chose d'autre qui
 // joue ». They play in the YM Player (Host::playProject), which keeps aside what it held (Host::ymBorrow) and gets it
 // back, stopped where it was, when the box closes. Something playing when the box opens (the sequencer, the host's

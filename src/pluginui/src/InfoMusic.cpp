@@ -57,7 +57,7 @@ std::shared_ptr<InfoMusic> InfoMusic::attach(gemui::Alert::Spec& spec, Host& hos
 
 InfoMusic::InfoMusic(Host& host, bool apart, uint32_t seed, bool muted, std::function<bool()> seqPlays)
     : host_(host), seqPlays_(std::move(seqPlays)), apart_(apart), muted_(muted) {
-    // A random order of the five songs at each opening.
+    // A random order of the six songs at each opening.
     std::iota(order_.begin(), order_.end(), 0);
     std::mt19937 draw(seed);
     std::shuffle(order_.begin(), order_.end(), draw);
