@@ -443,7 +443,24 @@ Options > **Settings...** ouvre la fenêtre SETTINGS. Chaque réglage est un lib
 
 Un changement s'applique tout de suite, pour que vous l'entendiez. **OK** garde les changements et ferme la fenêtre. **Cancel**, le bouton par défaut (contour gras, pressé aussi par Entrée), remet chaque réglage changé depuis l'ouverture de la fenêtre à la valeur qu'il avait avant, puis ferme la fenêtre ; la case de fermeture et Échap font de même. Quand un réglage diffère de sa valeur à l'ouverture, une boîte demande d'abord « Discard the changes? » : son Cancel, le choix par défaut (Entrée, Échap), garde la fenêtre ouverte avec les changements, OK les annule et la ferme. Un réglage changé puis remis à sa valeur ne demande rien. Fermer l'éditeur garde les changements.
 
-Les réglages sont rangés en cinq onglets de deux cadres, les boutons des onglets en haut de la fenêtre : **Atari** (MACHINE : Multi-PSG, Computer, RAM, Chip clock, Tuning A4, Note table ; OUTPUT : Output chain, YM mixing, STE bass, treble et glide, Soft clip, Resampling), **Engine** (REPLAY : Timer, VBL frequency, Frames played, Step volume, Quantize to VBL ; PROJECT : Instruments, Digidrums, DMA samples), **MIDI** (INPUT : Clock, MIDI routing, Velocity, Velocity curve, Drum pads ; CONTROLLERS : de Bend à MPE slide) et **Interface** (DISPLAY : Pixels, Renderer, Desktop, Desktop columns et rows, Reduction meter, Mixer output, Mixer strips, Information demo ; LANGUAGES AND EDITING : les langues, Note names, Keyboard layout, Tracker lines et font, MIDI monitor, Count-in, Autosave, Languages folder...) et **Keys** (EDITING, SOUND et PROJECT : la lettre de chaque raccourci Ctrl). Dans la vue Player : Atari, **Player** (Duration, ST table, Speaker, VBL frequency) et Interface. La fenêtre garde la taille de son plus grand onglet et se rouvre sur le dernier onglet affiché. OK et Cancel valent pour tous les onglets. Les paragraphes ci-dessous suivent les réglages des anciens cadres.
+Les réglages sont rangés en cinq onglets de deux cadres, les boutons des onglets en haut de la fenêtre :
+
+- **Atari**
+  - MACHINE : Multi-PSG, Computer, RAM, Chip clock, Tuning A4, Note table
+  - OUTPUT : Output chain, YM mixing, STE bass, treble et glide, Soft clip, Resampling
+- **Engine**
+  - REPLAY : Timer, VBL frequency, Frames played, Step volume, Quantize to VBL
+  - PROJECT : Instruments, Digidrums, DMA samples
+- **MIDI**
+  - INPUT : Clock, MIDI routing, Velocity, Velocity curve, Drum pads
+  - CONTROLLERS : de Bend à MPE slide
+- **Interface**
+  - DISPLAY : Pixels, Renderer, Desktop, Desktop columns et rows, Reduction meter, Mixer output, Mixer strips, Information demo
+  - LANGUAGES AND EDITING : les langues, Note names, Keyboard layout, Tracker lines et font, MIDI monitor, Count-in, Autosave, Languages folder...
+- **Keys**
+  - EDITING, SOUND et PROJECT : la lettre de chaque raccourci Ctrl
+
+Dans la vue Player : Atari, **Player** (Duration, ST table, Speaker, VBL frequency) et Interface. La fenêtre garde la taille de son plus grand onglet et se rouvre sur le dernier onglet affiché. OK et Cancel valent pour tous les onglets. Les paragraphes ci-dessous suivent les réglages des anciens cadres.
 
 **SOUND ENGINE** (onglets Atari et Engine). Ces réglages sont enregistrés avec le projet, sauf YM mixing, une préférence ; tous sauf RAM, Note table, Frames played, Step volume, Quantize to VBL et les trois nombres d'emplacements sont aussi des paramètres d'hôte (la fréquence de l'horloge Custom et Tuning A4 sont des paramètres que l'hôte ne peut pas automatiser).
 

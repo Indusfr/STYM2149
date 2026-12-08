@@ -443,7 +443,24 @@ Options > **Settings...** opens the SETTINGS window. Each setting is a label and
 
 A change applies at once, so that you hear it. **OK** keeps the changes and closes the window. **Cancel**, the default button (bold border, also pressed by Enter), puts back every setting changed since the window opened, to the value it had before, then closes the window; the close box and Escape do the same. When a setting differs from its value at the opening, a box first asks "Discard the changes?": its Cancel, the default (Enter, Escape), keeps the window open with the changes, OK puts them back and closes it. A setting changed and then set back to its value asks nothing. Closing the editor keeps the changes.
 
-The settings are in five tabs, two frames each, the buttons of the tabs at the top of the window: **Atari** (MACHINE: Multi-PSG, Computer, RAM, Chip clock, Tuning A4, Note table; OUTPUT: Output chain, YM mixing, STE bass, treble and glide, Soft clip, Resampling), **Engine** (REPLAY: Timer, VBL frequency, Frames played, Step volume, Quantize to VBL; PROJECT: Instruments, Digidrums, DMA samples), **MIDI** (INPUT: Clock, MIDI routing, Velocity, Velocity curve, Drum pads; CONTROLLERS: Bend to MPE slide) and **Interface** (DISPLAY: Pixels, Renderer, Desktop, Desktop columns and rows, Reduction meter, Mixer output, Mixer strips, Information demo; LANGUAGES AND EDITING: the languages, Note names, Keyboard layout, Tracker lines and font, MIDI monitor, Count-in, Autosave, Languages folder...) and **Keys** (EDITING, SOUND and PROJECT: the letter of each Ctrl shortcut). In the Player view: Atari, **Player** (Duration, ST table, Speaker, VBL frequency) and Interface. The window keeps the size of its largest tab, and opens again on the tab last shown. OK and Cancel act on every tab. The paragraphs below follow the settings of the earlier frames.
+The settings are in five tabs, two frames each, the buttons of the tabs at the top of the window:
+
+- **Atari**
+  - MACHINE: Multi-PSG, Computer, RAM, Chip clock, Tuning A4, Note table
+  - OUTPUT: Output chain, YM mixing, STE bass, treble and glide, Soft clip, Resampling
+- **Engine**
+  - REPLAY: Timer, VBL frequency, Frames played, Step volume, Quantize to VBL
+  - PROJECT: Instruments, Digidrums, DMA samples
+- **MIDI**
+  - INPUT: Clock, MIDI routing, Velocity, Velocity curve, Drum pads
+  - CONTROLLERS: Bend to MPE slide
+- **Interface**
+  - DISPLAY: Pixels, Renderer, Desktop, Desktop columns and rows, Reduction meter, Mixer output, Mixer strips, Information demo
+  - LANGUAGES AND EDITING: the languages, Note names, Keyboard layout, Tracker lines and font, MIDI monitor, Count-in, Autosave, Languages folder...
+- **Keys**
+  - EDITING, SOUND and PROJECT: the letter of each Ctrl shortcut
+
+In the Player view: Atari, **Player** (Duration, ST table, Speaker, VBL frequency) and Interface. The window keeps the size of its largest tab, and opens again on the tab last shown. OK and Cancel act on every tab. The paragraphs below follow the settings of the earlier frames.
 
 **SOUND ENGINE** (the Atari and Engine tabs). These settings are saved with the project, except YM mixing, a preference; all but RAM, Note table, Frames played, Step volume, Quantize to VBL and the three counts of slots are also host parameters (the Custom clock's frequency and Tuning A4 are ones the host cannot automate).
 
