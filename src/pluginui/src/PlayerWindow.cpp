@@ -714,7 +714,10 @@ void PlayerWindow::showInfo() {
         // Their order drawn at each opening; Mute at the bottom right.
         music_ = InfoMusic::attach(spec, host_, false, std::random_device{}(), [demo, start = desk_.now()](double now) {
             // One VBL of the demo per frame, catching up when frames come late, so that it stays smooth.
-            return demo->follow(now - start);
+            // Mono follows the look chosen while the box is open: no colour left from the Color look.
+            const bool mono = !gemui::falconLook() && !gemui::prototypeLook(), look = mono != demo->mono();
+            if (look) demo->setMono(mono);
+            return demo->follow(now - start) || look;
         }, [this] { return seqPlaying_; });
     } else {
         spec.picture = icons::playerApp().px;

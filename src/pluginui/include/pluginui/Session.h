@@ -226,6 +226,7 @@ struct UndoEntry {
     // of pitch tables the import sets or removes.
     uint8_t framesPlayed = 0, framesOf = 0, framesPhase = 0;
     bool volSubtract = true;  // the step volume the import chose
+    bool digiNoteFirst = false;  // the Digidrum priority before the import
     std::shared_ptr<const ymengine::NoteTable> noteTable;
     std::shared_ptr<const std::vector<ymseq::PitchSlot>> pitchBank;  // the bank of pitch tables
     // Import YM or SNDH: instruments 0 to slots-1, sequencer rate and groove.

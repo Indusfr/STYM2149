@@ -328,6 +328,9 @@ msgstr ""
 msgid "Authentic 3ch and Multi-PSG; not the drum tracks nor the DMA"
 msgstr ""
 
+msgid "Authentic 3ch and Multi-PSG; the Replay BIN and the SNDH play it alike"
+msgstr ""
+
 msgid "Authentic 3ch: an Atari ST or STE times its effects with the MFP"
 msgstr ""
 
@@ -631,9 +634,6 @@ msgstr ""
 msgid "Click: fold this Loop, a bracket with the times its entries play"
 msgstr ""
 
-msgid "Click: its menu (edit, insert, repeats, loop point...)"
-msgstr ""
-
 msgid "Click: jump to it"
 msgstr ""
 
@@ -788,9 +788,6 @@ msgid "Crossover between the mid and the high bands"
 msgstr ""
 
 msgid "Ctrl+click patches to select them"
-msgstr ""
-
-msgid "Ctrl+click: jump to it"
 msgstr ""
 
 msgid "Curve (16 to 64 channels): Up, Down and the shapes of the CRV row but Period, from this step to the next command of its kind"
@@ -958,6 +955,12 @@ msgstr ""
 msgid "Digidrum Channel (Hxx, 3-channel modes): the ST channel, A, B or C, that the Digidrum track of the chip takes from this step on, until the next one or Play; a Digidrum with a channel of its own keeps it"
 msgstr ""
 
+msgid "Digidrum priority: Authentic 3ch and Multi-PSG only (a hit has its own voice in 16 to 64 ch)"
+msgstr ""
+
+msgid "Digidrum priority: what plays when a hit of the Digidrum track and a note of the track of its channel fall on the same line"
+msgstr ""
+
 msgid "Digidrum slot to trigger"
 msgstr ""
 
@@ -971,6 +974,9 @@ msgid "Digidrum {1} - {2}"
 msgstr ""
 
 msgid "Digidrum {1}: {2} bytes"
+msgstr ""
+
+msgid "Digidrum: the hit takes the channel"
 msgstr ""
 
 msgid "Digidrums window: load the samples, set their rate, root note, tuning and loop"
@@ -2590,6 +2596,9 @@ msgstr ""
 msgid "Note written on the rests"
 msgstr ""
 
+msgid "Note: the hit is left out, the note plays"
+msgstr ""
+
 msgid "Note: the note of the line, played until the next note or a note off (===); a click puts the cursor on it"
 msgstr ""
 
@@ -3356,6 +3365,9 @@ msgid "Right click: copy, cut, paste, transpose, name or color it."
 msgstr ""
 
 msgid "Right click: copy, paste or rename."
+msgstr ""
+
+msgid "Right click: its menu (edit, insert, repeats, loop point...)"
 msgstr ""
 
 msgid "Right click: the pattern's length again, from its first step"
@@ -7308,6 +7320,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Digidrum of pad {1}"
+msgstr ""
+
+msgctxt "ui"
+msgid "Digidrum priority"
 msgstr ""
 
 msgctxt "ui"

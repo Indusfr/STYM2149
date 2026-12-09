@@ -50,7 +50,8 @@ constexpr gemui::Color kColGrey = gemui::rgb(0xE6, 0xE6, 0xE6), kFaceQtr = gemui
 constexpr gemui::Color kQtr = gemui::rgb(0xE8, 0xE8, 0xE8), kBar = gemui::rgb(0xD0, 0xD0, 0xD0),
                        kSel = gemui::rgb(0xBF, 0xE8, 0xBF), kSelMono = gemui::rgb(0xC0, 0xC0, 0xC0),
                        kNum = gemui::rgb(0x60, 0x60, 0x60), kDot = gemui::rgb(0x9C, 0x9C, 0x9C), kDead = gemui::rgb(0xB8, 0xB8, 0xB8),
-                       kRepeat = gemui::rgb(0x78, 0x78, 0x78);  // a loop's line repeated
+                       kRepeat = gemui::rgb(0x78, 0x78, 0x78),  // a loop's line repeated
+                       kGreenPale = gemui::rgb(0x9C, 0xDC, 0x9C);  // the line played on a repeated loop
 // A merged Digidrum hit in the Color look: its field when the Digidrum track has no colour, and its bar.
 constexpr gemui::Color kDigiPale = gemui::rgb(0xFF, 0xD9, 0xA8), kDigiBar = gemui::rgb(0xC8, 0x5A, 0x00);
 // The cursor's line and the weft of its column (Indus, 13/11/2026); in monochrome a shade darker (Indus,
@@ -760,8 +761,45 @@ bool TrackerWindow::digiHitAt(int t, int s, const ymseq::Pattern* side) const {
     return digiHitChannel(d, l, s) == m.slot[u(t)];
 }
 
+bool TrackerWindow::digiPlayedAt(int t, int ds, int s, const ymseq::Pattern* side) const {
+    if (!digiHitAt(t, ds, side)) return false;
+    if (!m_.extras_.global.digiNoteFirst) return true;
+    const ymseq::Lane& l = (side ? *side : proj().cur()).lane(t);
+    return ymseq::trackerNoteAt(l, s, laneLength(t, side), false) != ymseq::TrackerNote::Note;
+}
+
+bool TrackerWindow::unplayedAt(int t, int s, const ymseq::Pattern* side) const {
+    if (mergeDigi() || t < 0 || t >= int(ymseq::kTracks) || t >= voices()) return false;  // merged: what plays shows
+    const ymengine::VoiceMode mode = plugin::voiceMode(m_.values_);
+    if (ymengine::studioMode(mode)) return false;
+    const int ste = m_.steMask();
+    const ymengine::TrackRole r = ymengine::trackRole(mode, ste, t);
+    const bool voice = r.ym() && !r.digi();  // A, B or C (ym() takes in the Digidrum track)
+    if (r.chip < 0 || (!voice && !r.digi())) return false;
+    if (voice == m_.extras_.global.digiNoteFirst) return false;  // the element that has the priority plays
+    const ymseq::Pattern& p = side ? *side : proj().cur();
+    // Each track at its own line of the screen's line s: the line of its loop it plays there.
+    const auto own = [&](int y) {
+        const int rep = side ? -1 : repeatOf(y, s);
+        return rep >= 0 ? rep : s;
+    };
+    // (a track off plays nothing: the other one plays, as in the engine)
+    const auto noteAt = [&](int y, bool drum) {
+        const int ys = own(y);
+        return m_.iv(y, plugin::Track::On) != 0 && ys < laneLength(y, side) &&
+               ymseq::trackerNoteAt(p.lane(y), ys, laneLength(y, side), drum) == ymseq::TrackerNote::Note;
+    };
+    const int d = r.digi() ? t : ymengine::chipTrack(mode, ste, r.chip, 3);
+    if (d < 0 || d >= voices() || !noteAt(d, true)) return false;
+    const int ch = digiHitChannel(d, p.lane(d), own(d));
+    if (voice) return ch == r.slot && noteAt(t, false);
+    const int h = ymengine::chipTrack(mode, ste, r.chip, ch);
+    return h >= 0 && h < voices() && noteAt(h, false);
+}
+
 bool TrackerWindow::typeDigiPad(int pad) {
-    const int t = cursorTrack(), d = digiOf(t), s = editRow();
+    // The Digidrum track's own line: not the host's loop repeated.
+    const int t = cursorTrack(), d = digiOf(t), s = cursorRow();
     if (d < 0 || curPos().field != TrackerField::Note) return false;
     // Beyond the Digidrum track's own length (polymetry) nothing can be written: the key is not ours
     // (B-15: it was swallowed, cursor moved, with nothing written).
@@ -2137,7 +2175,7 @@ uint64_t TrackerWindow::offScale(const ColumnShape& c, int t, int s, const ymseq
         if (!ymseq::inScale(ymseq::absoluteNote(l, v, s, oct), scale, root))
             for (int i = 0; i < nc && at + i < 64; ++i) m |= uint64_t(1) << (at + i);
     };
-    if (!digiHitAt(t, s, side) && ymseq::trackerNoteAt(l, s, n, false) == ymseq::TrackerNote::Note) mark(1, 0);
+    if (!digiPlayedAt(t, s, s, side) && ymseq::trackerNoteAt(l, s, n, false) == ymseq::TrackerNote::Note) mark(1, 0);
     if (c.collapsed) return m;
     for (int j = 0; j < c.voices; ++j)
         if (ymseq::trackerVoiceAt(l, j + 2, s, n) == ymseq::TrackerNote::Note) mark(j + 2, (nc + 1) * (j + 1));
@@ -2145,11 +2183,14 @@ uint64_t TrackerWindow::offScale(const ColumnShape& c, int t, int s, const ymseq
 }
 
 std::string TrackerWindow::cellText(int t, int s, const ymseq::Pattern* side, std::optional<double> sideAt) const {
-    return cellText(columnShape(t), t, s, side, sideAt);
+    // As the grid draws it: on a repeat of the track's own loop its loop's line, the merged Digidrum track's
+    // hit at its own line.
+    const int rep = side ? -1 : repeatOf(t, s);
+    return cellText(columnShape(t), t, rep >= 0 ? rep : s, side, sideAt, s);
 }
 
 std::string TrackerWindow::cellText(const ColumnShape& c, int t, int s, const ymseq::Pattern* side,
-                                    std::optional<double> sideAt) const {
+                                    std::optional<double> sideAt, int digiStep) const {
     const ymseq::Lane& l = (side ? *side : proj().cur()).lane(t);
     const bool dr = c.drum, lat = c.latin;
     const int n = laneLength(t, side);  // own length: own division
@@ -2163,13 +2204,14 @@ std::string TrackerWindow::cellText(const ColumnShape& c, int t, int s, const ym
     default: out = lat ? "....." : "..."; break;
     }
     // Merge Digi: the hit of the Digidrum track, P1-P8, in place of the note (the chip plays the hit).
-    const bool hit = digiHitAt(t, s, side);
+    const int ds = digiStep >= 0 ? digiStep : s;
+    const bool hit = digiPlayedAt(t, ds, s, side);  // the note shown when it plays first
     if (hit) {
         // The chip's Digidrum track, whichever channel plays the hit (B-6); the hit above says it exists,
         // so the table's entry is the one digiTrackOf would answer (O-B4).
         const int d = int(merge().digi[u(t)]);
         // Named as on the Digidrum track itself, P1 to P8 (Indus, 26/11/2026 10:28, D01 to D08 before).
-        out = trackerDrumText((side ? *side : proj().cur()).lane(d).pat[u(s)], lat, chipdrum(d));
+        out = trackerDrumText((side ? *side : proj().cur()).lane(d).pat[u(ds)], lat, chipdrum(d));
     }
     // Collapsed: the note alone, then + when the step holds anything else — the note a hit hides among it
     // (B-9).
@@ -4443,6 +4485,11 @@ void TrackerOrder::mouseDown(const gemui::MouseEvent& e) {
         w_.orderMenu(t);
         return;
     }
+    // A right click on the Song's entries: the entry's menu (Indus, 09/12/2026 04:28, the left click before).
+    if (e.button == gemui::MouseButton::Right) {
+        if (!w_.orderSession()) entryMenu(e.pos);
+        return;
+    }
     if (e.button != gemui::MouseButton::Left) return;
     if (w_.orderSession()) {  // T2: a click launches the clip, or the scene on its name
         const auto h = miniAt(e.pos);
@@ -4458,13 +4505,8 @@ void TrackerOrder::mouseDown(const gemui::MouseEvent& e) {
         repaint();
         return;
     }
-    // Ctrl+click: jumps to the entry, as a click did earlier.
-    const int i = entryAt(e.pos);
-    if (e.mods.ctrl) {
-        if (i >= 0) w_.jumpEntry(i);
-        return;
-    }
-    entryMenu(e.pos);
+    // A click jumps to the entry (as earlier).
+    if (const int i = entryAt(e.pos); i >= 0) w_.jumpEntry(i);
 }
 
 namespace {
@@ -4497,7 +4539,7 @@ std::vector<gemui::MenuItem> TrackerOrder::insertItems(int after) {
     return list;
 }
 
-// Left click on the Song's entries (Indus, 07/12/2026 22:08): the menu of the entry clicked, Jump to it, the
+// Right click on the Song's entries (Indus, 07/12/2026 22:08; the right click): the menu of the entry clicked, Jump to it, the
 // patterns to insert before or after it, then the Song window's menu of that entry (SongWindow::entryItems: repeats,
 // duplicate, cut, copy, paste, move, remove, tempo, transpose, replacement, markers, loop point, special entries...);
 // on the line after the last entry, the patterns to add at the end. One undo step per action, as in the Song window.
@@ -4517,7 +4559,7 @@ void TrackerOrder::entryMenu(gemui::Point at) {
     }
     MenuItem jump;
     jump.label = "Jump to it";
-    jump.key = "^Click";
+    jump.key = "Click";
     jump.pick = [this, line] { w_.jumpEntry(line); };
     list.push_back(std::move(jump));
     MenuItem before;
@@ -4578,7 +4620,7 @@ std::string TrackerOrder::tipAt(gemui::Point p) const {
     const int i = entryAt(p);
     if (i < 0) return "The Song's entries, the one played lit. Settings > Tracker order list shows or hides them";
     return "Song entry " + std::to_string(i + 1) + ": " + ymseq::songLabel(w_.orderProject().song.entries[u(i)]) +
-           "\nClick: its menu (edit, insert, repeats, loop point...)\nCtrl+click: jump to it";
+           "\nClick: jump to it\nRight click: its menu (edit, insert, repeats, loop point...)";
 }
 
 // T2 (Indus, 25/11/2026 09:17): the grid of the session in the order list's place. A scene per line (its
@@ -5327,10 +5369,22 @@ void TrackerGrid::paint(gemui::Painter& p) {
             const int rep = side ? -1 : w_.repeatOf(t, s);
             if (rep >= 0) ts = rep;
             const bool repeat = rep >= 0 || (side && plen > 0 && ts != s);
+            // The step of the Digidrum track merged into the column (Indus, 09/12/2026 04:10): its own, not
+            // the host's loop (a host of 12 steps in Red Quartz showed its note where the snare plays).
+            int dts = s;
+            if (const int dt = w_.digiTrackOf(t); dt >= 0 && side) {
+                const int dlen = w_.proj().tracks[size_t(dt)].length;
+                if (dlen > 0 && w_.playAbs_ >= 0) dts = int(((w_.playAbs_ + at - w_.playStep_) % dlen + dlen) % dlen);
+            }
             const bool dead = ts >= w_.laneLength(t, colP);
             // its own row green, not the line's; in Session, a column whose clip does not play: none (T3)
+            // Centered (Indus, 09/12/2026 04:18-04:20): on the line played, the column of a track showing a
+            // repeat of its own loop is pale green, the loop played again (it was grey there, by turns, once the loop
+            // had shifted from the lines).
+            const bool paleLine = play && rep >= 0;
+            if (paleLine && !monoLine) p.fill({x, y, (w - 1) * kCharW, rh}, kGreenPale);
             if (const int pr = w_.polyRow(t);
-                !side && (pr >= 0 || pr == TrackerWindow::kSilentRow) && (pr == s) != play)
+                !side && !paleLine && (pr >= 0 || pr == TrackerWindow::kSilentRow) && (pr == s) != play)
                 if (!monoLine || play) {
                     p.fill({x, y, (w - 1) * kCharW, rh},
                            inv(play ? (cursorLine ? (gemui::falconLook() ? kFaceCur : kCurLine) : rowBg) : colors::kGreen));
@@ -5341,7 +5395,7 @@ void TrackerGrid::paint(gemui::Painter& p) {
             if (!side && blk && t >= blk->t1 && t <= blk->t2 && s >= blk->s1 && s <= blk->s2 && !play && !invPass)
                 p.fill({x, y, (w - 1) * kCharW, rh}, monoLine ? kSelMono : kSel);  // the Piano Roll's grey
             const TrackerWindow::ColumnShape& shape = shapes[k];
-            std::string cell = w_.cellText(shape, t, ts, colP, side ? bs.at : std::nullopt);
+            std::string cell = w_.cellText(shape, t, ts, colP, side ? bs.at : std::nullopt, dts);
             // Beyond the end of the track's loop (Indus, 08/12/2026 03:26): "-" in place of the empty fields'
             // ".", so that the end of a loop of its own reads at a glance (polymetry).
             if (dead) std::replace(cell.begin(), cell.end(), '.', '-');
@@ -5349,13 +5403,15 @@ void TrackerGrid::paint(gemui::Painter& p) {
             // Merge Digi: a hit marked, to be found among the notes (Indus, 26/11/2026 11:09, his pick of the
             // mock-ups): a bar at the left of the note; in Color the note's field in the Digidrum track's colour
             // (a pale amber when it has none), in monochrome a frame around it.
-            if (w_.digiHitAt(t, ts, side ? &src : nullptr)) {
+            if (w_.digiPlayedAt(t, dts, ts, side ? &src : nullptr)) {
                 const int nw = shape.noteChars * kCharW;
-                if (gemui::falconLook()) {
+                // On the line played the green stays (Indus, 09/12/2026 04:02): the field's colour is left
+                // out there, the bar alone marks the hit (the band of Centered is drawn again over it, topPass).
+                if (gemui::falconLook() && !topPass && !(play && !band)) {
                     gemui::Color tint = kDigiPale;
                     if (!w_.m_.trackTint(w_.digiTrackOf(t), tint)) tint = kDigiPale;
                     p.fill({x - 1, y, nw + 2, rh}, tint);
-                } else {
+                } else if (!gemui::falconLook()) {
                     p.fill({x - 2, y, nw + 3, 1}, inv(colors::kBlack));
                     p.fill({x - 2, y + rh - 1, nw + 3, 1}, inv(colors::kBlack));
                     p.fill({x + nw, y, 1, rh}, inv(colors::kBlack));
@@ -5365,6 +5421,7 @@ void TrackerGrid::paint(gemui::Painter& p) {
             // One character at a time, as it is: no string built and no translation looked up for each letter of
             // a cell (optimisation review 27/11/2026, OU17; the catalogues translate no one-character text).
             const gemui::RawText rawCell;
+            const bool unplayed = !dead && w_.unplayedAt(t, s, side ? &src : nullptr);
             for (size_t i = 0; i < cell.size(); ++i) {
                 const char ch = cell[i];
                 const bool outside = i < 64 && ((off >> i) & 1) != 0;
@@ -5377,9 +5434,14 @@ void TrackerGrid::paint(gemui::Painter& p) {
                         col = colors::kWhite;
                     }
                 }
+                if (unplayed && int(i) < shape.noteChars && !(col == colors::kWhite)) col = kDot;
                 if (ch == char(0x01)) put(guillemet ? "»" : ">", cx, y, col);
                 else if (ch != ' ') put(std::string_view(&cell[i], 1), cx, y, col);
             }
+            // Merge Digi off (Indus, 09/12/2026 04:23-04:26): the note or the hit that does not play, the
+            // other one taking the channel, in grey and struck through.
+            if (unplayed)
+                p.fill({x, y + rh / 2, shape.noteChars * kCharW, 1}, gemui::falconLook() ? kDot : inv(colors::kBlack));
             // The loop of a track of its own length, division or phase: a 1 px rule under its last line, here
             // and in the patterns beside; a dotted one over the line it starts from when it has a phase.
             if (w_.proj().ownTiming(t) && !dead && !topPass) {

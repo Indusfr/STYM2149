@@ -230,6 +230,7 @@ private:
         kNoteTable,  // MACHINE, under Tuning A4: the tune's table of notes played or not
         kFramesPlayed,  // REPLAY, under VBL frequency: every frame, or n of m VBL frames
         kStepVolume,  // REPLAY, under Frames played: VOL takes its steps off the volume, or scales it
+        kDigiPriority,  // REPLAY, under Step volume: a Digidrum hit or the note of its channel first
         kTrackerAudition,  // TRACKER: the note or the line heard as the cursor moves onto it
         kKey0,     // KEYS: the letters of the Ctrl shortcuts, one per Shortcut
         kKeyLast = kKey0 + 14,

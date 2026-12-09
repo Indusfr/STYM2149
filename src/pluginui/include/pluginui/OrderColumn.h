@@ -59,7 +59,7 @@ public:
     int width() const;  // kW for the Song, kSessionW for the Session
     // Reads the Song and the entry played through `w`: the Tracker, or the Piano Roll.
     explicit TrackerOrder(OrderHost& w) : w_(w) {}
-    // Draws the entries; a click opens an entry's menu, Ctrl+click jumps to it (TrackerWindow::jumpEntry);
+    // Draws the entries; a click jumps to one (TrackerWindow::jumpEntry), a right click opens its menu;
     // the wheel scrolls the list.
     void paint(gemui::Painter& p) override;
     bool acceptsMouse() const noexcept override { return true; }

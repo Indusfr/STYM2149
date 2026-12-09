@@ -819,6 +819,7 @@ void MainWindow::applyXmImport(const plugin::NonParamState& x, const plugin::XmI
         // of a tune imported before go.
         s.global.framesPlayed = x.global.framesPlayed;
         s.global.volSubtract = x.global.volSubtract;
+        s.global.digiNoteFirst = x.global.digiNoteFirst;  // the import's: Digidrum
         for (int t = 0; t < ymseq::kTracks; ++t) {  // the import's: the project's step volume
             s.seq.tracks[size_t(t)].stepVol = x.seq.tracks[size_t(t)].stepVol;
             s.tracks[size_t(t)].seq.stepVol = x.tracks[size_t(t)].seq.stepVol;
@@ -1660,6 +1661,7 @@ void MainWindow::commitRegisterImport(const plugin::NonParamState& x, const plug
         // or none.
         s.global.framesPlayed = x.global.framesPlayed;
         s.global.volSubtract = x.global.volSubtract;
+        s.global.digiNoteFirst = x.global.digiNoteFirst;  // the import's: Digidrum
         for (int t = 0; t < ymseq::kTracks; ++t) {  // the import's: the project's step volume
             s.seq.tracks[size_t(t)].stepVol = x.seq.tracks[size_t(t)].stepVol;
             s.tracks[size_t(t)].seq.stepVol = x.tracks[size_t(t)].seq.stepVol;

@@ -1331,6 +1331,11 @@ struct GlobalParams {
     NoteTable noteTable;
     // Channel taken by the Digidrum track of each chip (0 = A), C by default; one per chip.
     std::array<uint8_t, kMaxChips> digidrumChannel = defaultDigidrumChannels();
+    // Digidrum priority (Indus, 09/12/2026 04:12): in Authentic 3ch and Multi-PSG, when a hit of the
+    // Digidrum track and a note of a channel track fall on the same row of the Song on the same channel, the hit
+    // plays (false, Digidrum: the hit takes the channel) or the note does (true, Note: the hit is left out). The
+    // Replay BIN and STYMREPL alike (flag of the .SYR's +51).
+    bool digiNoteFirst = false;
     int focusTrack = 0;                        // track played on the keyboard
     bool layer = false;                        // the focused track and every active track in layers
     TimerMode timer = TimerMode::Mfp;          // timer effects quantised by the MFP, or continuous (Free)

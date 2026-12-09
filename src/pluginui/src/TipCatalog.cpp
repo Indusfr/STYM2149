@@ -126,6 +126,7 @@ const char* const kLines[] = {
     "shown",
     "Authentic 3ch and Multi-PSG only: in 16 to 64 channels the Digidrum is a track of its own",
     "Authentic 3ch and Multi-PSG; not the drum tracks nor the DMA",
+    "Authentic 3ch and Multi-PSG; the Replay BIN and the SNDH play it alike",
     "Authentic 3ch: an Atari ST or STE times its effects with the MFP",
     "Authentic modes: an Atari ST or STE clock only",
     "Automatic",
@@ -235,7 +236,6 @@ const char* const kLines[] = {
     "Click: focus the track",
     "Click: focus the track. Right click: rename, Track on, effect, chord voice and Piano Roll row columns.",
     "Click: fold this Loop, a bracket with the times its entries play",
-    "Click: its menu (edit, insert, repeats, loop point...)",
     "Click: jump to it",
     "Click: launch it",
     "Click: launch it (Enter launches it again)",
@@ -297,7 +297,6 @@ const char* const kLines[] = {
     "Crossover between the low and the mid bands",
     "Crossover between the mid and the high bands",
     "Ctrl+click patches to select them",
-    "Ctrl+click: jump to it",
     "Curve (16 to 64 channels): Up, Down and the shapes of the CRV row but Period, from this step to the next "
     "command of its kind",
     "Curves: the clips play the Song's automation curves of their tracks, from the first entry of their pattern "
@@ -360,11 +359,15 @@ const char* const kLines[] = {
     "Digidrum - {1}",
     "Digidrum Channel (Hxx, 3-channel modes): the ST channel, A, B or C, that the Digidrum track of the chip takes "
     "from this step on, until the next one or Play; a Digidrum with a channel of its own keeps it",
+    "Digidrum priority: Authentic 3ch and Multi-PSG only (a hit has its own voice in 16 to 64 ch)",
+    "Digidrum priority: what plays when a hit of the Digidrum track and a note of the track of its channel fall on "
+    "the same line",
     "Digidrum slot to trigger",
     "Digidrum slot written on the rests",
     "Digidrum {1}",
     "Digidrum {1} - {2}",
     "Digidrum {1}: {2} bytes",
+    "Digidrum: the hit takes the channel",
     "Digidrums window: load the samples, set their rate, root note, tuning and loop",
     "Digidrums: the sample slots of the Digidrums window, 127 by default, up to 255; never fewer than the last one "
     "used, and an import that brings more adds them",
@@ -953,6 +956,7 @@ const char* const kLines[] = {
     "temperament from Tuning A4, the table kept with the project",
     "Note table: this project has no table of notes; an imported SNDH or SC68 brings its replay routine's",
     "Note written on the rests",
+    "Note: the hit is left out, the note plays",
     "Note: the note of the line, played until the next note or a note off (===); a click puts the cursor on it",
     "Notes are forced into the scale",
     "Notes played in turn by the hits of layer 1, in semitones above its note (0 4 7)",
@@ -1229,6 +1233,7 @@ const char* const kLines[] = {
     "Right click: copy, cut, paste, append it to the song, name or color it.",
     "Right click: copy, cut, paste, transpose, name or color it.",
     "Right click: copy, paste or rename.",
+    "Right click: its menu (edit, insert, repeats, loop point...)",
     "Right click: the pattern's length again, from its first step",
     "Right output",
     "Right side of the PSG",
@@ -2469,6 +2474,7 @@ const char* const kUiLines[] = {
     "Digidrum hits without their sample: {1}.",
     "Digidrum kits beyond {1} instruments, played by the track's pads: {2}.",
     "Digidrum of pad {1}",
+    "Digidrum priority",
     "Digidrum rates beyond 65535 Hz, clamped: {1}.",
     "Digidrum samples",
     "Digidrum samples cut to their 3 seconds: {1}.",

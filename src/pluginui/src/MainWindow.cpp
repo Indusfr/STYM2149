@@ -6205,6 +6205,7 @@ UndoEntry MainWindow::undoEntryLike(const UndoEntry& e) const {
             u.framesOf = extras_.global.framesOf;
             u.framesPhase = extras_.global.framesPhase;
             u.volSubtract = extras_.global.volSubtract;
+            u.digiNoteFirst = extras_.global.digiNoteFirst;
             u.noteTable = std::make_shared<const ymengine::NoteTable>(extras_.global.noteTable);
             u.pitchBank = std::make_shared<const std::vector<ymseq::PitchSlot>>(extras_.seq.pitchBank);
         }
@@ -6412,6 +6413,7 @@ void MainWindow::applyUndoEntry(const UndoEntry& e) {
             s.global.framesOf = d.framesOf;
             s.global.framesPhase = d.framesPhase;
             s.global.volSubtract = d.volSubtract;
+            s.global.digiNoteFirst = d.digiNoteFirst;
             if (d.noteTable) s.global.noteTable = *d.noteTable;
             if (d.pitchBank) s.seq.pitchBank = *d.pitchBank;
             if (d.registers) {
@@ -7533,7 +7535,10 @@ void MainWindow::showInfo() {
         music_ = InfoMusic::attach(
             spec, host_, true, std::random_device{}(),
             [demo, start = desk_.now()](double now) {
-                return demo->follow(now - start);  // new frame when the demo's time moved
+                // Mono follows the look chosen while the box is open: no colour left from the Color look.
+                const bool mono = !gemui::falconLook() && !gemui::prototypeLook(), look = mono != demo->mono();
+                if (look) demo->setMono(mono);
+                return demo->follow(now - start) || look;  // new frame when the demo's time moved
             },
             [this] { return playedSeq_.playing; });  // the status this window read (74)
     } else {

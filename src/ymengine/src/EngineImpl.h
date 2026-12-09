@@ -556,6 +556,7 @@ struct LaneState {
     std::array<int, kSeqChordVoices> polyLeft{};
     std::array<int64_t, kSeqChordVoices> polyOff{};
     int64_t polyDone = -1, rowSerial = 0;  // the last row whose chord voices played; rows of the track
+    uint64_t noteRow = 0;  // the Song's row (Impl::songRow) whose step of the track holds a note
     // uxx: a chord voice of the step started later, its countdown in samples (0: none) and what it plays.
     struct Strum {
         int64_t in = 0;
@@ -811,6 +812,7 @@ struct Engine::Impl {
     std::array<VirtualChannel, kVoices> vch{};  // channel of each voice (32-channel mode)
     std::array<uint8_t, 128> manualCut{};       // live notes cut by the sequencer, per MIDI note
     uint64_t stamp = 0;                         // attacks so far (Voice::age)
+    uint64_t songRow = 0;                       // rows of the Song played, from 1
     std::array<double, kTracks> bend{};   // pitch bend of each track, in semitones
     std::array<uint8_t, kTracks> program{};  // instrument chosen by Program Change (0: the sound of the track)
     std::array<double, kTracks> wheel{};  // wheel of each track, 0 to 1
@@ -6701,6 +6703,7 @@ struct Engine::Impl {
     void lanesCatchUp() noexcept;
     int64_t lanesDue(uint64_t& arps) const noexcept;  // arps: the tracks that run at each sample
     void laneTrigger(int i, double note, double level, int gen, double drumTr, int ins, uint64_t c) noexcept;
+    bool digiYields(int i, double note) const noexcept;  // Digidrum priority Note
     void killLane(int vi, bool hard, uint64_t c, bool cut = false) noexcept;
     void laneArpGateOff(int i, uint64_t c) noexcept;            // track arpeggio's note let go at its gate
     void laneArpRun(int i, double phase, uint64_t c) noexcept;

@@ -323,6 +323,7 @@ private:
     int speed_ = 6, cmdBpm_ = 0, entryBpm_ = 0;
     int32_t stepAcc_ = 0, stepDuration_ = 0;  // 16.16 ticks to the next step; a step's length
     uint32_t stamp_ = 0;
+    int rowNotes_ = 0;  // bit t: track t holds a note in this row (Digidrum priority Note)
     // The Digidrum track after the melodic ones (its stream, and its hit's hold as the gate), then the DMA tracks.
     std::array<Lane, kSyrStreams> lanes_{};  // (and the stream of the STE's bass and treble)
     bool tone_ = false;

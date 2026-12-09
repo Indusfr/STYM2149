@@ -927,8 +927,9 @@ void readLane(Reader& r, ymseq::Lane& l) {
 void writeSeqSettings(Writer& w, const GlobalParams& g, const ymseq::Project& p) {
     w.u8(uint8_t(g.seqClock));
     w.u8(g.resolution);
+    // Fade of CUT: Loop from: Digidrum priority Note.
     w.u8(uint8_t((g.loop ? 1 : 0) | (g.songMode ? 2 : 0) | (g.metronome ? 4 : 0) | (g.quantizeVbl ? 8 : 0) |
-                 (g.cutFade ? 16 : 0) | (g.songFromStart ? 32 : 0)));  // Fade of CUT: Loop from
+                 (g.cutFade ? 16 : 0) | (g.songFromStart ? 32 : 0) | (g.digiNoteFirst ? 64 : 0)));
     w.u8(g.sigNum);
     w.u8(g.sigDen);
     w.u8(uint8_t(p.current));
@@ -972,6 +973,7 @@ void readSeqSettings(Reader r, GlobalParams& g, ymseq::Project& p) {
         g.quantizeVbl = (f & 8) != 0;
         g.cutFade = (f & 16) != 0;
         g.songFromStart = (f & 32) != 0;
+        g.digiNoteFirst = (f & 64) != 0;
         g.sigNum = r.u8();
         g.sigDen = r.u8();
     }

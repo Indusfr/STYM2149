@@ -1676,6 +1676,8 @@ struct Writer {
         o.put16(24, tracksOut());
         o.b[50] = uint8_t(std::min<int>(g0.digidrumChannel[0], 2));
         o.put16(26, trackMask);
+        // Digidrum priority Note, with a Digidrum track only.
+        o.b[51] = g0.digiNoteFirst && ((trackMask >> kSyrDrumTrack) & 1u) ? 1 : 0;
         for (int t = 0; t < kSyrTracks; ++t) {
             const double gate = src.tracks[size_t(t)].seq.gate;
             o.put16(30 + 2 * size_t(t), std::clamp(int(std::lround(gate * 32768)), 0, 65535));

@@ -215,6 +215,12 @@ public:
     int digiOf(int t) const;             // the Digidrum track merged into YM track t, -1 none
     int mergeHost(int t) const;          // the YM track that shows Digidrum track t, -1 when t is shown
     bool digiHitAt(int t, int s, const ymseq::Pattern* side = nullptr) const;  // a hit of t's merged track at line s
+    // The hit shown in t's merged column at the Digidrum track's line ds, t's own line being s: none where the
+    // Digidrum priority is Note and t has a note there, the note playing.
+    bool digiPlayedAt(int t, int ds, int s, const ymseq::Pattern* side = nullptr) const;
+    // Merge Digi off: the note of a YM voice or the hit of the Digidrum track at line s (the line of the
+    // screen; each track at its own line there) that does not play, the other one taking the channel.
+    bool unplayedAt(int t, int s, const ymseq::Pattern* side = nullptr) const;
     bool typeDigiPad(int pad);           // keypad 1-8 on a merged note column: a hit of the Digidrum track; 0 clears it
     std::string headName(int t) const;   // "A1 + Digi1" for a merged column
     // The Digidrum track of the chip of YM track t, whatever the channel its hits play on, -1 when there is none
@@ -265,8 +271,10 @@ public:
         std::vector<int> autos;               // autoParams
     };
     ColumnShape columnShape(int t) const;
+    // digiStep: the step of the Digidrum track merged into the column, which keeps its own loop when the host track
+    // plays one of its own (polymetry); -1: s.
     std::string cellText(const ColumnShape& c, int t, int s, const ymseq::Pattern* side,
-                         std::optional<double> sideAt) const;
+                         std::optional<double> sideAt, int digiStep = -1) const;
     int trackChars(const ColumnShape& c, int t) const;
     // The characters of cellText that belong to a note outside the Piano Roll's Scale (bit i: character i), greyed
     // (Indus, 25/11/2026 22:17): the note and the chord voices shown; none without a scale or on a drum track.

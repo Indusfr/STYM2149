@@ -1202,6 +1202,7 @@ void Impl::seqTick(uint64_t c) noexcept {
     }
     if (global.metronome) metroTick();
     const int max = trackCount();
+    ++songRow;  // 
     for (int i = 0; i < max; ++i) {
         int p = 1, q = 1;
         if (trackDiv(i, p, q)) divRow(i, stepSamp, c);
@@ -1219,6 +1220,9 @@ void Impl::rowOf(int i, double stepSamp, uint64_t c) noexcept {
     LaneState& L = lanes[size_t(i)];
     if (L.delayIn > 0) lateRowNow(i, c);  // the Dxx of its row before (a track of its own division)
     ++L.rowSerial;
+    // A note in the step, which a hit of the Digidrum track on its channel gives way to with the Digidrum priority
+    // Note: from the data, as the .SYR's fields of the row (its Dxx or its CND aside).
+    if (const int st = trackStep(i); st >= 0 && seqLane(i).pat[size_t(st)] >= 0) L.noteRow = songRow;
     laneSwitches(i, c);
     // Dxx: the step of the row starts at tick xx, the rest of the row being its length; a tick beyond
     // the row is ignored. Its Fxx waits for it.
@@ -1670,6 +1674,25 @@ void Impl::renderClicks(const Outputs& out, uint32_t n) noexcept {
 }
 
 // ----------------------------------------------------------------------------------------------- Voices
+// Digidrum priority Note (Indus, 09/12/2026): in the 3-channel modes, the hit of Digidrum track i on `note`
+// gives way when the track of its channel holds a note in this row of the Song, as STYMREPL reads the fields of the
+// row: an active track, not at a division of its own, whatever its CND and its Dxx.
+bool Impl::digiYields(int i, double note) const noexcept {
+    if (!global.digiNoteFirst || studio() || dmaTrack(i) || !laneDigi(i)) return false;
+    const TrackPatch& src = tracks[size_t(i)].patch;
+    if (src.generator != Generator::Digidrum) return false;
+    const int k = chipOfTrack(i);
+    const int ch = digiChannelOf(k, digiSlotOf(src, note, padSlot, true, &digiPadsOf(src, VoiceTag::Sequencer, i)));
+    if (ch < 0 || ch > 2) return false;
+    const int max = trackCount();
+    for (int y = 0; y < max; ++y) {
+        if (y == i || chipOfTrack(y) != k || dmaTrack(y) || laneDigi(y) || laneVoice(y) != k * 3 + ch) continue;
+        int p = 1, q = 1;
+        return tracks[size_t(y)].mix.enabled && !trackDiv(y, p, q) && lanes[size_t(y)].noteRow == songRow;
+    }
+    return false;
+}
+
 // ins: instrument of the step (INS row), 0 for the sound of the track.
 void Impl::laneTrigger(int i, double note, double level, int gen, double drumTr, int ins, uint64_t c) noexcept {
     const Instrument* x = instrument(ins);
@@ -2145,6 +2168,8 @@ void Impl::laneStep(int i, double stepSamp, uint64_t c) noexcept {
         polyTrigger(i, l, st, lvl, l.mix[s], std::max<int64_t>(1, int64_t(std::floor(stepSamp))), drumTr, insStep, c);
     Voice* v = &voices[size_t(vi)];
     if (n >= 0 && l.cnd[s] && !cndPass(l.cnd[s], cndCycle(i, len), i)) n = -1;
+    // Digidrum priority Note: a hit on the channel whose track has a note in this row is left out.
+    if (n >= 0 && drumTrack && digiYields(i, n)) n = -1;
     // RTG: retriggers of the step (the sound of the step, level × 0.92).
     L.rtLeft = 0;
     if (n >= 0 && l.rtg[s] > 0) {

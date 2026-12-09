@@ -61,7 +61,8 @@
 //   +46 u8 noteLo, u8 noteHi the notes of the module: the range of the sounds' timer tables
 //   +48 off drums            the Digidrum hits (0: none): u16 n, then n records of kSyrDrumSize bytes
 //   +50 u8 drumChannel       the channel of the Digidrum track (0 to 2 for A to C), until an Hxx changes it
-//   +51 u8 0
+//   +51 u8 flags            bit 0: Digidrum priority Note: a hit is left out when the track of its channel,
+//                            active, holds a note in the fields of the row (STYMREPL assembled with NOTEFIRST)
 //   +52 off dma              the DMA tracks (0: none), see "DMA tracks" below
 //   +54 u8 bass, u8 treble   the STE's bass and treble when the Song starts: the data of the LMC1992 (0 to 12 for
 //                            -12 to 12 dB, 6 flat)

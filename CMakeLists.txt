@@ -19,6 +19,14 @@ if((STYM_BUILD_TOOLS AND NOT EXISTS "${CMAKE_SOURCE_DIR}/tools/common") OR (STYM
 endif()
 option(STYM_BUILD_PLUGIN "Build the plugin (JUCE 8: VST3, AU, AAX, LV2, CLAP, Standalone)" OFF)
 
+# 32-bit Windows: the programs see the 4 GB of address space a 64-bit Windows gives a 32-bit process,
+# not 2 GB. The editor's tests draw it at 200 % on a 125 % display (images of tens of MB each), which ran out of room
+# in 2 GB; the Standalone, the Player and the Synth get the same room for large projects and samples. On a DLL (the
+# plugins) the flag is ignored: the host's own decides.
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 4)
+  add_link_options(/LARGEADDRESSAWARE)
+endif()
+
 include(cmake/Warnings.cmake)
 include(cmake/AtariAudio.cmake)
 include(cmake/Lame.cmake)

@@ -329,6 +329,9 @@ msgstr "Nur Authentic 3ch und Multi-PSG: in 16 bis 64 Kanälen ist das Digidrum 
 msgid "Authentic 3ch and Multi-PSG; not the drum tracks nor the DMA"
 msgstr "Authentic 3ch und Multi-PSG; weder die Drum-Spuren noch der DMA"
 
+msgid "Authentic 3ch and Multi-PSG; the Replay BIN and the SNDH play it alike"
+msgstr "Authentic 3ch und Multi-PSG; Replay BIN und SNDH spielen es genauso"
+
 msgid "Authentic 3ch: an Atari ST or STE times its effects with the MFP"
 msgstr "Authentic 3ch: ein Atari ST oder STE taktet seine Effekte mit dem MFP"
 
@@ -632,9 +635,6 @@ msgstr "Klick: Spur fokussieren. Rechtsklick: umbenennen, Spur an, Effekt-, Akko
 msgid "Click: fold this Loop, a bracket with the times its entries play"
 msgstr "Klick: diesen Rücksprung einklappen, eine Klammer mit der Anzahl, wie oft seine Einträge spielen"
 
-msgid "Click: its menu (edit, insert, repeats, loop point...)"
-msgstr "Klick: ihr Menü (bearbeiten, einfügen, Wiederholungen, Loop-Punkt...)"
-
 msgid "Click: jump to it"
 msgstr "Klick: dorthin springen"
 
@@ -790,9 +790,6 @@ msgstr "Übergang zwischen Mitten- und Höhenband"
 
 msgid "Ctrl+click patches to select them"
 msgstr "Strg+Klick auf Patches, um sie auszuwählen"
-
-msgid "Ctrl+click: jump to it"
-msgstr "Strg+Klick: dorthin springen"
 
 msgid "Curve (16 to 64 channels): Up, Down and the shapes of the CRV row but Period, from this step to the next command of its kind"
 msgstr "Kurve (16 bis 64 Kanäle): Up, Down und die Formen der CRV-Zeile außer Period, von diesem Schritt bis zum nächsten Befehl seiner Art"
@@ -959,6 +956,12 @@ msgstr "Digidrum - {1}"
 msgid "Digidrum Channel (Hxx, 3-channel modes): the ST channel, A, B or C, that the Digidrum track of the chip takes from this step on, until the next one or Play; a Digidrum with a channel of its own keeps it"
 msgstr "Digidrum-Kanal (Hxx, 3-Kanal-Modi): der ST-Kanal A, B oder C, den die Digidrum-Spur des Chips ab diesem Schritt nimmt, bis zum nächsten oder bis Play; ein Digidrum mit eigenem Kanal behält ihn"
 
+msgid "Digidrum priority: Authentic 3ch and Multi-PSG only (a hit has its own voice in 16 to 64 ch)"
+msgstr "Digidrum priority: nur Authentic 3ch und Multi-PSG (ein Schlag hat in 16 bis 64 Kanälen eine eigene Stimme)"
+
+msgid "Digidrum priority: what plays when a hit of the Digidrum track and a note of the track of its channel fall on the same line"
+msgstr "Digidrum priority: was spielt, wenn ein Schlag der Digidrum-Spur und eine Note der Spur seines Kanals auf dieselbe Zeile fallen"
+
 msgid "Digidrum slot to trigger"
 msgstr "Auszulösender Digidrum-Slot"
 
@@ -973,6 +976,9 @@ msgstr "Digidrum {1} - {2}"
 
 msgid "Digidrum {1}: {2} bytes"
 msgstr "Digidrum {1}: {2} Bytes"
+
+msgid "Digidrum: the hit takes the channel"
+msgstr "Digidrum: der Schlag nimmt den Kanal"
 
 msgid "Digidrums window: load the samples, set their rate, root note, tuning and loop"
 msgstr "Digidrums-Fenster: die Samples laden, Rate, Grundton, Stimmung und Schleife einstellen"
@@ -2591,6 +2597,9 @@ msgstr "Note table: Dieses Projekt hat keine Notentabelle; ein importiertes SNDH
 msgid "Note written on the rests"
 msgstr "Auf die Pausen geschriebene Note"
 
+msgid "Note: the hit is left out, the note plays"
+msgstr "Note: der Schlag entfällt, die Note spielt"
+
 msgid "Note: the note of the line, played until the next note or a note off (===); a click puts the cursor on it"
 msgstr "Note: die Note der Zeile, gespielt bis zur nächsten Note oder einem Note-off (===); ein Klick setzt den Cursor darauf"
 
@@ -3358,6 +3367,9 @@ msgstr "Rechtsklick: kopieren, ausschneiden, einfügen, transponieren, benennen 
 
 msgid "Right click: copy, paste or rename."
 msgstr "Rechtsklick: kopieren, einfügen oder umbenennen."
+
+msgid "Right click: its menu (edit, insert, repeats, loop point...)"
+msgstr "Rechtsklick: ihr Menü (bearbeiten, einfügen, Wiederholungen, Loop-Punkt...)"
 
 msgid "Right click: the pattern's length again, from its first step"
 msgstr "Rechtsklick: wieder die Länge des Patterns, ab seinem ersten Schritt"
@@ -7310,6 +7322,10 @@ msgstr "Digidrum-Kits über {1} Instrumente hinaus, mit den Pads der Spur gespie
 msgctxt "ui"
 msgid "Digidrum of pad {1}"
 msgstr "Digidrum von Pad {1}"
+
+msgctxt "ui"
+msgid "Digidrum priority"
+msgstr "Digidrum-Vorrang"
 
 msgctxt "ui"
 msgid "Digidrum rates beyond 65535 Hz, clamped: {1}."

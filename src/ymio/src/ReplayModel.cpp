@@ -62,6 +62,7 @@ bool ReplayModel::init(int song, bool onePass, int timers) noexcept {
     step_ = -1;
     stepAcc_ = 0;
     stamp_ = 0;
+    rowNotes_ = 0;
     ticks_ = 0;
     lanes_ = {};
     for (int t = 0; t < kSyrTracks; ++t) {
@@ -614,6 +615,10 @@ void ReplayModel::step() noexcept {
         d = bpm ? int32_t(u32(song_ + 20) / uint32_t(bpm)) : int32_t(u32(song_ + 24));
     }
     stepDuration_ = d;
+    // The tracks of the channels whose fields of the row hold a note: active, not at a division of their own.
+    rowNotes_ = 0;
+    for (int t = 0; t < kSyrTracks; ++t)
+        if (((trackMask_ >> t) & 1u) && !lanes_[size_t(t)].divQ && f[size_t(t)].note >= 0) rowNotes_ |= 1 << t;
     for (int t = 0; t < kSyrTracks; ++t) {
         if (!((trackMask_ >> t) & 1u)) continue;
         Lane& L = lanes_[size_t(t)];
@@ -839,6 +844,8 @@ void ReplayModel::drumHit(const Fields& f, int32_t d, int32_t whole) noexcept {
     const size_t rec = size_t(drums_) + 2 + size_t(f.note) * kSyrDrumSize;
     const int ch = u8(rec + 16) < 3 ? u8(rec + 16) : digiCh_;
     if (!drums_ || f.note >= u16(drums_) || !((timers_ >> ch) & 1)) return;  // no timer for the channel: no hit
+    // Digidrum priority Note: the track of the channel holds a note in this row, which plays.
+    if ((u8(51) & 1) && ((rowNotes_ >> ch) & 1)) return;
     if (lastCh_ != ch && lives(lastCh_)) {  // the hit that plays on another channel stops there
         cut(lastCh_, uint32_t(-stepAcc_));
         touch(lastCh_);

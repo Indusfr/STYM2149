@@ -55,7 +55,7 @@ struct RowSpec {
 constexpr const char* kKeyTip =
     "The letter of its Ctrl shortcut. The letter of another shortcut swaps the two; those kept for copy, paste, undo, "
     "quit and the Tracker are greyed";
-constexpr std::array<RowSpec, 88> kSpecs = {{
+constexpr std::array<RowSpec, 89> kSpecs = {{
     {"setComputer", "Computer", nullptr},  // the tooltip of the Computer button of the SYSTEM frame
     {"setRam", "RAM",
      "RAM of the Atari: the Digidrum and DMA samples share it in 3 ch, once per chip in Multi-PSG (an Atari each)\n"
@@ -245,6 +245,11 @@ constexpr std::array<RowSpec, 88> kSpecs = {{
      "Scaled: VOL lowers the whole sound in decibels, its tail kept\n"
      "Authentic 3ch and Multi-PSG; not the drum tracks nor the DMA\n"
      "A track can have its own: right click on VOL in the Piano Roll, or on the track's name in the Tracker"},
+    // A hit and a note on the same channel and line (Indus, 09/12/2026 04:12).
+    {"setDigiPriority", "Digidrum priority",
+     "Digidrum priority: what plays when a hit of the Digidrum track and a note of the track of its channel fall on "
+     "the same line\nDigidrum: the hit takes the channel\nNote: the hit is left out, the note plays\n"
+     "Authentic 3ch and Multi-PSG; the Replay BIN and the SNDH play it alike"},
     // Heard on the move (Indus, 06/12/2026 19:32-19:34), also the Audition button of the Tracker.
     {"setTrackerAudition", "Audition",
      "What the Tracker plays when its cursor moves onto a line, stopped\n"
@@ -281,6 +286,7 @@ constexpr const char* kNoteTableWhy =
 constexpr const char* kFramesPlayedWhy =
     "Frames played: Ticks timing only (the resolution menu of the Piano Roll)";
 constexpr const char* kStepVolumeWhy = "Step volume: Authentic 3ch and Multi-PSG only (VOL is a gain in 16 to 64 ch)";
+constexpr const char* kDigiPriorityWhy = "Digidrum priority: Authentic 3ch and Multi-PSG only (a hit has its own voice in 16 to 64 ch)";
 constexpr const char* kStWhy = "ST only: on the STE, the DMA plays a module (set Computer to ST)";
 constexpr const char* kRamWhy = "RAM: Authentic 3ch and Multi-PSG only (no limit in 16 to 64 ch)";
 constexpr const char* kRendererWhy = "Renderer: Windows only";
@@ -443,6 +449,7 @@ bool SettingsWindow::differs(int row) const {
     case kNoteTable: return m_.extras().global.noteTable.equal != s.flag;
     case kFramesPlayed: return SettingsOwner::framesText(m_.extras().global) != s.text;
     case kStepVolume: return m_.extras().global.volSubtract != s.flag;
+    case kDigiPriority: return m_.extras().global.digiNoteFirst != s.flag;
     case kRam: return std::to_string(m_.extras().steRam) != s.text;
     case kInsSlots:
     case kDigiSlots:
@@ -573,6 +580,7 @@ void SettingsWindow::remember(int row) {
     case kNoteTable: s.flag = m_.extras().global.noteTable.equal; break;
     case kFramesPlayed: s.text = SettingsOwner::framesText(m_.extras().global); break;
     case kStepVolume: s.flag = m_.extras().global.volSubtract; break;
+    case kDigiPriority: s.flag = m_.extras().global.digiNoteFirst; break;
     case kMidiClock: param(Global::ArpClock); break;
     case kRouting: param(Global::MidiRouting); break;
     case kVelocity: param(Global::Velocity); break;
@@ -723,6 +731,10 @@ void SettingsWindow::putBack() {
             m_.host_.editExtras([on = s.flag](plugin::NonParamState& st) { st.global.volSubtract = on; });
             m_.pullExtras();
         }
+        if (r == kDigiPriority && m_.extras().global.digiNoteFirst != s.flag) {
+            m_.host_.editExtras([on = s.flag](plugin::NonParamState& st) { st.global.digiNoteFirst = on; });
+            m_.pullExtras();
+        }
         if (r == kFramesPlayed && SettingsOwner::framesText(m_.extras().global) != s.text) {
             m_.host_.editExtras([t = s.text](plugin::NonParamState& st) { SettingsOwner::framesFromText(t, st.global); });
             m_.pullExtras();
@@ -773,7 +785,7 @@ std::vector<int> SettingsWindow::engineRows() const {
     if (m_.player())
         return {kComputer, kChain, kYmMixing, kResampling, kBass, kTreble, kGlide, kSoftClip};
     std::vector<int> rows = {kComputer, kRam,     kClock,     kA4,       kNoteTable, kChain,     kResampling, kBass,    kTreble, kGlide,
-                             kSoftClip, kYmMixing, kTimer, kVbl,     kFramesPlayed, kStepVolume, kQuantize, kInsSlots,  kDigiSlots,  kDmaSlots};
+                             kSoftClip, kYmMixing, kTimer, kVbl,     kFramesPlayed, kStepVolume, kDigiPriority, kQuantize, kInsSlots,  kDigiSlots,  kDmaSlots};
     rows.insert(rows.begin(), kMachine);  // always, greyed at Off outside Multi-PSG
     return rows;
 }
@@ -1084,6 +1096,20 @@ std::vector<MenuItem> SettingsWindow::rowItems(int row, int& checked) {
             out.push_back(std::move(e));
         }
         checked = m.extras().global.volSubtract ? 0 : 1;
+        return out;
+    }
+    case kDigiPriority: {  // Digidrum or Note, a setting of the project
+        std::vector<MenuItem> out;
+        for (int i = 0; i < 2; ++i) {
+            MenuItem e = entry(i ? "Note" : "Digidrum");
+            e.pick = [this, i] {
+                m_.host_.editExtras([i](plugin::NonParamState& s) { s.global.digiNoteFirst = i == 1; });
+                m_.pullExtras();
+                refresh();
+            };
+            out.push_back(std::move(e));
+        }
+        checked = m.extras().global.digiNoteFirst ? 1 : 0;
         return out;
     }
     case kTrackerMerge: {  // a setting of the project
@@ -1442,6 +1468,9 @@ void SettingsWindow::refresh() {
     btns_[kStepVolume].setEnabled(!studio);  // the choice kept
     btns_[kStepVolume].setTip(studio ? kStepVolumeWhy : kSpecs[kStepVolume].tip);
     labs_[kStepVolume].setDim(studio);
+    btns_[kDigiPriority].setEnabled(!studio);  // the choice kept
+    btns_[kDigiPriority].setTip(studio ? kDigiPriorityWhy : kSpecs[kDigiPriority].tip);
+    labs_[kDigiPriority].setDim(studio);
     const bool mpe = studio && m_.pv(Global::Mpe) >= 0.5f;
     btns_[kMpe].setEnabled(studio);
     btns_[kMpe].setTip(studio ? kSpecs[kMpe].tip : kMpeModeWhy);
@@ -1519,7 +1548,7 @@ std::vector<SettingsWindow::TabSpec> SettingsWindow::tabs() const {
     return {{"Atari",
              {{{"MACHINE", {kMachine, kComputer, kRam, kClock, kA4, kNoteTable}}},
               {{"OUTPUT", {kChain, kYmMixing, kBass, kTreble, kGlide, kSoftClip, kResampling}}}}},
-            {"Engine", {{{"REPLAY", {kTimer, kVbl, kFramesPlayed, kStepVolume, kQuantize}}}, {{"PROJECT", {kInsSlots, kDigiSlots, kDmaSlots}}}}},
+            {"Engine", {{{"REPLAY", {kTimer, kVbl, kFramesPlayed, kStepVolume, kDigiPriority, kQuantize}}}, {{"PROJECT", {kInsSlots, kDigiSlots, kDmaSlots}}}}},
             {"MIDI",
              {{{"INPUT", {kMidiClock, kRouting, kVelocity, kVelocityCurve, kDrumPads}}},
               {{"CONTROLLERS",

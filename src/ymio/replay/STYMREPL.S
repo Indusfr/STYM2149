@@ -88,6 +88,8 @@ PTAB            equ     RTG             ; the bank of pitch tables: Mxx beyond 0
 VOLSUB          equ     RTG             ; Subtracted step volume: VOL takes 15 - VOL steps off the volume
                                         ; of each frame, down to 0 (the high nibble of the attenuation tables),
                                         ; with RTG (0: the module's VOL must be Scaled)
+NOTEFIRST       equ     DIGIDRUM        ; Digidrum priority Note (header +51 bit 0): a hit gives way to
+                                        ; the note attacked in its row on its channel, with DIGIDRUM
 MIDISYNC        equ     1               ; Multi-PSG by MIDI: the 'SYM' file of a Multi-PSG Song, one module
                                         ; per PSG, each on an Atari of its own; PSG 1 (the master) sends a MIDI
                                         ; clock byte at each tick, the others play a tick at each one they receive
@@ -964,6 +966,10 @@ ini_nv:
         endc
         ifeq    DIGIDRUM
         btst    #3,27(a5)               ; a module with a Digidrum track: not for this routine
+        bne     ini_bad
+        endc
+        ifeq    NOTEFIRST
+        btst    #0,51(a5)               ; or with the Digidrum priority Note 
         bne     ini_bad
         endc
         ifeq    DMA
@@ -5108,7 +5114,7 @@ ds_2:
         beq.s   ds_x
         move.w  V_DLAST(a6),d0
         bmi.s   ds_x
-        bra.s   ds_cut
+        bra     ds_cut
 ds_2l:
         endc
         tst.w   d5
@@ -5145,6 +5151,21 @@ ds_h1:
         bsr     chvoice
         tst.b   O_TALLOW(a4)            ; no timer for the channel: no hit
         beq.s   ds_x
+        ifne    NOTEFIRST
+; Digidrum priority Note: the track of the channel, active, holds a note in the fields of the row (a
+; track at a division of its own has none there), which plays.
+        btst    #0,51(a5)
+        beq.s   ds_hn
+        move.w  V_MASK(a6),d0
+        btst    d7,d0
+        beq.s   ds_hn
+        moveq   #F_SIZE,d0
+        mulu    d7,d0
+        lea     FIELDS(a6),a0
+        tst.w   (a0,d0.w)               ; F_MASK: a note
+        bmi     ds_x
+ds_hn:
+        endc
         move.w  V_DLAST(a6),d0          ; the hit that plays on another channel stops there
         bmi.s   ds_h3
         cmp.w   d7,d0

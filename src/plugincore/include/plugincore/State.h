@@ -20,7 +20,8 @@
 //   NAME (only if a track is named): u8 count, then per track u8 length and the name in ASCII.
 //   TINS (only if a track has an instrument): u8 count, then per track u16 instrument (slot + 1, 0 none).
 //   SEQS: sequencer settings: u8 clock (0 Free run, 1 MIDI, 2 Host sync), u8 resolution (RESOS), u8 flags
-//         (1 loop, 2 Song, 4 metronome, 8 Quantize to VBL), u8 numerator and u8 denominator of the time signature,
+//         (1 loop, 2 Song, 4 metronome, 8 Quantize to VBL, 16 Fade of CUT, 32 Loop from Start, 64 Digidrum priority
+//         Note), u8 numerator and u8 denominator of the time signature,
 //         u8 current pattern, u8 displayed bank, 32 × u8 last pattern of each bank, 8 × u32 patterns created
 //         (bit n of word w = pattern 32w + n; 4 banks and one u32 earlier), then u8 track count and per track u8 octave (seqOct) and u16 own length; then u8 level of the
 //         metronome, 0 to 100 % (100 when absent), u8 length of the fade of a CUT (5 when absent), u8
