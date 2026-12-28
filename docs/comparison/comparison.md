@@ -248,7 +248,7 @@ STYM2149’s Player view and the STYM2149 Player application share the same code
 - Atari ecosystem: import and export of YM, SNDH, SC68, maxYMiser, YM-Tracker, TTrak, Arkos Tracker; PT3, VGM and Quartet import; SNDH 99.994% exact, imported with few instruments; tempo and loops found on import; a 68000 routine that also plays Echo, LFO, SLD, RTG, the YM Pad, the arpeggio, the chip vibrato, pitch tables, automation and polymetry, assembled to measure for each Replay BIN by a built-in 68000 assembler; Replay BIN read back as a project and played by the Player; SNDH and SC68 exports true to their specifications; compressed projects that fit on a floppy disk; 68000 load quantified on export; project header (title, authors, year) carried into exports.
 - A complete player, built in and standalone, that also reads SC68, PT3, VGM and Quartet, shows the voices of every chip in Multi-PSG and 16 to 64 channels, with twelve listening tools, A-B loop, passes per title, ReplayGain normalisation, Mini view, Sleep timer, To Studio without stopping playback, tagged audio export, file associations and a command line.
 - Wide availability: five plugin formats (VST2, VST3, CLAP, LV2 on Linux, AU on macOS) and a standalone application, Windows 64 and 32-bit, Linux DEB and RPM, and macOS universal (Apple Silicon and Intel) for all three programs; lightened plugin, resources in a separate Assets folder.
-- Open and validated: AGPLv3, FR and EN manuals in PDF, the MIDI controllers manual included, and man pages, tooltips in six languages, pluginval level 10, sanitizers, continuous integration on Windows and Linux.
+- Open and validated: code under AGPLv3, the Replay BIN’s 68000 routines (STYMREPL) and the .SYR format under MIT, free inside exported music, demo songs under CC BY-NC-SA 4.0; FR and EN manuals in PDF, the MIDI controllers manual included, and man pages, tooltips in six languages, pluginval level 10, sanitizers, continuous integration on Windows and Linux.
 - Comfortable to work with: autosave and recovery after a crash, editable shortcuts, 50 to 200% zoom, several projects as icons on the desktop.
 - Two colour modes: the ST’s monochrome GEM, or the raised grey of the Falcon’s TOS 4 on its cyan desktop.
 
@@ -262,7 +262,6 @@ STYM2149’s Player view and the STYM2149 Player application share the same code
 - Incomplete imports: 0.006% of SNDH frames wrong, 8 SC68 files out of 1,182 that do not play, 4 of which sc68 plays; PT3 and VGM checked on synthetic files only; no VTX or AY.
 - Controllers barely tried on the hardware yet: the Akai Fire and the Launchpad Pro MK3 are tested, 14 other files are still to be tried and the remaining 31 are written from their makers’ guides; none is guaranteed.
 - On macOS, no installer and no notarisation: the bundles are copied by hand and the quarantine removed before the first start.
-- VST2 legally grey: SDK rewritten “clean room”, VST trademark owned by Steinberg.
 
 ## Sources
 
