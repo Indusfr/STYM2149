@@ -334,6 +334,7 @@ void MixerWindow::build() {
         strips_[i].fader.setId("mixFad" + std::to_string(i));
         strips_[i].faderR.setId("mixFadR" + std::to_string(i));
         strips_[i].pan.setId("mixPan" + std::to_string(i));
+        strips_[i].send.setId("mixSend" + std::to_string(i));  // the V-Pots' Send mode
     }
     // .mstrip .btn: 11 px, margins 1 px / 4 px, 22 px at least; written three times before (O-C9).
     const auto styleButtons = [](std::initializer_list<gemui::Button*> bs) {
@@ -443,7 +444,7 @@ void MixerWindow::build() {
     }
     master_.setVertical(true);
     master_.setRange(0, 100, 1);
-    master_.setTip("Master output level");
+    master_.setTip("Master: level of the mix, before the Output of the main window");
     // Two Masters (seventh DAW test, item 83): second fader, balance and Link, styled like the strips'.
     master2_.setVertical(true);
     master2_.setRange(0, 100, 1);
@@ -474,6 +475,8 @@ void MixerWindow::build() {
     add(outR_);
     for (VuMeter& v : masterVu_) add(v);
     for (MiniScope& sc : masterScope_) add(sc);
+    master_.setId("mixMaster");    // a controller's rightmost fader, MIDI learn
+    master2_.setId("mixMaster2");
     masterScope_[0].setId("mixMasterScope");
     masterScope_[1].setId("mixMasterScopeR");
     // A click opens the Master's Scope window (Indus, 05/12/2026 15:57), as a track's.
@@ -1409,7 +1412,8 @@ void MixerWindow::refresh() {
     }
     link_.setEnabled(!masterMono());
     // Tips of the two Masters: the outputs.
-    master_.setTip(stereoOut() ? "Master: level of the left output (both with Link)" : "Master output level");
+    master_.setTip(stereoOut() ? "Master: level of the left output (both with Link)"
+                                 : "Master: level of the mix, before the Output of the main window");
     master2_.setTip("Master: level of the right output (both with Link)");
     link_.setTip("Link: one Master for both outputs; off: a level for each");
     outLab_.setText(stereoOut() ? "Out L" : "Out");
@@ -1438,6 +1442,34 @@ void MixerWindow::refresh() {
     }
     layout();
     if (m_.cur_ != revealed_) reveal(m_.cur_);
+}
+
+std::pair<gemui::Rect, gemui::Rect> MixerWindow::ctrlFrame() const {
+    const auto [width, master] = m_.session_.mixFrame();
+    gemui::Rect tracks, mast;
+    if (width <= 0 && !master) return {};
+    const int first = m_.surface_.firstTrack();
+    for (int t = first; t < std::min(first + width, shown_); ++t) {
+        const gemui::Rect r = strips_[size_t(t)].back.bounds();
+        if (r.w <= 0 || r.h <= 0) continue;
+        tracks = tracks.w <= 0 ? r : tracks.unite(r);
+    }
+    tracks = tracks.intersect(pane_.viewport());
+    if (master)
+        if (const std::optional<gemui::Rect> a = rectOf("mixMasterArea")) mast = *a;
+    return {tracks, mast};
+}
+
+void MixerWindow::paintOver(gemui::Painter& p) {
+    gemui::FloatWindow::paintOver(p);
+    const auto [tracks, mast] = ctrlFrame();
+    for (const gemui::Rect& r : {tracks, mast}) {
+        if (r.w <= 0 || r.h <= 0) continue;
+        const gemui::Rect was = p.clip();
+        p.setClip(was.intersect(bounds()));
+        SessionGrid::paintFrame(p, gemui::Rect{r.x + 4, r.y + 4, r.w - 8, r.h - 8});  // inside the strips' edges
+        p.setClip(was);
+    }
 }
 
 // Scrolls the least needed: left edge on the strip's left when it is cut on the left, right edge otherwise.

@@ -1,0 +1,126 @@
+{
+  "format": 1,
+  "id": "behringer-x-touch-mini",
+  "name": "X-Touch Mini (standard mode, layer A)",
+  "status": "documentation",
+  "vendor": "Behringer",
+  "ports": {
+    "in": [
+      "X-TOUCH MINI"
+    ],
+    "out": [
+      "X-TOUCH MINI"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC1",
+      "id": "mixPan@0",
+      "range": true
+    },
+    {
+      "key": "CC2",
+      "id": "mixPan@1",
+      "range": true
+    },
+    {
+      "key": "CC3",
+      "id": "mixPan@2",
+      "range": true
+    },
+    {
+      "key": "CC4",
+      "id": "mixPan@3",
+      "range": true
+    },
+    {
+      "key": "CC5",
+      "id": "mixPan@4",
+      "range": true
+    },
+    {
+      "key": "CC6",
+      "id": "mixPan@5",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "id": "mixPan@6",
+      "range": true
+    },
+    {
+      "key": "CC8",
+      "id": "mixPan@7",
+      "range": true
+    },
+    {
+      "key": "Note8",
+      "id": "mixTrk@0"
+    },
+    {
+      "key": "Note9",
+      "id": "mixTrk@1"
+    },
+    {
+      "key": "Note10",
+      "id": "mixTrk@2"
+    },
+    {
+      "key": "Note11",
+      "id": "mixTrk@3"
+    },
+    {
+      "key": "Note12",
+      "id": "mixTrk@4"
+    },
+    {
+      "key": "Note13",
+      "id": "mixTrk@5"
+    },
+    {
+      "key": "Note14",
+      "id": "mixTrk@6"
+    },
+    {
+      "key": "Note15",
+      "id": "mixTrk@7"
+    },
+    {
+      "key": "Note16",
+      "id": "mixSel@0"
+    },
+    {
+      "key": "Note17",
+      "id": "mixSel@1"
+    },
+    {
+      "key": "Note18",
+      "id": "mixSel@2"
+    },
+    {
+      "key": "Note19",
+      "id": "mixSel@3"
+    },
+    {
+      "key": "Note20",
+      "id": "mixSel@4"
+    },
+    {
+      "key": "Note21",
+      "id": "mixSel@5"
+    },
+    {
+      "key": "Note22",
+      "id": "mixSel@6"
+    },
+    {
+      "key": "Note23",
+      "id": "mixSel@7"
+    },
+    {
+      "key": "CC9",
+      "id": "mixMaster",
+      "range": true
+    }
+  ]
+}

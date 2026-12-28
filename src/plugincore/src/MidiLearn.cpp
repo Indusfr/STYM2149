@@ -115,6 +115,8 @@ MidiMap parseMidiMap(std::string_view text) {
             return f ? f->truthy(fallback) : fallback;
         };
         b.channel = integer("ch", 0, 0, 16);
+        const json::Value* port = t.find("port");
+        b.port = port && port->isString() ? port->string() : std::string();
         b.lo = std::clamp(num("lo", 0), 0.0, 1.0);
         b.hi = std::clamp(num("hi", 1), 0.0, 1.0);
         b.invert = flag("inv", false);
@@ -145,7 +147,7 @@ MidiMap parseMidiMap(std::string_view text) {
             if (!key || !key->isString() || !read(key->string(), t, b)) continue;
             // The same key, channel and control twice: the last one wins, in the first one's place.
             auto same = std::find_if(map.begin(), map.end(), [&](const MidiBinding& o) {
-                return o.key == b.key && o.channel == b.channel && o.id == b.id;
+                return o.key == b.key && o.channel == b.channel && o.port == b.port && o.id == b.id;
             });
             if (same != map.end()) *same = b;
             else map.push_back(b);
@@ -169,6 +171,7 @@ std::string dumpMidiMap(const MidiMap& map) {
         t.set("kind", b.range ? "range" : "btn");
         // Only what differs from a plain binding.
         if (b.channel != 0) t.set("ch", b.channel);
+        if (!b.port.empty()) t.set("port", b.port);
         if (b.lo != def.lo) t.set("lo", b.lo);
         if (b.hi != def.hi) t.set("hi", b.hi);
         if (b.invert) t.set("inv", true);
@@ -187,16 +190,18 @@ std::string dumpMidiMap(const MidiMap& map) {
     return json::dump(a);
 }
 
-void bindMidi(MidiMap& map, std::string_view key, std::string id, bool range, int channel, bool stack) {
+void bindMidi(MidiMap& map, std::string_view key, std::string id, bool range, int channel, bool stack,
+              std::string_view port) {
     MidiBinding b;
     b.key = std::string(key);
     b.id = std::move(id);
     b.range = range;
     b.channel = std::clamp(channel, 0, 16);
+    b.port = std::string(port);
     bool placed = false;
     for (size_t i = 0; i < map.size();) {
         const MidiBinding& o = map[i];
-        if (o.key != key || o.channel != b.channel || (stack && o.id != b.id)) {
+        if (o.key != key || o.channel != b.channel || o.port != b.port || (stack && o.id != b.id)) {
             ++i;
             continue;
         }
@@ -212,17 +217,20 @@ void bindMidi(MidiMap& map, std::string_view key, std::string id, bool range, in
     if (!placed) map.push_back(std::move(b));
 }
 
-const MidiBinding* findMidi(const MidiMap& map, std::string_view key, int channel) noexcept {
+bool midiHeard(const MidiBinding& b, std::string_view key, int channel, std::string_view port) noexcept {
+    return b.key == key && (channel == 0 || b.channel == 0 || b.channel == channel) && (b.port.empty() || b.port == port);
+}
+
+const MidiBinding* findMidi(const MidiMap& map, std::string_view key, int channel, std::string_view port) noexcept {
     for (const MidiBinding& b : map)
-        if (b.key == key && (channel == 0 || b.channel == 0 || b.channel == channel)) return &b;
+        if (midiHeard(b, key, channel, port)) return &b;
     return nullptr;
 }
 
-std::vector<int> findAllMidi(const MidiMap& map, std::string_view key, int channel) noexcept {
+std::vector<int> findAllMidi(const MidiMap& map, std::string_view key, int channel, std::string_view port) noexcept {
     std::vector<int> out;
     for (size_t i = 0; i < map.size(); ++i)
-        if (map[i].key == key && (channel == 0 || map[i].channel == 0 || map[i].channel == channel))
-            out.push_back(int(i));
+        if (midiHeard(map[i], key, channel, port)) out.push_back(int(i));
     return out;
 }
 
@@ -230,7 +238,7 @@ MidiMap mergeMidiMaps(const MidiMap& first, const MidiMap& second) {
     MidiMap out = first;
     for (const MidiBinding& b : second)
         if (std::none_of(first.begin(), first.end(),
-                         [&](const MidiBinding& f) { return f.key == b.key && f.channel == b.channel; }))
+                         [&](const MidiBinding& f) { return f.key == b.key && f.channel == b.channel && f.port == b.port; }))
             out.push_back(b);
     return out;
 }
@@ -419,9 +427,25 @@ bool MidiKeys::anyNote(int n) const noexcept {
     return std::any_of(notes.begin(), notes.end(), [n](const std::bitset<128>& b) { return b.test(size_t(n)); });
 }
 
-MidiKeys midiKeys(const MidiMap& map) {
+bool MidiKeys::hears(const std::array<uint8_t, 3>& m) const noexcept {
+    const int st = m[0] & 0xF0;
+    const size_t ch = size_t(m[0] & 0x0F), n = size_t(m[1] & 0x7F);
+    switch (st) {
+    case 0x80:
+    case 0x90: return notes[ch].test(n);
+    case 0xB0: return cc[ch].test(n);
+    case 0xC0: return program.test(ch);
+    case 0xD0: return pressure.test(ch);
+    case 0xE0: return bend.test(ch);
+    default: return false;
+    }
+}
+
+MidiKeys midiKeys(const MidiMap& map, std::string_view port) {
     MidiKeys k;
     for (const MidiBinding& b : map) {
+        // A binding of a controller's own port: heard on it alone, never in the host's stream.
+        if (!b.port.empty() && b.port != port) continue;
         int n = 0;
         const int kind = midiKeyKind(b.key, n);
         for (int c = 0; c < 16; ++c) {

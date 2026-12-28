@@ -395,7 +395,9 @@ void HelpWindow::relayout() {
     // in a scrolled body under them, as tall as the tallest tab (the window keeps its size from one tab to the next),
     // at most 70 % of the desktop (.mixbody max-height:70vh); the vertical scroll bar, when a tab overflows, takes its
     // width from the table.
-    const double maxH = 0.7 * (desktop() ? desktop()->height() : DeskSize::kHeight);
+    // The desktop of the Player's Mini view is only as tall as its strip and grows around a window opened on it:
+    // the default desktop's then, as in the other views (Indus, 26/12/2026 17:51, « trop petit et illisible »).
+    const double maxH = 0.7 * std::max(desktop() ? desktop()->height() : 0, DeskSize::kHeight);
     const double x = laidOut_ ? box().x : double(kX), y = laidOut_ ? box().y : double(kY);
     // The tab buttons: TOS 4's radio buttons, the row centred on the window.
     const double top = y + kInset + gemui::TitleBar::kHeight;

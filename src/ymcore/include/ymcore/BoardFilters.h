@@ -55,6 +55,8 @@ public:
     // filtering.
     void prepare(double tickHz, double rUpOhm, double rDownOhm, double farad) noexcept;
     void reset() noexcept { y_ = 0; }
+    double state() const noexcept { return y_; }
+    void setState(double y) noexcept { y_ = y; }
     double process(double x) noexcept {
         y_ = x + (y_ - x) * (x >= y_ ? aUp_ : aDown_);
         return y_;

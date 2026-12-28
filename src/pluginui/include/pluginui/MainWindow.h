@@ -12,6 +12,7 @@
 #pragma once
 #include <array>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -28,6 +29,7 @@
 #include "plugincore/AudioExport.h"
 #include "plugincore/Controllers.h"
 #include "plugincore/DemoSongs.h"
+#include "plugincore/MidiFiles.h"
 #include "plugincore/Parameters.h"
 #include "plugincore/RegisterFiles.h"
 #include "plugincore/State.h"
@@ -37,6 +39,7 @@
 #include "pluginui/MidiMapWindow.h"
 #include "pluginui/PolymetryWindow.h"
 #include "pluginui/SessionWindow.h"
+#include "pluginui/PortScout.h"
 #include "pluginui/SurfaceLink.h"
 #include "pluginui/MasterFxWindow.h"
 #include "pluginui/StepSoundWindow.h"
@@ -99,6 +102,9 @@ class InfoMusic;
 // read and write its state (values_, extras_, cur_, the undo helpers...) directly.
 class MainWindow : public gemui::Widget, public SettingsOwner, public DeskSize {
 public:
+    // The default name of an export (Indus, 24/12/2026 07:04): the song's title (Title of its tags, else the
+    // Song's name) with its spaces as _, then `suffix` and the extension of `fallback`; `fallback` without a title.
+    std::string titledName(const std::string& fallback, const std::string& suffix = {}) const;
     // Editor desktop (DeskSize): 1272 × 944, 1344 × 984, then a whole number of cells of the desktop
     // icons across and down below the GEM menu bar: ten columns and twelve rows by default, 1600 × 1176,
     // A and B side by side at the left of the centred main window, and a band of desktop under it for the other
@@ -113,6 +119,10 @@ public:
     // F11 (no Options entry): the host's full screen switched, the desktop sized for it.
     void toggleFullScreen();
     void setZoom(int percent);  // Options > Zoom: the host's zoom of the mode shown
+    // Full screen at zoom `percent` holds the main window whole, under the menu bar; true out of full screen
+    // or where the host does not say.
+    bool zoomFits(int percent) const;
+    void fitZoom();
     // Menu bar at the top of the desktop, as on a GEM desktop (ninth DAW test, item 101): the windows stay below it.
     static constexpr int kMenuH = gemui::MenuBar::kHeight;
     // Main window: 980 px wide, centred as in the prototype's page (body flex, align-items:center), 18 px below the
@@ -181,7 +191,8 @@ public:
     // Alert with one OK button (host errors: unreadable audio file...).
     void showMessage(std::string_view text, gemui::AlertIcon icon = gemui::AlertIcon::Stop) override;
     gemui::Desktop& playerDesk() noexcept override { return desk_; }
-    const plugin::ParamValues& values() const noexcept override { return values_; }
+    // The Player view's with its own Computer: what its Settings and its rows read.
+    const plugin::ParamValues& values() const noexcept override;
     // The project's own values, the host's: values() shows those the Song's curves play; a Cancel keeps
     // these (review of 26/11/2026).
     plugin::ParamValues projectValues() const;
@@ -284,9 +295,21 @@ public:
     MidiLog& midiMonitor() noexcept { return midiLog_; }
     // Floating windows.
     SeqWindow& sequencer() noexcept { return seq_; }
+    void setTempo(double bpm);  // a script's
     SongWindow& songWindow() noexcept { return song_; }
     TrackerWindow& tracker() noexcept { return tracker_; }
     ArrangeWindow& arrange() noexcept { return arrange_; }
+    // Drag and drop of Song entries between the windows that show the Song (Indus, 22/12/2026 03:26-03:29):
+    // the Song window, the Sequencer's Song row, the Song column of the Tracker and of the Piano Roll, the Session's.
+    // The window under `at` other than `source` comes in front and shows where an entry dropped there goes; returns
+    // that place (0 to the Song's size), -1 none. A point far away clears every bar.
+    int songDragOver(gemui::Point at, const gemui::Widget* source);
+    // The menu of Song entry `line` of a Song column (Tracker, Piano Roll, Session): Jump to it, New
+    // pattern, the patterns to insert before or after it, then the Song window's menu of that entry; after the last
+    // entry, the patterns to add at the end.
+    void songEntryMenu(int line, gemui::Box anchor, std::function<void()> jump);
+    // New pattern of the toolbars: after the selected Song entry, at the end without one.
+    void newPatternAfterSelection();
     // Track colours (Indus, 15/11/2026 18:35): one of a palette of 16 (trackColor), stored in the project and
     // shared by the Tracker, the Sequencer window and the Mixer; shown in the Color look only. trackTint: the track's
     // colour when one is set and the look is Color. trackColorItem: the Color submenu of a track's menu ("None" and the
@@ -304,6 +327,7 @@ public:
     gemui::MenuItem colorMenu(int cur, const std::function<void(int)>& pick);
     MixerWindow& mixer() noexcept { return mix_; }
     SurfaceLink& surface() noexcept { return surface_; }  // the Mixer's Mackie Control surface
+    SurfaceLink& surfaceXt() noexcept { return surfaceXt_; }  // its extender
     const std::string& soundButtonText() const noexcept { return soundName_.text(); }  // Synth view
     ArpWindow& arpeggiator() noexcept { return arp_; }
     ModulationWindow& modulation() noexcept { return orn_; }
@@ -341,12 +365,26 @@ public:
     // Song, tracks and tempo replaced in one undo step, then the alert "MIDI imported", or "Unsupported MIDI file".
     // Patterns it replaces that hold notes: an alert asks first; then, for drums (channel 10) on a track that
     // plays neither Chipdrum nor Digidrum, a second one asks which of the two.
-    void loadMidiBytes(std::string_view bytes, const std::string& fileName);
+    // `box`: the choices of the box of File > Import > MIDI file (channels, drums, first pattern, merge,
+    // velocities, Song, pattern length), `tempo` whether the file's tempo is set; no drum question then, and the
+    // question about the notes replaced only without merge. Without it, the choices of a dropped file, as before.
+    void loadMidiBytes(std::string_view bytes, const std::string& fileName,
+                       std::optional<plugin::MidiImportOptions> box = std::nullopt, bool tempo = true);
+    // The box of File > Import > MIDI file (Indus, 26/12/2026 06:49): a row per channel with notes (its
+    // number, name and notes, then its track or Off), the drums' generator (with channel 10), the first pattern, Replace
+    // or Merge, then Velocities as VOL, the file's tempo, Song entries and the pattern length; Import calls
+    // loadMidiBytes with them, Cancel imports nothing. "Unsupported MIDI file" for a file without notes.
+    void askMidiImport(const std::string& bytes, const std::string& fileName);
     // Files dropped on the window at `at`: on the drawing of the Digidrums or DMA window, the first file that
     // is not a MIDI file loads into its slot as Load does; in the Player view, the files the player plays go to
-    // its playlist; otherwise the first MIDI file is imported as by File > Import > MIDI file. False if none
-    // applies.
-    bool dropFiles(const std::vector<std::string>& paths, std::optional<gemui::Point> at = std::nullopt);
+    // its playlist; on the lines of the Tracker or the grid of the Piano Roll, the first MIDI file writes only
+    // its notes there (Shift in `mods`: the range is replaced); otherwise the first MIDI file is imported as by
+    // File > Import > MIDI file. False if none applies.
+    bool dropFiles(const std::vector<std::string>& paths, std::optional<gemui::Point> at = std::nullopt,
+                   gemui::Modifiers mods = {});
+    // Notes of a MIDI file dropped on the Tracker or the Piano Roll: written into the current pattern from
+    // `track` and `step` (plugin::importMidiNotes), one undo step; "Unsupported MIDI file" when it has no notes.
+    void dropMidiNotes(std::string_view bytes, int track, int step, bool replace);
     // Files given by the system: the command line, a double click on an associated file. A file of STYM2149
     // loads as by File > Load, the others go to dropFiles. False if none applies.
     bool openArguments(const std::vector<std::string>& paths);
@@ -376,7 +414,8 @@ public:
     // per subsong, is imported from the song it holds as loadMaxYmBytes does; the routine is played as above
     // if that song is refused.
     // `subsong`: the one the subsong box shows first (0: the file's default; To Studio, the one played).
-    void loadRegisterBytes(std::string_view bytes, const std::string& fileName, int subsong = 0);
+    // known: the subsong `subsong` imported without its box (To Studio).
+    void loadRegisterBytes(std::string_view bytes, const std::string& fileName, int subsong = 0, bool known = false);
     // Content of a maxYMiser song and of its voiceset (File > Import > Tracker song): converted under
     // the bee as a YM file is, without the grid dialogue (the rows are the steps), digidrums on track 4; then the alert
     // "maxYMiser song imported", or "maxYMiser song not imported" with the reason.
@@ -448,11 +487,31 @@ public:
     }
     void reloadControllers();
     void openControllersFolder();
+    // A controller in one .stymctl file (Indus, 13/12/2026 14:20): the one in use exported (its name and
+    // author asked), a file installed in the user's folder (Replace or Keep both when its id is there).
+    void exportController();
+    void chooseControllerToImport();
+    void importController(const std::string& path);
+    // The controllers' ports and roles of the project: those of now, as NonParamState::controllers keeps them
+    // (the lines of ports not there now kept); given back to the ports there (preference ctrlProject).
+    // The controller dedicated to each window: its port, "" for none; one controller a window.
+    std::string windowController(const std::string& window) const;
+    void setWindowController(const std::string& window, const std::string& port);
+    std::string controllerSetup() const;
+    void applyControllerSetup(const std::string& setup);
     std::string copyControllerToUser(const std::string& id);
     // A controller's map: the event applied by its bindings as the map in use would (applyMidiEvent); false
     // when none takes it.
     bool applyBindings(plugin::MidiMap& map, std::vector<plugin::MidiFollow>& follow, const plugin::LearnEvent& e,
                        bool keepParam = false);
+    // The MIDI map by window (Indus, 27/12/2026): the windows a control can be in, in the menu's order, and
+    // the window of a control's id ("Commands" for a command or a menu entry, "Other" when it is found nowhere).
+    static const std::vector<std::string>& midiWindowNames();
+    std::string midiWindowOf(std::string_view id) const;
+    // A click on a control's text in the MIDI map: its window opened, the green frame around it for 2 s.
+    void showMidiTarget(const std::string& id);
+    void openMidiWindow(const std::string& id);  // the window of a control opened, if closed
+    bool midiTargetShown() const noexcept { return !midiShow_.empty(); }
     const plugin::MidiMap& shownMidiMap() const noexcept { return midiProjectShown() ? projMidi_ : midiMap_; }
     bool midiProjectShown() const;
     void setMidiProjectShown(bool on);
@@ -473,6 +532,45 @@ public:
     // The messages learned for a control, for its tooltip ("" none).
     std::string midiTip(const gemui::Widget& w) const;
     void openMidiMap();
+    // Settings > Controllers (Indus, 12/12/2026 20:46-21:01, every choice about a controller in one place, a tab
+    // of Settings): the window opened on that tab, and the tab's rows (SettingsOwner, ControllerSettings.cpp).
+    void openControllers();
+    std::vector<gemui::MenuItem> controllerItems(std::string_view id, int& checked) override;
+    static std::string brandOf(const plugin::ControllerDef& d);
+    std::string controllerBrand() const;
+    void settingsClosed() override;  // a brand picked without its model forgotten
+    std::string controllerValue(std::string_view id) const override;
+    double mainWindowWidth() const override { return frame_.box().w; }
+    bool controllerEnabled(std::string_view id) const override;
+    std::string controllerSaved(std::string_view id) const override;
+    void controllerRestore(std::string_view id, const std::string& value) override;
+    // Settings of: the rows of one controller run with it as the Session's own.
+    static bool perController(std::string_view id);
+    bool controllerRowOfOne(std::string_view id) const override { return perController(id); }
+    void controllerReadAll(bool begin) override;
+    std::string editedController() const;
+    // Runs `f` with the controller of Settings of as the Session's own (S1 of review).
+    template <class F> void onController(const std::string& port, F&& f) const {
+        const_cast<SessionWindow&>(session_).asController(port, std::forward<F>(f));
+    }
+    std::string ctrlEdited_;  // the controller chosen in Settings of ("": the first one)
+    // The rows of the controller shown, read once for a whole refresh of Settings (O1 of review).
+    struct CtrlRead {
+        std::map<std::string, std::string, std::less<>> value;
+        std::map<std::string, bool, std::less<>> enabled;
+        std::map<std::string, std::pair<std::vector<gemui::MenuItem>, int>, std::less<>> items;
+        std::string port;
+        int depth = 0;
+    };
+    mutable CtrlRead ctrlRead_;
+    std::vector<gemui::MenuItem> controllerItemsOf(std::string_view id, int& checked);
+    std::string controllerValueOf(std::string_view id) const;
+    bool controllerEnabledOf(std::string_view id) const;
+    std::string controllerSavedOf(std::string_view id) const;
+    void controllerRestoreOf(std::string_view id, const std::string& value);
+    int controllerPorts() const override;  // the PORTS frame
+    std::string controllerLabel(std::string_view id) const override;
+    PortScout& scout() noexcept { return scout_; }
     std::string learnBadge() const { return badge_.visible() ? badge_.text() : std::string(); }
 
     void paint(gemui::Painter& p) override;      // desktop background
@@ -511,6 +609,7 @@ private:
     friend class SessionWindow;
     friend class ControllerLink;
     friend class SurfaceLink;
+    friend class PortScout;
     friend class KbdWindow;
     friend class FxWindow;
     friend class MasteringPanel;
@@ -608,16 +707,22 @@ private:
     // the track muted (Freeze.h); one undo step. The render runs on the worker thread.
     void freezeTrack(int track);
     void trackMenu(const gemui::Box& anchor);  // chanMenu: track played from the keyboard, under the key or the pad
-    void press(int note, int velocity, bool mouse);
-    void release(int note);
+    // `sounded`: already played by the grid's port on its MIDI thread: no screen MIDI, the rest as usual.
+    void press(int note, int velocity, bool mouse, bool sounded = false);
+    int lastNote() const noexcept { return lastNote_; }  // the last note played (-1 none)
+    void release(int note, bool sounded = false);
     // The pitch bend and modulation wheels of the piano keyboard: v from -8192 to 8191 sent as a pitch bend,
     // v from 0 to 127 as CC 1, both through the host as screen MIDI.
     void wheelBend(int v);
     void wheelMod(int v);
+    void followWheel(const std::array<uint8_t, 3>& m);
+    int computerSent_ = -2;
+    mutable plugin::ParamValues viewValues_{};  // values() in the Player view
+    void sendPlayerComputer();  // the Player view's Computer given to the player // a keyboard's pitch bend or CC 1, shown
     // Pad of a percussion track (pads, Computer Keyboard): note kPadNote + pad; a Digidrum pad selects its slot.
     static constexpr int kPadNote = ymengine::kPadNote;
     void pressPad(int pad);
-    void forceRelease(int note);
+    void forceRelease(int note, bool sounded = false);
     void unlightPad(int pad);
     void hostNote(const std::array<uint8_t, 3>& message);  // host note (onMIDI: press, release)
     void padHit(int pad, bool down, int velocity);          // a drum pad 0-15 lit and recorded
@@ -666,8 +771,9 @@ private:
     // The converted project put in place; `drums`: generator of the channel 10 track.
     // Start of the transport after an import that replaced the Song while playing in Song mode.
     void restartImportedSong(bool wasPlaying);
+    // tempo: -1 the file's tempo unless other tracks hold notes, 0 never, 1 always (the box).
     void applyMidiImport(const ymseq::Project& converted, const plugin::MidiImport& r, const std::string& fileName,
-                         ymengine::Generator drums);
+                         ymengine::Generator drums, int tempo = -1);
     // File > Import > Tracker song (Indus, 29/10/2026 21:37): one host dialog for every tracker format, the file
     // read then given to loadTrackerBytes.
     void importTracker();
@@ -680,7 +786,7 @@ private:
     void readRegisterTune(std::shared_ptr<const plugin::YmTune> tune, int subsong);
     // Several subsongs: the box that picks them, then their frames, each imported as a Song of its own.
     void askSubsong(std::shared_ptr<const plugin::YmTune> tune, const std::string& bytes, const std::string& fileName,
-                    int value);
+                    int value, bool known = false);
     // back: what Cancel does (the Subsong to import box again).
     void chooseSubsongs(std::shared_ptr<const plugin::YmTune> tune, std::function<void()> back = {});
     void readRegisterTunes(std::shared_ptr<const plugin::YmTune> tune, std::vector<int> subsongs);
@@ -908,9 +1014,14 @@ private:
     // plugin::kViewSynth, kViewStudio or kViewPlayer (setView: Synth or Studio).
     bool player() const noexcept override;
     void steTuneLoaded() override;  // Computer on STE, in the Player view only
+    int playerComputer() const noexcept override;  // the Player view's own Computer, -1 in the other views
+    void setPlayerComputer(int computer) override;
     void chooseView(uint8_t view);
     std::string soundName() const;  // the program last chosen, followed by " *" when the sound changed since
     std::vector<gemui::MenuItem> factoryItems();  // the factory sounds by category, for their menus
+    // User in that menu: the patch library's sounds by category; only3 as Real YM only.
+    gemui::MenuItem userItem(bool only3);
+    static constexpr int kUserMenuRows = 24;  // the sounds a category lists before it splits by generator
     void initSound();
     void randomizeSound();
     void pressed(gemui::Widget* w);  // press on the desktop (Desktop::onPress)
@@ -918,16 +1029,93 @@ private:
     // MIDI learn: press in learn mode (the prototype's pointerdown listener), message caught by the host (midiBind,
     // applyMidiMap), control by id, keys and armed control given back to the host.
     bool learnPress(gemui::Widget* w);
-    void learnMessage(const std::array<uint8_t, 3>& m);
+    // port: the controller's port it came from, "" the host's stream.
+    void learnMessage(const std::array<uint8_t, 3>& m, const std::string& port = {});
+    // A message of a controller's port: taken, as learnMessage, when a control is armed or when it is
+    // one of the keys learned for that port, an NRPN's or a 14-bit CC's own CCs included (review); false:
+    // left to the controller's script, file and protocol.
+    bool takeLearned(const std::array<uint8_t, 3>& m, const std::string& port);
+    // A message of a MIDI input with its port, from the host (Host::portMidi): learned with that port when a
+    // control is armed, otherwise the bindings of that port alone (the others hear it in the host's stream). Not for
+    // the ports of controllers and surfaces, which have their own way.
+    void portMessage(const std::array<uint8_t, 3>& m, const std::string& port);
     bool applyMidiMap(const std::string& key, int value);  // a key at a 7-bit value on any channel (tests)
     bool applyMidiEvent(const plugin::LearnEvent& e);         // false when no binding takes it
-    void learnFrom(const std::array<uint8_t, 3>& m, const std::vector<plugin::LearnEvent>& events);
+    void learnFrom(const std::array<uint8_t, 3>& m, const std::vector<plugin::LearnEvent>& events,
+                   const std::string& port);
     void rebuildMidi();     // the map in use from the user's and the project's, the bindings' memories reset
     void saveMidiMap(bool project);
     void sendMidiFeedback();
+    void sendMapFeedback(const plugin::MidiMap& map, std::vector<plugin::MidiFollow>& follow,
+                         const std::function<void(const std::vector<uint8_t>&)>& send);
     void paintMidiMarks(gemui::Painter& p);
     void learnMenus(std::vector<gemui::MenuItem>& items, const std::string& path);
     gemui::Widget* findById(std::string_view id) const;
+    // The Mixer's controllers by bank (Indus, 11/12/2026 16:00, the Launch Control XL, the nanoKONTROLs): an
+    // id "<prefix>@<n>" is the strip n of the bank of 8 tracks from the Mackie surface's first (the same bank):
+    // "mixFad@0" the fader of that track; "mixTrk@n" its mute, solo or focus by the mode chosen (cmd:mixModeMute,
+    // Solo, Arm, Select); "mixArm@n" and "mixSel@n" its focus (lit on the current track). bankTrack: -1 outside.
+    enum class MixMode { Mute, Solo, Arm, Select };
+    int bankTrack(std::string_view id, std::string& prefix) const;
+    // "mixFad@n"... as the control it stands for now: a track's, or the Master's on a controller without a Master
+    // fader; "" none.
+    std::string bankId(std::string_view id) const;
+    bool bankPress(std::string_view id);              // a virtual button of the bank pressed; false: not one
+    std::optional<bool> bankLight(std::string_view id) const;  // its light, or a mode's; nullopt: not one
+    void moveMixBank(int by);                         // by tracks, the Mixer scrolled to show them
+public:
+    // The knobs' pages (Indus, 12/12/2026 23:06, lot 3, P10): "knob@n" is knob n of the page chosen (Sound,
+    // Envelope, Mixer, Pan, Track FX, Modulation), cmd:knobPage / cmd:knobPagePrev step it (preference "knobPage");
+    // a knob of a page or a strip of the bank turned, or a page chosen, shows its name and value 1 s in a bubble at the
+    // bottom of the desktop, on the screens of the controllers that have one and to their scripts (on_param).
+    static int knobPages() noexcept;
+    static const char* knobPageName(int page) noexcept;
+    // A tempo with its decimals, two at most, without trailing zeros ("125", "125.5", "125.25"): the Tempo bubble and
+    // the Fire's screen.
+    static std::string tempoText(double bpm);
+    int knobPage() const;
+    void setKnobPage(int page);
+    // Indus, 13/12/2026 00:25 (lot 4): each controller its own page. While a controller's messages, script
+    // and lights run (SessionWindow::tickController), knobOwner_ is its port: cmd:knobPage then steps that
+    // controller's page alone (preference "ctrlKnobPages", a port and its page a line), the others keep theirs;
+    // Settings > Controllers > Knobs sets every controller's page again. Knobs > Follow the window
+    // (preference "knobFollow"): the page follows the window in front (the Mixer and the Session: Mixer; Track FX:
+    // Track FX; Modulation: Modulation; the others: Sound), the controllers' own pages dropped at each change.
+    std::string knobOwner_;
+    // Indus, 13/12/2026 00:25 (lot 4): a knob, fader or V-Pot of a controller moved while Rec plays the Song
+    // writes the Song's automation curve of the parameter it moves, at the step played (as a drawn point, replacing
+    // the points it passes over in that take; a new curve for a parameter without one); one undo step a take (Rec
+    // on to Rec off or Stop). In Authentic 3ch and Multi-PSG, only the parameters a curve drives there.
+    // controlInput: the slider set as a controller does it, and recorded; the parameter it wrote (-1: none or several).
+    int controlInput(gemui::Slider& s, double v);
+    void recordMove(int param, float value);
+    std::map<int, int> autoTake_;  // the parameters written in the take, and the last step of each
+    bool autoTakeUndo_ = false;    // its undo step pushed
+    bool knobFollow() const { return host_.preference("knobFollow", "0") == "1"; }
+    void setKnobFollow(bool on);
+    int frontKnobPage() const;  // the page of the window in front
+    int ownKnobPage(const std::string& port) const;  // -1: none of its own
+    void tickKnobFollow();
+    mutable std::optional<std::map<std::string, int>> ownPages_;  // read from "ctrlKnobPages" once
+    std::map<std::string, int>& ownPages() const;
+    void saveOwnPages();
+    int followPage_ = 0, followFront_ = -1;
+    std::string knobTarget(std::string_view id) const;  // "knob@n": the id it stands for now, "" none
+    static const char* knobId(int page, int k) noexcept;     // knob k of a page's id ("" outside)
+    static const char* knobLabel(int page, int k) noexcept;  // its name, in English
+    void showParam(const std::string& name, const std::string& value);
+    std::string paramName(std::string_view id) const;  // a bound id's name for the bubble ("Volume 3")
+    // A drum pad's name (0-7 the Chipdrum kit's, 8-15 the current track's Digidrum pads), as its pad shows it.
+    std::string drumPadLabel(int pad) const;
+    std::string paramBubble() const { return knobBadge_.visible() ? knobBadge_.text() : std::string(); }
+    LearnBadge knobBadge_;
+    double knobBadgeUntil_ = 0;
+    // The edition commands of the controllers (P11): the arrows and pages of the window in front as its keys,
+    // and the Capture of the notes played without Rec (SeqWindow::capture).
+    bool editCommand(std::string_view id);
+
+private:
+    MixMode mixMode_ = MixMode::Mute;
     // findById's index: the first widget of each id, in findById's order, while Widget::treeGeneration is
     // idGeneration_; the feedback of the MIDI map and its marks look their controls up at every tick and paint.
     mutable std::map<std::string, gemui::Widget*, std::less<>> idIndex_;
@@ -945,6 +1133,10 @@ private:
     void restoreWindows();
 
     std::string trackName(int track) const;
+    // A window's title with the title of Projects > Project info after its name, those given (Indus, 11/12/2026 17:56):
+    // "NAME - Title" then rest (" - A1", " - Bass [Chip Voice]"...); the project's title, never rest, cut with
+    // "..." to fit width pixels between the close and full boxes.
+    std::string projectTitled(const std::string& name, const std::string& rest, int width) const;
     // The menu of the Track buttons of the Piano Roll and the Modulation window: the tracks of the mode, each with
     // its generator; the one picked is edited, as a click on its tab does.
     std::vector<gemui::MenuItem> trackItems();
@@ -953,7 +1145,8 @@ private:
     int trackInstrument(int track) const;
     // A sound setting of the main window changed on `track` (Indus, 27/11/2026): its instrument, which its
     // steps play (INS row), takes the track's sound, as Store would, under its own name.
-    void syncInstrument(int track);
+    // index ≥ 0: only that track parameter reaches the instrument; -1: the track's whole sound.
+    void syncInstrument(int track, int index = -1);
     bool holdSync_ = false;  // set() leaves the instrument alone (Paste settings syncs it once at the end)
     // Slots of the project of a kind (plugin::slotCount): the windows and the GENERATOR frame show these.
     int slotCount(plugin::SlotKind kind) const noexcept;
@@ -1006,6 +1199,8 @@ private:
     // Options > Compact view ("synthCompact", on by default in STYM2149 Synth, off in STYM2149) or, in STYM2149 Synth,
     // by the full box of the title bar, as in the STYM2149 Player. compactPlayer() covers both.
     bool compactPlayer() const override;
+    std::string gridMidiPort() const override { return session_.gridPort(); }
+    void gridFollowInput(const std::string& name, bool on) override;
     bool compactSynth() const;
     void toggleCompactSynth();
     gemui::Point wantedDesk() const;  // the desktop's size for the settings and the view
@@ -1027,6 +1222,7 @@ private:
     uint64_t extrasVersion_ = ~uint64_t(0);  // version of extras_ last read (~0: none yet)
     bool first_ = true;                      // the first tick refreshes everything
     int cur_ = 0;               // focused track
+    int lastNote_ = -1;         // the last note played on the keyboard or the pads (P-C2)
     int machine_ = -1, machineTrack_ = -1;  // machine chosen in Settings while the focus was on machineTrack_
     gemui::Slider* dragging_ = nullptr;  // held slider: its position is not read again
     // A drag that is not a slider's (the EQ points of the analyser): set() opens one gesture per parameter
@@ -1036,6 +1232,9 @@ private:
     std::vector<int> gestures_;          // parameters opened by the gesture in progress (held slider)
     int baseOct_ = 2;
     bool latch_ = false;
+    // Where a keyboard given a window writes its notes while they are played: 0 the window in front, as
+    // ever; 1 the Tracker; 2 the Piano Roll; 3 neither (played only: the main window, the Session, the Sequencer).
+    int noteTo_ = 0;
     std::map<int, Held> held_;  // notes held on screen
     std::array<bool, 128> hostHeld_{};  // host notes held on the focused track
     // The host's notes shown live (Indus, 04/12/2026 23:02): each track's notes held by the host (velocity,
@@ -1068,6 +1267,23 @@ private:
     std::array<uint8_t, plugin::kTracks> program_{};  // instrument chosen by Program Change (engine status)
     double lastRegs_ = -1e9;    // register monitor: every 120 ms
     double nowMs_ = 0;          // time of the current tick
+    std::string midiShow_;      // the control framed for a moment from the MIDI map, until midiShowUntil_
+    double midiShowUntil_ = 0;
+    // The MIDI ports of the PORTS frame, read again at most every 500 ms: name, input id (the standalone's,
+    // empty in a host) and whether that input is turned on.
+    struct MidiPortRow {
+        std::string name, id;
+        bool on = true;
+    };
+    const std::vector<MidiPortRow>& midiPortRows() const;
+    void setPortRole(const std::string& port, const std::string& role);
+    std::string portRole(const MidiPortRow& p) const;
+    mutable std::vector<MidiPortRow> portRows_;
+    mutable double portRowsAt_ = -1e9;
+    // The brand picked in Settings > Controllers before its model, for the grid's port ctrlBrandPort_.
+    std::string ctrlBrand_, ctrlBrandPort_;
+    bool brandPending() const;  // ctrlBrand_ for the grid's port, Settings open
+    int frameTrackSeen_ = -2;  // the first track of the grid's frame last seen
     std::weak_ptr<InfoDemo> demo_;  // the demo of the Information box, while the box is open
     std::shared_ptr<InfoMusic> music_;  // its music, the demo songs in turn
     std::string midiText_;      // text of the MIDI indicator, set again only when it changes
@@ -1264,6 +1480,7 @@ private:
     std::array<KitRow, KitWindow::kMaxRows> kitRows_;
     gemui::Button kitPlay_{"Audition"}, kitReset_{"Reset"}, kitBank_{"Kits"};
     gemui::Label kitName_{"", 12};
+    gemui::CheckBox kitChoke_{"Choke"};  // the hats' choke, with the Open Hat and the Closed Hat
     gemui::Label labSlot_{"Slots"}, labDigiCh_{"ST channel"};
     Paragraph digiChHint_;
     // The eight pads of the Digidrum track (each shows the Digidrum it plays, chosen with a right click).
@@ -1377,6 +1594,12 @@ private:
     std::vector<plugin::ControllerDef> controllers_;
     std::vector<std::pair<std::string, std::string>> controllerErrors_;
     int currentPattern() const;  // the pattern being edited (a controller's script)
+    bool patternOccupied(int p) const;  // a note, a command or a BPM in it (a controller's script)
+    // Track t plays something: one of the mode's tracks, On, a note in one of its patterns (the controllers' lights).
+    // The notes read once per state version.
+    bool trackUsed(int t) const;
+    mutable std::vector<int8_t> notesOf_;  // per track: -1 not read yet, 0 no note, 1 notes
+    mutable uint64_t notesAt_ = ~uint64_t(0);
     std::string controllersSeen_;  // the texts of the user's files last read (reloaded when they change)
     double controllersAt_ = -1e9;
     // The user's controllers read (their texts appended to `seen`).
@@ -1394,7 +1617,14 @@ private:
     // The script each folder's controller.json names, by folder, with the text it was read from: the JSON parsed
     // again only when it changed (the script's name is needed to read the script before `seen` is complete).
     std::map<std::string, std::pair<std::string, std::string>, std::less<>> controllerScripts_;
-    plugin::MidiDecoder midiDecoder_;
+    plugin::MidiDecoder midiDecoder_;  // the host's stream
+    // The controllers' own ports (review): an NRPN or a 14-bit CC of one never mixed with another's; and
+    // the keys learned on each (portKeys, emptied by rebuildMidi).
+    std::map<std::string, plugin::MidiDecoder, std::less<>> portDecoders_;
+    mutable std::map<std::string, plugin::MidiKeys, std::less<>> portKeys_;
+    std::map<std::string, plugin::MidiKeys, std::less<>> ownKeys_;  // the bindings of each port alone
+    bool portOnly_ = false;  // applyBindings: only the bindings of the event's port
+    plugin::MidiDecoder& decoderOf(const std::string& port);
     struct ParamProbe {
         bool on = false;
         int index = -1, count = 0;
@@ -1430,6 +1660,35 @@ private:
     std::string autosaveCleanKey() const;  // the MIDI marks preference last drawn: changed (Settings, MIDI map), all repainted  // the project's midiFirst the map in use was built with
     LearnBadge badge_;
     BackgroundJob job_;  // exports (worker thread)
+    // The length of a pass written into the project and Song files (Indus, 27/12/2026 10:35): measured on a
+    // worker after the Save, then the file written again with it when it still holds what was saved; the last
+    // measured file's bytes (without the length) give it at once to the next Save of the same content.
+    struct LengthSave {
+        plugin::FileKind kind = plugin::FileKind::Project;
+        std::string path;
+        std::vector<uint8_t> plain;  // the file as saved, without LENG
+        plugin::ParamValues values{};
+        std::unique_ptr<plugin::NonParamState> extras;
+        std::optional<plugin::ProjectLength> length;  // the worker's result
+        bool cancelled = false;                        // a later Save of the same file took its place
+    };
+    std::unique_ptr<LengthSave> lengthDone_;                // the last measured
+    std::deque<std::unique_ptr<LengthSave>> lengthQueue_;  // waiting for the worker
+    std::shared_ptr<LengthSave> lengthNow_;              // the one being measured
+    BackgroundJob lengthJob_;
+    std::vector<uint8_t> savedBytes(plugin::FileKind kind, const plugin::ParamValues& v, const plugin::NonParamState& x,
+                                    const plugin::PresetExtras& preset, std::vector<uint8_t>* plain);
+    void measureSaved(std::unique_ptr<LengthSave> s);
+    std::unique_ptr<plugin::NonParamState> savedExtras(plugin::FileKind kind) const;
+    std::vector<uint8_t> bytesToSave(plugin::FileKind kind, const plugin::ParamValues& v) const;
+    // Closing (Indus, 27/12/2026 12:02): the length of the files just saved measured to its end and written,
+    // within kLengthWaitMs.
+    void finishLengths();
+    static constexpr int kLengthWaitMs = 10000;
+public:
+    // Tests: the length's worker still running or waiting.
+    bool measuringSave() const noexcept { return lengthJob_.running() || !lengthQueue_.empty(); }
+private:
     // The export of the target format run without a file: on a thread of its own, so that it never holds up an
     // export of the File menu; due a second after the parameters, the state or the target last changed.
     BackgroundJob checkJob_;
@@ -1490,7 +1749,9 @@ private:
     AudioSettingsWindow audio_{*this, true};  // Options > Audio/MIDI settings, in GEM
     StepSoundWindow stepWin_{*this};  // a step's sound settings: right click on GEN, SRC, ENV
     SessionWindow session_{*this};  // the clips of the tracks on a grid
+    PortScout scout_{*this};        // the ports scouted for a surface or a gesture
     SurfaceLink surface_{*this};    // the Mixer on a Mackie Control surface
+    SurfaceLink surfaceXt_{*this, 1};  // its extender, the 8 strips after its own
     PolymetryWindow poly_{*this};  // every track's length, division, phase and restart
     MidiMapWindow midiWin_{*this};  // the learned bindings
     ShortcutKeys keys_;             // the letters of the Ctrl shortcuts (Settings > Keys)

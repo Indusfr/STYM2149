@@ -110,7 +110,14 @@ Packages: `packaging/linux/make_tarball.sh`, `make_player_tarball.sh` and `make_
 - [Architecture guide](docs/ARCHITECTURE.md), [file format](docs/FILE_FORMAT.md), [MIDI controllers](docs/CONTROLLERS.md) ([français](docs/CONTROLLERS.fr.md))
 - PDF manuals: [English](docs/MANUAL.pdf), [français](docs/MANUAL.fr.pdf); man pages in `docs/man`
 - [Comparison with ymVST, YM520, Plogue chipsounds and AYUNA](docs/comparison/comparison.md), as of 8 December 2026 ([PDF](docs/comparison/comparison.pdf); [français](docs/comparison/comparison.fr.md))
-- [Changelog](CHANGELOG.md)
+- [Roadmap](ROADMAP.md) ([français](ROADMAP.fr.md)), [changelog](CHANGELOG.md)
+
+## No warranty
+
+STYM2149 is free software, given for free and provided as is, without any warranty (sections 15 and 16 of the GNU
+AGPLv3): no feature is guaranteed, the MIDI controllers included. Most controller files were written from their
+makers' guides; the status of each is in the [MIDI controllers manual](docs/CONTROLLERS.md), 4.1. Product names are
+trademarks of their owners; STYM2149 is not affiliated with them.
 
 ## Licence
 

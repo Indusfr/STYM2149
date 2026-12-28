@@ -8,12 +8,13 @@
 //
 // Format v1, little-endian:
 //   "STYM", u16 version, u16 flags, then chunks: fourcc, u32 length, content. Flags, bits 0 to 3: kind of the
-//   content (StateKind): 0 the host's state or a project file, 1 a pattern, 2 a Song, 3 a Chipdrum kit; the
-//   other bits are reserved (0). The binary files of the File menu use this format (docs/FILE_FORMAT.md).
-//   PARM: u32 count, then per parameter u16 length, UTF-8 id, f32 plain value.
-//   TRKX: u8 track count, then per track u32 length and its fields (see State.cpp; i8 DMA sample at the end of
-//         the track, -1 depending on the position; then i16 DMA sample, 0 to 126, and 8 × u8 Digidrum of
-//         each drum row, when one of them is not the default).
+//   content (StateKind): 0 the host's state or a project file, 1 a pattern, 2 a Song, 3 a Chipdrum kit. Flag
+//   bit 4: the chunks packed with deflate after a u32 of their unpacked size; the other bits are reserved
+//   (0). The binary files of the File menu use this format (docs/FILE_FORMAT.md).
+//   PARM: u32 count, then per parameter that differs from its default u16 length, UTF-8 id, f32 plain value.
+//   TRKX: u8 count of the tracks that differ from a new project's, then per track u8 number, u32 length and its
+//         fields (see State.cpp; i8 DMA sample at the end of the track, -1 depending on the position:
+//         then i16 DMA sample, 0 to 126, and 8 × u8 Digidrum of each drum row, when one of them is not the default).
 //   GLBX: global fields outside the parameters.  KIT : 8 × 5 f64.  DIGI: u8 count, then per slot u32 sample count
 //   and the 4-bit values, two per byte (low nibble first). The slot counts of DIGI, DMAS and DIGS go up to 255
 //   (255 earlier, 127): eight at least, then up to the last slot used.
@@ -82,6 +83,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -103,6 +105,11 @@ namespace stym::plugin {
 // Version written in the header; decodeState refuses a higher one. New fields go in new chunks or at the end of a
 // chunk (read only when present), so the version has not needed to change.
 inline constexpr uint16_t kStateVersion = 1;
+// Header: "STYM", u16 version, u16 flags. Bit 4 of the flags: the chunks after the header are packed with
+// deflate, preceded by their unpacked size (u32), which is at most kStateUnpackedMax.
+inline constexpr size_t kStateHeader = 8;
+inline constexpr int kStateDeflated = 0x10;
+inline constexpr uint32_t kStateUnpackedMax = 256u << 20;
 
 // Non-automatable settings. In `tracks` and `global`, the fields carried by parameters are ignored (Mapping.h):
 // only the ornament, the arpeggio (Track, Land, mode, octaves, table, length) and the Digidrum slot of the tracks,
@@ -132,8 +139,9 @@ struct TuneTags {
     std::string title, composer, ripper, year, converter, group, comment;
     uint8_t defaultSubsong = 1;
     std::string writer;
+    std::string author;  // an SC68's SCAN when it is not the composer (SCCN); empty: the composer
     bool operator==(const TuneTags& o) const {
-        return title == o.title && composer == o.composer && ripper == o.ripper && year == o.year &&
+        return title == o.title && composer == o.composer && author == o.author && ripper == o.ripper && year == o.year &&
                converter == o.converter && group == o.group && comment == o.comment &&
                defaultSubsong == o.defaultSubsong;
     }
@@ -160,6 +168,11 @@ struct NonParamState {
     // message on a channel (0 the user's, 1 the project's).
     std::string midiMap;
     uint8_t midiFirst = 0;
+    // The controllers' ports and roles of the project (Indus, 13/12/2026 14:27): a line per MIDI port,
+    // "<port>\t<role>\t<file>" (role as Settings > Controllers > PORTS names it, file the controller chosen for it, ""
+    // Automatic, "-" None); written by File > Save (Project), given back to the ports there at the project's
+    // opening (preference ctrlProject, on by default). "" none.
+    std::string controllers;
     // Sequencer: patterns, Song, current pattern and banks, octave and own length of the tracks.
     ymseq::Project seq;
     // Project instruments, 1 to 255: the INS row of a step designates the slot + 1. On the heap.
@@ -247,11 +260,32 @@ struct PresetExtras {
     bool operator==(const PresetExtras&) const = default;
 };
 
+struct ProjectLength {
+    uint32_t frames = 0;  // length of one pass, in 50 Hz frames
+    std::vector<uint32_t> starts;  // first frame of each playable Song entry
+    uint32_t loopFrame = 0;  // where its loop point (OfflineRender::loopEntry) is first reached
+    // Where the Song is at each second of the pass, for the position slider: its entry (index in the Song),
+    // its step counted over the entry's repeats and the pass of the jump around it; the Song's start before its first step.
+    struct Mark {
+        int32_t entry = 0, step = 0;
+        int32_t pass = 0;
+        bool operator==(const Mark&) const = default;
+    };
+    std::vector<Mark> marks;
+    // The replay tick it was measured at (VblRate, VblHz): a Song file played over another project's parameters
+    // keeps its length only with the same (review; plugin::lengthFits).
+    int32_t vblRate = 0, vblHz = 0;
+    bool operator==(const ProjectLength&) const = default;
+};
+
 // Everything the host saves for one instance (encodeState / decodeState).
 struct PluginState {
     ParamValues values = defaultValues();
     NonParamState extras;
     PresetExtras preset;  // a Preset file
+    // A project or a Song file (Indus, 27/12/2026): the length of one pass, measured when it was saved, as the
+    // Players play it (its Song, or its pattern without one); chunk LENG, never in the plugin's own state.
+    std::optional<ProjectLength> length;
     // Last take of the register recorder, outside NonParamState: the interface copies the latter at each
     // setting change.
     RegisterTake take;
@@ -276,5 +310,8 @@ struct DecodeResult {
 DecodeResult decodeState(std::span<const uint8_t> data);
 // The same on the heap, never on the stack (over 200 KB): for the host's threads and the editor.
 std::unique_ptr<DecodeResult> decodeStateOnHeap(std::span<const uint8_t> data);
+// The state with its chunks unpacked: the header, bit 4 of the flags cleared, then the chunks as they are
+// read. A state already unpacked is returned as it is; a damaged one gives an empty vector.
+std::vector<uint8_t> unpackState(std::span<const uint8_t> data);
 
 }  // namespace stym::plugin

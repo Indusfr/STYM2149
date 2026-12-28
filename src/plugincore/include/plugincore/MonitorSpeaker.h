@@ -8,8 +8,10 @@
 // - 12-inch (SC1224, SM124, SM125): a small speaker in a shallow cabinet; few basses, a boxy middle, early saturation;
 // - 14-inch (SC1425, SC1435, SM144, SM146, SM147): a larger speaker; more basses and treble, less saturation.
 // Each model is a second-order high-pass (the cabinet's resonance in its Q), a peak (the cone's middle), a
-// second-order low-pass (the cone's top) and the amplifier's soft clipping (c × tanh(x / c)); the speaker is mono,
-// so the two channels are summed. A change of model cross-fades over one block.
+// second-order low-pass (the cone's top) and the amplifier's soft clipping (c × tanh(x / c)). Each channel goes
+// through its own chain, as two such monitors would play it, so that Stereo ABC and ACB stay stereo whatever the
+// speaker (Indus, 26/12/2026 12:00, in the place's monitor summed to mono); Mono is the same on both.
+// A change of model cross-fades over one block.
 #pragma once
 #include <array>
 #include <cstdint>
@@ -37,6 +39,8 @@ public:
     // Audio thread: the samples of `left` and `right` (the same pointer, or right null, for mono) through the model,
     // the last model's sound faded out over the block when it changed.
     void process(Model m, float* left, float* right, uint32_t n) noexcept;
+    // A new stream: model m from its first sample, without the fade of a change (an export, review of 24/12/2026).
+    void start(Model m) noexcept;
     Model model() const noexcept { return now_; }  // last model processed
 
 private:
@@ -58,10 +62,10 @@ private:
         void reset() noexcept { hp.z1 = hp.z2 = peak.z1 = peak.z2 = lp.z1 = lp.z2 = 0; }
         double run(double x) noexcept;
     };
-    double sample(int m, double x) noexcept;  // through model m (kDirect: x)
+    double sample(int m, int ch, double x) noexcept;  // through model m, channel ch (kDirect: x)
 
     uint32_t rate_ = 48000;
-    std::array<Chain, kModels> chains_{};
+    std::array<std::array<Chain, 2>, kModels> chains_{};  // left, right
     Model now_ = kDirect;
 };
 

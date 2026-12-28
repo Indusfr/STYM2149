@@ -23,17 +23,25 @@ struct DrumParams {
     // a and b are the first two settings of the family: kick and toms (a pitch, b sweep), snare (a body, b tone),
     // clap (a space, b color, dec tail), hats (a metal, b tune). noise is used by the kick and the toms only.
     double a = 0, b = 0, dec = 0, noise = 0, vol = 100;
+    // Release in ms (Indus, 18/12/2026 03:40): 0, the hit plays its own length whatever the note (a one-shot,
+    // as before); above 0, it rings on its decay while the note or the step holds it, up to kMaxRelSeconds, and fades
+    // out over rel ms when it is let go.
+    double rel = 0;
     bool operator==(const DrumParams&) const = default;
 };
 
 // Instruments of the kit, in the order of KitParams::inst (the slot of a hit is its row in the grid).
 enum class DrumSlot : uint8_t { Kick, Snare, Clap, Hat, OpenHat, ClosedHat, Tom1, Tom2 };
 inline constexpr int kDrumSlots = 8;
+inline constexpr double kDrumRelMsMax = 999;  // longest release of a Chipdrum hit, in ms
 
 // Chipdrum kit: the settings of its eight instruments (Engine::setKit).
 struct KitParams {
     // Order of the slots: kick, snare, clap, hat, ohat, chat, tom, tom2 (KIT_SLOTS of the prototype).
     std::array<DrumParams, kDrumSlots> inst{};
+    // Choke: a Closed Hat hit lets the Open Hat still ringing go, on the Open Hat's release (a short fade
+    // without one), as on a drum machine. Off by default.
+    bool choke = false;
     bool operator==(const KitParams&) const = default;
 };
 
@@ -58,7 +66,11 @@ struct ChipDrumFrame {
 class DrumKit {
 public:
     static constexpr uint32_t kSampleRate = 7800;  // rate of the 4-bit samples, in Hz (prototype's drum rate)
-    static constexpr int kMaxFrames = 48;  // longest register drum, in VBL frames
+    static constexpr int kMaxFrames = 48;  // longest register drum without a release, in VBL frames
+    // With a release: the hit rings on its decay up to 2 s, until it falls silent.
+    static constexpr double kMaxRelSeconds = 2.0;
+    static constexpr uint32_t kMaxRelSamples = 15600;  // 2 s at kSampleRate
+    static constexpr int kMaxRelFrames = 640;          // 2 s at 320 Hz
 
     // Computes the samples and the frames. Without allocation; a few hundred microseconds: to be done outside
     // the audio thread when the kit changes during playback.
@@ -72,13 +84,18 @@ public:
 private:
     // Fixed durations of the prototype: 0.30 / 0.18 / 0.16 / 0.09 / 0.30 / 0.045 / 0.22 / 0.20 s at 7 800 Hz.
     static constexpr std::array<uint32_t, kDrumSlots> kLengths = {2340, 1404, 1248, 702, 2340, 351, 1716, 1560};
-    // Start of each sample in samples_ (running sum of kLengths), and their total.
-    static constexpr std::array<uint32_t, kDrumSlots> kOffsets = {0, 2340, 3744, 4992, 5694, 8034, 8385, 10101};
-    static constexpr uint32_t kTotal = 11661;
-
-    std::array<uint8_t, kTotal> samples_{};  // the eight 4-bit samples back to back (values 0 to 15), see kOffsets
-    std::array<std::array<ChipDrumFrame, kMaxFrames>, kDrumSlots> frames_{};  // register frames per slot
-    std::array<uint8_t, kDrumSlots> frameCount_{};  // frames used in each row of frames_ (at most kMaxFrames)
+    // The eight 4-bit samples (values 0 to 15), each in its own row of kMaxRelSamples: kLengths without a release,
+    // longer with one.
+    std::array<std::array<uint8_t, kMaxRelSamples>, kDrumSlots> samples_{};
+    std::array<uint32_t, kDrumSlots> length_{};  // samples used in each row of samples_
+    std::array<std::array<ChipDrumFrame, kMaxRelFrames>, kDrumSlots> frames_{};  // register frames per slot
+    std::array<uint16_t, kDrumSlots> frameCount_{};  // frames used in each row of frames_
+    // What the last build was made of (review, O1): a Release that only changes its time, on or off as
+    // before, changes neither the samples nor the frames, so the build is skipped (dragging the Release slider).
+    KitParams built_{};
+    uint32_t builtVbl_ = 0;
+    ymcore::MasterClock builtClock_{};
+    bool hasBuilt_ = false;
 };
 
 }  // namespace stym::ymengine

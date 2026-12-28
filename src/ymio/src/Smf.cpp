@@ -64,6 +64,8 @@ std::optional<SmfSong> readSmf(std::span<const uint8_t> bytes) {
         int64_t tick = 0;
         uint8_t run = 0;
         std::map<int, std::pair<int64_t, int>> open;  // notes in progress: channel × 128 + note → (tick, velocity)
+        std::string name;                              // the track's name (meta 0x03)
+        const size_t firstNote = song.notes.size();
         while (tr.q < tr.end) {
             uint32_t delta = 0;
             if (!tr.varLen(delta)) break;
@@ -111,6 +113,15 @@ std::optional<SmfSong> readSmf(std::span<const uint8_t> bytes) {
                 uint8_t meta = 0;
                 uint32_t ml = 0;
                 if (!tr.byte(meta) || !tr.varLen(ml)) break;
+                if (meta == 0x03 && name.empty()) {
+                    for (size_t i = 0; i < ml && tr.q + i < tr.end && name.size() < 32; ++i) {
+                        const char c = char(bytes[tr.q + i]);
+                        if (c >= 32 && c < 127) name += c;
+                    }
+                    while (!name.empty() && name.back() == ' ') name.pop_back();
+                    name.erase(0, name.find_first_not_of(' ') == std::string::npos ? name.size()
+                                                                                    : name.find_first_not_of(' '));
+                }
                 if (meta == 0x51 && !song.tempo && ml >= 3 && tr.end - tr.q >= 3) {
                     const uint32_t us = uint32_t(bytes[tr.q]) << 16 | uint32_t(bytes[tr.q + 1]) << 8 | bytes[tr.q + 2];
                     if (us > 0) {
@@ -127,6 +138,9 @@ std::optional<SmfSong> readSmf(std::span<const uint8_t> bytes) {
                 tr.skip(1);
             }
         }
+        if (!name.empty())
+            for (size_t i = firstNote; i < song.notes.size(); ++i)
+                if (std::string& n = song.names[size_t(song.notes[i].channel)]; n.empty()) n = name;
         p = p + 8 + len;
     }
     return song;

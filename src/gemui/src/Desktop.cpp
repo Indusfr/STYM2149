@@ -401,6 +401,13 @@ bool Desktop::keyDown(const KeyEvent& e) {
         closePopup(*popups_[firstActivePopup()]);
         return true;
     }
+    // Esc during a drag that asks for it: the drag is dropped, nothing done.
+    if (e.key == Key::Escape && capture_ && capture_->escapeCancels()) {
+        Widget* c = capture_;
+        capture_ = nullptr;
+        c->mouseCancel();
+        return true;
+    }
     if (!modals_.empty()) {
         Widget& top = *modals_.back();
         for (Widget* w = focus_ && within(focus_, &top) ? focus_ : &top; w; w = w->parent())

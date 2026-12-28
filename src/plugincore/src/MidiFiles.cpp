@@ -51,6 +51,41 @@ std::vector<int> midiImportTracks(VoiceMode mode, int ste) {
     return all;
 }
 
+MidiPlan midiImportPlan(const ymio::SmfSong& song, VoiceMode mode, const MidiImportOptions& options) {
+    MidiPlan plan;
+    plan.track.fill(-1);
+    for (const ymio::SmfNote& n : song.notes) ++plan.notes[size_t(n.channel & 15)];
+    // Channels → tracks, in order of appearance in the note list (readSmf adds a note when it closes). A file with one
+    // channel fills the focused track, as drums when that track plays Chipdrum or Digidrum, whatever the
+    // channel. Otherwise the melodic channels, then channel 10, on the tracks of the mode.
+    std::vector<int> chans;
+    for (const ymio::SmfNote& n : song.notes)
+        if (std::find(chans.begin(), chans.end(), n.channel) == chans.end()) chans.push_back(n.channel);
+    if (chans.empty()) return plan;
+    const bool one = chans.size() == 1 && options.track >= 0 && options.track < kTracks;
+    plan.drumChannel = one && options.trackDrums ? chans[0] : 9;
+    const bool percussion = std::find(chans.begin(), chans.end(), plan.drumChannel) != chans.end();
+    // Digidrum in 3 channels: channel 10 on a Digidrum track (the focused track's chip, or the first chip),
+    // after the channels of the chips; otherwise on the next track of the mode.
+    const bool digidrumTrack = percussion && !(one && options.trackDrums) && options.drums == Generator::Digidrum &&
+                               !studioMode(mode);
+    if (one) {
+        const ymengine::TrackRole r = ymengine::trackRole(mode, options.ste, options.track);
+        plan.track[size_t(chans[0])] = !digidrumTrack ? options.track
+                                       : r.ym()       ? ymengine::chipTrack(mode, options.ste, r.chip, 3)
+                                                      : kMidiDigidrumTrack;
+        return plan;
+    }
+    std::vector<int> order;
+    for (int c : chans)
+        if (c != 9) order.push_back(c);
+    if (percussion && !digidrumTrack) order.push_back(9);
+    const std::vector<int> tracks = midiImportTracks(mode, options.ste);
+    for (size_t i = 0; i < order.size() && i < tracks.size(); ++i) plan.track[size_t(order[i])] = tracks[i];
+    if (digidrumTrack) plan.track[9] = kMidiDigidrumTrack;
+    return plan;
+}
+
 std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mode, ymseq::Project& project,
                                      const MidiImportOptions& options) {
     const std::optional<ymio::SmfSong> m = ymio::readSmf(file);
@@ -65,8 +100,12 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
     // The patterns from the current one. Their length: that of the file in whole bars, in one pattern
     // up to 256 steps, otherwise in patterns of the most bars that 256 steps hold, the last one of the bars left; or
     // (prototype) that of the current pattern. As many patterns as the file needs, up to the last one (32).
-    const int first = std::clamp(project.current, 0, ymseq::kPatterns - 1), room = ymseq::kPatterns - first;
-    int N = project.steps(), lastN = N, nPat = 1;
+    const int first = std::clamp(options.first >= 0 ? options.first : project.current, 0, ymseq::kPatterns - 1),
+              room = ymseq::kPatterns - first;
+    // Without fit: the length of the first pattern taken (the current one unless the box chose another).
+    int N = project.used.test(size_t(first)) || first == project.current ? project.patterns[size_t(first)].steps
+                                                                          : project.steps(),
+        lastN = N, nPat = 1;
     if (options.fit) {
         const int bar = std::clamp(options.barSteps, 1, ymseq::kSteps);
         const int64_t length = std::max<int64_t>(bar, (total + bar - 1) / bar * bar);
@@ -76,36 +115,49 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
     } else {
         nPat = int(std::clamp<int64_t>((total + N - 1) / N, 1, room));
     }
-    // Channels → tracks, in order of appearance in the note list (readSmf adds a note when it closes). A file with one
-    // channel fills the focused track, as drums when that track plays Chipdrum or Digidrum, whatever the
-    // channel. Otherwise the melodic channels, then channel 10, on the tracks of the mode.
-    std::vector<int> chans;
-    for (const ymio::SmfNote& n : m->notes)
-        if (std::find(chans.begin(), chans.end(), n.channel) == chans.end()) chans.push_back(n.channel);
-    const bool one = chans.size() == 1 && options.track >= 0 && options.track < kTracks;
-    const int drumCh = one && options.trackDrums ? chans[0] : 9;
-    const bool percussion = std::find(chans.begin(), chans.end(), drumCh) != chans.end();
-    // Digidrum in 3 channels: channel 10 on a Digidrum track (the focused track's chip, or the first chip),
-    // after the channels of the chips; otherwise on the next track of the mode.
-    const bool digidrumTrack = percussion && !(one && options.trackDrums) && options.drums == Generator::Digidrum &&
-                               !studioMode(mode);
+    // Channels → tracks (midiImportPlan), or those of the box.
+    const MidiPlan plan = midiImportPlan(*m, mode, options);
+    const int drumCh = plan.drumChannel;
     std::vector<int> order, tracks;
-    if (one) {
-        order = {chans[0]};
-        const ymengine::TrackRole r = ymengine::trackRole(mode, options.ste, options.track);
-        tracks = {!digidrumTrack ? options.track
-                  : r.ym()       ? ymengine::chipTrack(mode, options.ste, r.chip, 3)
-                                 : kMidiDigidrumTrack};
-    } else {
+    if (!options.pick) {
+        // In the plan's order: the order in which the channels' notes close, as before.
+        std::vector<int> chans;
+        for (const ymio::SmfNote& n : m->notes)
+            if (std::find(chans.begin(), chans.end(), n.channel) == chans.end()) chans.push_back(n.channel);
         for (int c : chans)
-            if (c != 9) order.push_back(c);
-        if (percussion && !digidrumTrack) order.push_back(9);
-        tracks = midiImportTracks(mode, options.ste);
-        if (order.size() > tracks.size()) order.resize(tracks.size());
-        tracks.resize(order.size());
-        if (digidrumTrack) {
-            order.push_back(9);
-            tracks.push_back(kMidiDigidrumTrack);
+            if (plan.track[size_t(c)] >= 0 && c != drumCh) order.push_back(c);
+        if (plan.track[size_t(drumCh)] >= 0) order.push_back(drumCh);
+    } else {
+        for (int c = 0; c < 16; ++c)
+            if (plan.notes[size_t(c)] > 0 && options.channels[size_t(c)] >= 0 &&
+                options.channels[size_t(c)] < kTracks)
+                order.push_back(c);
+    }
+    for (int c : order) {
+        int t = options.pick ? options.channels[size_t(c)] : plan.track[size_t(c)];
+        if (options.pick && c == drumCh && options.drums == Generator::Digidrum && !studioMode(mode)) {
+            const ymengine::TrackRole role = ymengine::trackRole(mode, options.ste, t);
+            if (role.ym()) t = ymengine::chipTrack(mode, options.ste, role.chip, 3);  // the chip's Digidrum track
+        }
+        tracks.push_back(t);
+    }
+    // The tracks' names: the first named channel of each.
+    std::array<std::string, kTracks> names{};
+    if (options.nameTracks)
+        for (size_t i = 0; i < order.size(); ++i)
+            if (const int t = tracks[i]; t >= 0 && t < kTracks && names[size_t(t)].empty())
+                names[size_t(t)] = options.names[size_t(order[i])];
+    const bool percussion = plan.notes[size_t(drumCh)] > 0;
+    // Several channels on one track (the box): their notes go to the same rows.
+    std::vector<int> uniq;
+    std::vector<size_t> laneOf;
+    for (int t : tracks) {
+        auto it = std::find(uniq.begin(), uniq.end(), t);
+        if (it == uniq.end()) {
+            laneOf.push_back(uniq.size());
+            uniq.push_back(t);
+        } else {
+            laneOf.push_back(size_t(it - uniq.begin()));
         }
     }
 
@@ -117,7 +169,7 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
         std::vector<uint8_t> tie, vol;
     };
     const size_t T = size_t(nPat - 1) * size_t(N) + size_t(lastN);
-    std::vector<Rows> lanes(order.size(), Rows{std::vector<int16_t>(T, -1), std::vector<int8_t>(T, 0),
+    std::vector<Rows> lanes(uniq.size(), Rows{std::vector<int16_t>(T, -1), std::vector<int8_t>(T, 0),
                                                std::vector<uint8_t>(T, 0), std::vector<uint8_t>(T, 15)});
     for (const ymio::SmfNote& n : m->notes) {
         const auto it = std::find(order.begin(), order.end(), n.channel);
@@ -125,7 +177,7 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
         const size_t i = size_t(it - order.begin());
         const int64_t a = std::max<int64_t>(0, st(n.start)), b = std::max(a + 1, st(n.end));
         if (a >= int64_t(T)) continue;
-        Rows& L = lanes[i];
+        Rows& L = lanes[laneOf[i]];
         const auto s0 = size_t(a);
         if (n.channel == drumCh) {
             L.pat[s0] = int16_t(gmSlot(n.note));
@@ -146,14 +198,16 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
         const bool sub = ymengine::stepVolSubtracts(options.volSubtract, project.tracks[size_t(tracks[i])].stepVol) &&
                          !studioMode(mode) && n.channel != drumCh &&  // the track's own Step volume first
                          !dmaTrack(mode, options.ste, tracks[i]);
-        L.vol[s0] = uint8_t(sub ? ymengine::velocityVol(n.velocity, true)
-                                : std::clamp<int64_t>(jsRound(n.velocity / 127.0 * 15), 1, 15));
+        const int velocity = options.velocities ? n.velocity : 127;
+        L.vol[s0] = uint8_t(sub ? ymengine::velocityVol(velocity, true)
+                                : std::clamp<int64_t>(jsRound(velocity / 127.0 * 15), 1, 15));
         // The held steps set nothing: the note keeps its velocity over its whole length (wrote it on
         // each of them).
     }
 
     MidiImport r;
-    r.tracks = int(order.size());
+    r.names = names;
+    r.tracks = int(uniq.size());
     r.first = first;
     r.patterns = nPat;
     r.steps = N;
@@ -166,7 +220,8 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
         filled.set(size_t(tracks[i]));
         r.on[size_t(tracks[i])] = true;
         r.drum[size_t(tracks[i])] = order[i] == drumCh;
-        project.tracks[size_t(tracks[i])].length = 0;  // the filled tracks play the whole pattern
+        // The filled tracks play the whole pattern; merged, they keep their own length.
+        if (!options.merge) project.tracks[size_t(tracks[i])].length = 0;
     }
     // The tracks the file fills are replaced in the patterns it takes; the others keep their notes. A pattern
     // whose other tracks hold notes keeps its length when the file's part is shorter (the part then repeats over it),
@@ -177,20 +232,50 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
         ymseq::Pattern p =
             project.used.test(idx) || int(idx) == project.current ? project.patterns[idx] : ymseq::Pattern{};
         const int part = k == nPat - 1 ? lastN : N;
+        // Merged, the filled tracks' own notes count as the others' do.
         bool others = false;
-        for (int t = 0; t < kTracks && !others; ++t) others = !filled.test(size_t(t)) && p.lane(t).hasNotes(p.steps);
+        for (int t = 0; t < kTracks && !others; ++t)
+            others = (options.merge || !filled.test(size_t(t))) && p.lane(t).hasNotes(p.steps);
         r.kept |= others;
         const int steps = others ? std::max(p.steps, part) : part;
         if (others && steps > p.steps) {
             for (int t = 0; t < kTracks; ++t)
-                if (!filled.test(size_t(t)) && !p.lane(t).empty()) p.edit(t).repeat(p.steps, steps);
+                if ((options.merge || !filled.test(size_t(t))) && !p.lane(t).empty()) p.edit(t).repeat(p.steps, steps);
             for (int s = p.steps; s < steps; ++s) p.bpm[size_t(s)] = p.bpm[size_t(s % p.steps)];
         }
         p.steps = steps;
-        for (size_t i = 0; i < order.size(); ++i) {
-            const Rows& L = lanes[i];
-            p.lanes[size_t(tracks[i])] = nullptr;
-            ymseq::Lane& l = p.edit(tracks[i]);
+        for (size_t u = 0; u < uniq.size(); ++u) {
+            const Rows& L = lanes[u];
+            if (options.merge) {
+                // a note of the file takes the place of the notes of its step (its other rows stay); its held
+                // steps tie up to the next note of the track.
+                ymseq::Lane& l = p.edit(uniq[u]);
+                bool hold = false;
+                for (int s = 0; s < part; ++s) {
+                    const size_t g = size_t(k) * size_t(N) + size_t(s);
+                    const auto ss = size_t(s);
+                    if (L.pat[g] >= 0) {
+                        l.pat[ss] = L.pat[g];
+                        l.oct[ss] = L.oct[g];
+                        l.tie[ss] = L.tie[g];
+                        l.vol[ss] = L.vol[g];
+                        for (size_t v = 0; v < l.vpat.size(); ++v) {
+                            l.vpat[v][ss] = -1;
+                            l.voct[v][ss] = 0;
+                            l.vdur[v][ss] = 0;
+                        }
+                        hold = L.tie[g] != 0;
+                    } else if (hold && L.tie[g]) {
+                        if (l.pat[ss] >= 0) hold = false;
+                        else l.tie[ss] = 1;
+                    } else {
+                        hold = false;
+                    }
+                }
+                continue;
+            }
+            p.lanes[size_t(uniq[u])] = nullptr;
+            ymseq::Lane& l = p.edit(uniq[u]);
             for (int s = 0; s < part; ++s) {
                 const size_t g = size_t(k) * size_t(N) + size_t(s);
                 l.pat[size_t(s)] = L.pat[g];
@@ -206,12 +291,119 @@ std::optional<MidiImport> importMidi(std::span<const uint8_t> file, VoiceMode mo
     }
     // The Song: one entry per pattern taken when it was empty; otherwise it stays. A tempo outside the range
     // of the free tempo is carried by those entries (deviation).
-    if (project.song.entries.empty()) {
+    if (project.song.entries.empty() && options.song) {
         const int entryBpm = r.bpm == std::clamp(r.bpm, 60, 240) ? 0 : r.bpm;
         for (int k = 0; k < nPat; ++k)
             project.song.entries.push_back({first + k, 1, entryBpm, ymseq::SongKind::Pattern, 0, false});
         r.song = true;
     }
+    return r;
+}
+
+std::optional<MidiNotes> importMidiNotes(std::span<const uint8_t> file, VoiceMode mode, ymseq::Project& project,
+                                         const MidiNotesOptions& options) {
+    const std::optional<ymio::SmfSong> m = ymio::readSmf(file);
+    if (!m || m->notes.empty() || options.track < 0 || options.track >= kTracks) return std::nullopt;
+    const double spq = m->division / std::max(options.stepsPerQuarter, 0.25);  // ticks per step
+    // Channels in their order (1, 2, ...: the tracks follow them), then the track of each.
+    std::vector<int> chans;
+    for (const ymio::SmfNote& n : m->notes)
+        if (std::find(chans.begin(), chans.end(), n.channel) == chans.end()) chans.push_back(n.channel);
+    std::sort(chans.begin(), chans.end());
+    const bool drumTrack = options.drums[size_t(options.track)];
+    const bool hasTen = std::find(chans.begin(), chans.end(), 9) != chans.end();
+    std::vector<int> order;
+    if (chans.size() == 1) order = chans;
+    else if (drumTrack && hasTen) order = {9};
+    else
+        for (int c : chans)
+            if (c != 9) order.push_back(c);
+    std::vector<int> tracks = {options.track};
+    if (order.size() > 1) {
+        const std::vector<int> all = midiImportTracks(mode, options.ste);
+        auto it = std::find(all.begin(), all.end(), options.track);
+        if (it != all.end())
+            for (++it; it != all.end() && tracks.size() < order.size(); ++it) tracks.push_back(*it);
+    }
+    MidiNotes r;
+    r.truncated = order.size() > tracks.size() || order.size() < chans.size();
+    order.resize(std::min(order.size(), tracks.size()));
+
+    const int idx = std::clamp(project.current, 0, ymseq::kPatterns - 1);
+    ymseq::Pattern p = project.patterns[size_t(idx)];
+    const int from = std::max(0, options.step);
+    for (size_t i = 0; i < order.size(); ++i) {
+        const int t = tracks[i];
+        const ymseq::TrackSeq& tr = project.tracks[size_t(t)];
+        // A track with a division of its own (polymetry 2) counts its steps at that division.
+        const double tspq =
+            tr.division >= 0 && tr.division < int(ymengine::kSeqResolutions)
+                ? m->division / std::max(ymengine::kStepsPerBeat[size_t(tr.division)], 0.25)
+                : spq;
+        auto st = [tspq](int64_t t) { return jsRound(double(t) / tspq); };
+        const int end = tr.length > 0 ? std::min(tr.length, p.steps) : p.steps;  // the track's own length
+        const bool drum = options.drums[size_t(t)];
+        std::vector<const ymio::SmfNote*> notes;
+        int64_t last = from;  // first step after the file's notes on this track
+        for (const ymio::SmfNote& n : m->notes)
+            if (n.channel == order[i]) {
+                notes.push_back(&n);
+                const int64_t a = std::max<int64_t>(0, st(n.start));
+                last = std::max({last, from + st(n.end), from + a + 1});
+            }
+        ymseq::Lane& l = p.edit(t);
+        auto clearNotes = [&l](int s) {
+            l.pat[size_t(s)] = -1;
+            l.oct[size_t(s)] = 0;
+            l.tie[size_t(s)] = 0;
+            l.vol[size_t(s)] = 15;
+            for (size_t v = 0; v < l.vpat.size(); ++v) {
+                l.vpat[v][size_t(s)] = -1;
+                l.voct[v][size_t(s)] = 0;
+                l.vdur[v][size_t(s)] = 0;
+            }
+        };
+        if (options.replace)
+            for (int64_t s = from; s < std::min<int64_t>(last, end); ++s) clearNotes(int(s));
+        for (const ymio::SmfNote* n : notes) {
+            const int64_t a = from + std::max<int64_t>(0, st(n->start));
+            if (a >= end) {
+                r.truncated = true;
+                continue;
+            }
+            const auto s0 = size_t(a);
+            clearNotes(int(a));
+            if (drum) {
+                l.pat[s0] = int16_t(gmSlot(n->note));
+            } else {
+                const int oc = std::clamp(n->note / 12 - 1, 0, 9);
+                l.pat[s0] = int16_t(std::clamp(n->note - (oc + 1) * 12, 0, 12));
+                l.oct[s0] = int8_t(ymseq::octaveCode(oc, tr.octave));
+            }
+            const bool sub = ymengine::stepVolSubtracts(options.volSubtract, tr.stepVol) && !studioMode(mode) &&
+                             !drum && !dmaTrack(mode, options.ste, t);
+            l.vol[s0] = uint8_t(sub ? ymengine::velocityVol(n->velocity, true)
+                                    : std::clamp<int64_t>(jsRound(n->velocity / 127.0 * 15), 1, 15));
+            ++r.notes;
+        }
+        // Held notes, once every start is written (readSmf lists them by their end): a tie on the first step and on
+        // the following ones up to the next note.
+        if (!drum)
+            for (const ymio::SmfNote* n : notes) {
+                const int64_t a = from + std::max<int64_t>(0, st(n->start));
+                const int64_t b = std::min<int64_t>(std::max(a + 1, from + st(n->end)), end);
+                if (a >= end || b <= a + 1) continue;
+                int64_t s = a + 1;
+                for (; s < b && l.pat[size_t(s)] < 0; ++s) l.tie[size_t(s)] = 1;
+                if (s > a + 1) l.tie[size_t(a)] = 1;
+            }
+        r.filled[size_t(t)] = true;
+        ++r.tracks;
+    }
+    if (r.notes == 0) return std::nullopt;
+    p.compact();
+    project.patterns[size_t(idx)] = std::move(p);
+    project.used.set(size_t(idx));
     return r;
 }
 

@@ -181,9 +181,16 @@ void AudioSettingsWindow::wire() {
         report(m_.host_.flipAudioPair(int(i)));
         m_.playerDesk().after(0, [this] { refresh(); });
     };
+    // The Session's grid follows the inputs (Indus, 10/12/2026 02:08): the grid's input, shown on with
+    // "(Session)", turned off releases the grid; another turned on takes the grid's place (SettingsOwner::gridFollowInput).
     midi_.onFlip = [this](size_t i) {
         if (i >= d_.midi.size()) return;
-        m_.host_.setMidiInput(d_.midi[i].id, !d_.midi[i].on);
+        const Host::AudioDevices::Midi m = d_.midi[i];
+        const bool grid = !m.name.empty() && m.name == m_.gridMidiPort();
+        const bool on = !(m.on || grid);
+        if (grid) m_.gridFollowInput(m.name, false);  // closing the grid turns its input on again: off after
+        m_.host_.setMidiInput(m.id, on);
+        if (on) m_.gridFollowInput(m.name, true);
         m_.playerDesk().after(0, [this] { refresh(); });
     };
 }
@@ -318,9 +325,11 @@ void AudioSettingsWindow::refresh() {
     pairs_.setRows(d_.pairs, d_.pairOn);
     std::vector<std::string> names;
     std::vector<bool> on;
+    const std::string grid = midiRows_ ? m_.gridMidiPort() : std::string();
     for (const Host::AudioDevices::Midi& m : d_.midi) {
-        names.push_back(m.name);
-        on.push_back(m.on);
+        const bool held = !grid.empty() && m.name == grid;  // the Session's grid controller
+        names.push_back(held ? m.name + " (Session)" : m.name);
+        on.push_back(m.on || held);
     }
     midi_.setRows(names, on);
     layout();

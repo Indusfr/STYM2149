@@ -91,6 +91,9 @@ public:
     // Rewind and Fast Forward: playback from the start of the playable entry `d` entries after the one played (before
     // it if d < 0), the first at the most, nothing past the last. A Song played only.
     void songStep(int d) noexcept;
+    // The Player's position slider (Indus, 24/12/2026 09:01): playback from step `step` (counted over its
+    // repeats) of Song entry `entry`, at pass `pass` of the jump around it (Engine::seqLocate). A Song played only.
+    void songLocate(int entry, int step, int pass) noexcept;
     // Loop: after the end, plays again from the start (the first entry of the Song, or the pattern).
     void restart() noexcept;
     // Loop from its loop point (Indus, 12/11/2026 01:00): after the end, plays again from the Song's restart
@@ -109,6 +112,10 @@ public:
     // Settings played (after the forced settings).
     const ParamValues& values() const noexcept { return values_; }
     const NonParamState& extras() const noexcept;  // the state played (after the forced settings)
+    // The Soft Clip at the end of each chunk (16 to 64 ch), on by default; off for the project the YM Player
+    // plays, whose host applies it after its Output (review).
+    void setSoftClip(bool on) noexcept { softClip_ = on; }
+    bool softClips() const noexcept;  // the project's Soft Clip would apply (16 to 64 ch, Soft clip on)
 
 private:
     // Renders one chunk through the driver, generating MIDI clock pulses when midiClock_ is set.
@@ -122,6 +129,7 @@ private:
     uint64_t position_ = 0;  // samples rendered since the start
     // started_: Play sent; midiClock_: the arpeggio follows the MIDI clock, so pulses are produced here.
     bool started_ = false, finished_ = false, midiClock_ = false;
+    bool softClip_ = true;  // setSoftClip
     bool muted_ = false;  // advance() called: the engine's sound muted (Engine::setOutputMuted)
     int64_t stop_ = -1;  // sample where the sequencer stopped, -1 while it plays
     double nextPulse_ = 0;  // next MIDI clock pulse (sample)
@@ -136,12 +144,7 @@ private:
 // from the first entry to its end, Loop jumps unrolled, or its current pattern once, rendered without keeping the sound
 // at 8 kHz (about a hundred times faster than real time), off the audio thread. `frames`: one pass in frames of 50 Hz;
 // `starts`: the frame where each playable entry of the Song (songEntries) is first reached. Nothing if `cancel` is set
-// meanwhile or if the project lasts more than kOfflineMaxSeconds.
-struct ProjectLength {
-    uint32_t frames = 0;  // length of one pass, in 50 Hz frames
-    std::vector<uint32_t> starts;  // first frame of each playable Song entry
-    uint32_t loopFrame = 0;  // where its loop point (OfflineRender::loopEntry) is first reached
-};
+// meanwhile or if the project lasts more than kOfflineMaxSeconds. ProjectLength: State.h (kept in the files).
 // Called on the length worker thread (StymProcessor::measureProject); allocates. `song`: the Song (true) or the current
 // pattern; `cancel` is polled between chunks.
 std::optional<ProjectLength> measureProject(const ParamValues& values, const NonParamState& extras, bool song,

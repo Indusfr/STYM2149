@@ -1,0 +1,139 @@
+{
+  "format": 1,
+  "id": "novation-launchkey-mini-mk4-daw",
+  "name": "Launchkey Mini MK4 (DAW mode)",
+  "status": { "level": "pending", "by": "Indus", "note": "Launchkey Mini 25 MK4" },
+  "vendor": "Novation",
+  "script": "controller.lua",
+  "screen": true,
+  "ports": {
+    "in": [
+      "Launchkey Mini MK4 DAW",
+      "Launchkey Mini MK4 25 DAW",
+      "Launchkey Mini MK4 37 DAW",
+      "MIDIIN2 (Launchkey Mini MK4"
+    ],
+    "out": [
+      "Launchkey Mini MK4 DAW",
+      "Launchkey Mini MK4 25 DAW",
+      "Launchkey Mini MK4 37 DAW",
+      "MIDIIN2 (Launchkey Mini MK4"
+    ]
+  },
+  "init": [
+    "9F 0C 7F",
+    "B6 1D 02"
+  ],
+  "exit": [
+    "B6 54 00",
+    "9F 0C 00"
+  ],
+  "map": [
+    {
+      "key": "CC106",
+      "id": "cmd:sessionUp"
+    },
+    {
+      "key": "CC107",
+      "id": "cmd:sessionDown"
+    },
+    {
+      "key": "CC103",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC102",
+      "id": "cmd:nextTrack"
+    },
+    {
+      "key": "CC115",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "CC116",
+      "id": "cmd:stop"
+    },
+    {
+      "key": "CC117",
+      "id": "cmd:record"
+    },
+    {
+      "key": "CC118",
+      "id": "cmd:loop"
+    },
+    {
+      "key": "CC74",
+      "id": "cmd:capture"
+    },
+    {
+      "key": "CC75",
+      "id": "cmd:quantize"
+    },
+    {
+      "key": "CC76",
+      "id": "cmd:metronome"
+    },
+    {
+      "key": "CC77",
+      "id": "cmd:undo"
+    }
+  ],
+  "grid": {
+    "rows": 2,
+    "cols": 8,
+    "channel": 1,
+    "notes": [
+      [
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103
+      ],
+      [
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119
+      ]
+    ],
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 3,
+    "buttons": {
+      "scenes": [
+        "CC104"
+      ]
+    }
+  }
+}

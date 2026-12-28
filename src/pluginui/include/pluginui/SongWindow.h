@@ -62,6 +62,7 @@ public:
     void mouseDrag(const gemui::MouseEvent& e) override;
     void mouseUp(const gemui::MouseEvent& e) override;
     void mouseCancel() override;
+    bool escapeCancels() const noexcept override { return true; }
 
 private:
     SongWindow& w_;
@@ -82,6 +83,7 @@ public:
     void mouseDrag(const gemui::MouseEvent& e) override;
     void mouseUp(const gemui::MouseEvent& e) override;
     void mouseCancel() override;
+    bool escapeCancels() const noexcept override { return true; }
 
 private:
     SongWindow* w_ = nullptr;
@@ -176,6 +178,7 @@ private:
     friend class SongChip;
     friend class SongPatButton;
     friend class MainWindow;
+    friend class SurfaceLink;
     friend class SeqWindow;
     friend class TrackerWindow;
     friend class ArrangeWindow;
@@ -245,7 +248,7 @@ private:
     // Drag and drop (pointerdown, pointermove, pointerover, pointerup).
     void dragStart(int i, gemui::Point at);
     void dragMove(gemui::Point at);
-    bool dragEnd();  // true if the gesture moved (the click that follows does not select)
+    bool dragEnd(bool shift = false);  // true if the gesture moved (the click that follows does not select)
     void dragCancel();  // the press ended without a release: no drop
     // Block under point p, -1 none.
     int chipAt(gemui::Point p) const;
@@ -289,6 +292,20 @@ private:
     // A pattern dragged from its button: the pattern, where its entry goes (-1 none, size(): at the end).
     int patDrag_ = -1, patDrop_ = -1;
     bool patMoved_ = false;
+    // Drag and drop of entries between the windows that show the Song (Indus, 22/12/2026 03:26-03:29): where
+    // an entry dragged from here would go in another window (-1 none), and here when the drag comes from another.
+    int otherDrop_ = -1, extDrop_ = -1;
+    void hoverOther(gemui::Point at);  // MainWindow::songDragOver from this window
+
+public:
+    // The place an entry dropped at p goes (before entry i, or after the last one), -1 outside the entries' area.
+    int dropIndexAt(gemui::Point p) const;
+    void showDrop(int at);  // the bar where an entry dragged from the Sequencer goes, -1 none
+    // An entry inserted at `at` (0 to size): a copy of entry `from` (its settings and curves), or the entry itself
+    // moved there; or a new entry of pattern `pat` when from < 0. One undo step; the new entry selected.
+    void dropEntry(int from, int pat, int at, bool move);
+
+private:
     gemui::Point patAt_{};
     // Drag of a pattern button onto the entries: start, move (drop target shown), end (true if it moved, the
     // entry then inserted).

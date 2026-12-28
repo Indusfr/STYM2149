@@ -17,6 +17,8 @@
 
 #include "gemui/Alert.h"
 #include "gemui/Font.h"
+#include "gemui/Language.h"
+#include "gemui/Menu.h"
 #include "plugincore/AudioExport.h"
 #include "pluginui/IconData.h"
 #include "pluginui/Layout.h"
@@ -30,6 +32,11 @@ using gemui::Button;
 using gemui::Rect;
 
 namespace {
+
+// The To Studio button's tooltip (the Player view stays, the title goes on playing).
+constexpr const char* kToStudioTip =
+    "Import the title played into the Studio's project, as File > Import does (the subsong played), without stopping "
+    "it nor leaving the Player view; a project with changes can be saved first or kept in its tab";
 
 constexpr double kGap = 8;      // gap between the items of a row (px)
 constexpr double kIconGap = 2;         // between the icons of the transport
@@ -66,10 +73,30 @@ constexpr const char* kMp3Pref = "playerMp3";            // kbit/s
 constexpr const char* kRatePref = "playerRate";          // Hz
 constexpr const char* kSecondsPref = "playerSeconds";    // length with Loop
 constexpr const char* kLoopFromPref = "playerLoopFrom";  // loop, start
-constexpr const char* kLoopsPref = "playerLoops";        // Length: 0 Time, 1 to 8 loops
+constexpr const char* kLoopsPref = "playerExportLoops";  // Length: 0 Time, 1 to 8 loops (apart from the
+                                                          // titles' Loops of the view)
 constexpr const char* kLoopCountPref = "playerLoopCount";  // the loops of the slider while Length shows Time
+constexpr const char* kLoopsListPref = "playerLoopsList";  // Length > Playlist: 1, 0
+constexpr const char* kPerTitlePref = "playerPerTitle";  // Per title: 0 (∞) or the passes of each title
+// Normalize: the playback's, and the export's.
+constexpr const char* kNormalizePref = "playerNormalize";        // off, peak, loudness
+constexpr const char* kExportNormalizePref = "playerExportNormalize";  // off, tags, audio
+constexpr std::array<const char*, 3> kNormalizeKeys = {"off", "peak", "loudness"};
+constexpr std::array<const char*, 3> kNormalizeNames = {"Off", "Peak", "Loudness"};
+constexpr std::array<const char*, 3> kExportNormalizeKeys = {"off", "tags", "audio"};
+constexpr std::array<const char*, 3> kExportNormalizeNames = {"Off", "Tags", "Audio"};
+constexpr const char* kNormalizeTip =
+    "Normalize the titles played: Off, as they are; Peak, each title's loudest sample to the peak target of Settings (-1 dB by default); Loudness, each title "
+    "to the loudness target of Settings (at most +12 dB, its loudest sample at -1 dB at most). A title is measured "
+    "once, the first time it plays; until then it plays as it is";
+std::string perTitleName(int n) { return n <= 0 ? std::string("\u221e") : std::to_string(n); }
 
 // Length's pop-up: "Time", or the passes played.
+constexpr const char* kLoopsTip =
+    "With Loop: Time exports the seconds of the slider; Loops exports the tune as many times through as the slider (1 "
+    "to 8), whole, then the fade out; Playlist exports it as many times as the playlist plays it (its Loops in the "
+    "list, else Per title; greyed when the title is not in the playlist or loops there without end) (a tune whose "
+    "length cannot be measured: Time)";
 constexpr const char* kFadePref = "playerFade";          // seconds, 0: none
 constexpr const char* kVolumePref = "playerVolume";      // the Player view's volume, 0 to 100 %
 constexpr const char* kCompactPref = "playerCompact";     // the compact Player view, on by default
@@ -178,17 +205,180 @@ const gemui::Bitmap& PlayerPanel::nextFileIcon() {
     return icon;
 }
 
+// Built once from Rewind's 20 × 20 icon, one column to the right, Begin's bar at its left.
+const gemui::Bitmap& PlayerPanel::prevFileIcon() {
+    static const std::array<uint8_t, 60> bits = [] {
+        std::array<uint8_t, 60> b{};
+        const gemui::Bitmap& from = icons::kBigPrev;
+        const auto set = [&b](int x, int y) { b[size_t(y * 3 + x / 8)] |= uint8_t(0x80 >> (x % 8)); };
+        for (int y = 0; y < from.h; ++y) {
+            for (int x = 0; x + 1 < from.w; ++x)
+                if (from.at(x, y)) set(x + 1, y);
+            if (y >= 3 && y <= 16) {
+                set(0, y);
+                set(1, y);
+            }
+        }
+        return b;
+    }();
+    static const gemui::Bitmap icon{20, 20, bits.data()};
+    return icon;
+}
+
 bool PlayerPanel::compactOn(const Host& host) { return host.preference(kCompactPref, "1") == "1"; }
 
-void PlayerPanel::toggleCompact() {
-    const bool on = !compactOn(m_.host_);
-    // The compact view is a small window: full screen left first, else the window stayed maximised around it
-    // (Indus, 16/11/2026 22:48).
-    if (on && m_.host_.fullScreen()) m_.host_.setFullScreen(false);
-    compact_.setOn(on);
-    m_.host_.setPreference(kCompactPref, on ? "1" : "0");
-    m_.fitDesk();  // the Settings window's Desktop columns and rows greyed or not too
+int PlayerPanel::viewOf(const Host& host) {
+    if (host.preference("playerMini", "0") == "1") return 2;
+    return compactOn(host) ? 1 : 0;
 }
+
+void PlayerPanel::setViewOf(int view) {
+    const int now = viewOf(m_.host_);
+    if (view == now) return;
+    if (view == 2) {
+        m_.host_.setPreference("playerMiniFrom", std::to_string(now));
+        if (m_.host_.fullScreen()) m_.host_.setFullScreen(false);  // a small window, as Compact
+        m_.host_.setPreference("playerMini", "1");
+        m_.host_.setPreference(kCompactPref, "1");
+    } else {
+        m_.host_.setPreference("playerMini", "0");
+        if (view == 1 && m_.host_.fullScreen()) m_.host_.setFullScreen(false);
+        m_.host_.setPreference(kCompactPref, view == 1 ? "1" : "0");
+    }
+    if (onLayout) onLayout();  // Mini's parts, or all of them again, before the desktop takes its size
+    m_.fitDesk();
+}
+
+// The full box of the title bar in Mini: back to the view it came from.
+void PlayerPanel::miniBack() {
+    const int from = std::clamp(std::atoi(m_.host_.preference("playerMiniFrom", "1").c_str()), 0, 1);
+    setViewOf(from);
+}
+
+void PlayerPanel::setMini(bool on) {
+    if (on == mini_) return;
+    mini_ = on;
+    layoutKey_.clear();
+    pos_.setAlign(on ? gemui::Label::Align::Left : gemui::Label::Align::Center);
+    // Called from the window's layout: refreshed without laying it out again from inside.
+    std::function<void()> relayout = std::exchange(onLayout, nullptr);
+    if (!on && active_) {
+        for (gemui::Widget* w : widgets()) w->setVisible(true);
+        setActive(true);  // each part's own visibility again
+    }
+    refresh();
+    onLayout = std::move(relayout);
+}
+
+void PlayerPanel::hideForMini() {
+    const std::initializer_list<const gemui::Widget*> shown = {
+        &title_, &pause_, &prevFile_, &begin_, &nextFile_, &loop_, &pos_,  &seek_,
+        &labSub_, &subPrev_, &subv_,   &subNext_, &labVol_, &vol_,  &volv_};
+    for (gemui::Widget* w : widgets())
+        w->setVisible(std::find(shown.begin(), shown.end(), w) != shown.end() ||
+                      (w == &author_ && !author_.text().empty()) || (w == &nextLine_ && !nextLine_.text().empty()) ||
+                      (w == &listPos_ && !listPos_.text().empty()));
+}
+
+void PlayerPanel::setListPos(const std::string& text) {
+    if (text == listPos_.text()) return;
+    listPos_.setText(text);
+    refresh();  // the position made narrower or wider
+}
+
+void PlayerPanel::setNextLine(const std::string& text) {
+    // Compared whole, not as fitted (review of 25/12/2026, B2: a long title cut was laid out again at each tick).
+    if (text == nextRaw_) return;
+    nextRaw_ = text;
+    nextFitW_ = contentW_;
+    nextLine_.setText(fitted(text, contentW_, nextLine_.px(), gemui::Face::kSystem));
+    refresh();  // laid out again when the line comes or goes
+}
+
+// Mini (three lines): the title (and the author under it when they do not fit on one line), the
+// next title under it, centred; then the buttons at the left, the position over its slider at their right; then the
+// subsong row and Random at the left, Volume at the right.
+double PlayerPanel::layoutMini(double x, double y, double contentW) {
+    hideForMini();
+    const double line = title_.px() + 2;
+    title_.setBox({x, y, contentW, double(title_.px())});
+    y += line;
+    if (author_.visible()) {
+        author_.setBox({x, y, contentW, double(author_.px())});
+        y += line;
+    }
+    // Its room kept when empty: the window keeps its height as the line comes and goes.
+    if (contentW != nextFitW_ && !nextRaw_.empty()) {  // fitted again to a width changed
+        nextFitW_ = contentW;
+        nextLine_.setText(fitted(nextRaw_, contentW, nextLine_.px(), gemui::Face::kSystem));
+    }
+    if (nextLine_.visible()) nextLine_.setBox({x, y + 1, contentW, double(nextLine_.px())});
+    y += nextLine_.px() + 2;
+    y += 8;
+    double bx = x;
+    const double bh = pause_.naturalHeight();
+    for (Button* b : {&pause_, &prevFile_, &begin_, &nextFile_, &loop_}) {
+        const double bw = b->naturalWidth();
+        b->setBox({bx, y, bw, bh});
+        bx += bw + kIconGap;
+    }
+    const double px = bx + 12 - kIconGap, pw = x + contentW - px;
+    const double top = y + std::max(0.0, std::floor((bh - (16 + 6 + 16)) / 2));
+    // The place in the playlist at the right, the position in what is left.
+    const double lw = listPos_.visible() ? listPos_.naturalWidth() : 0;
+    if (lw > 0) listPos_.setBox({px + pw - lw, top, lw, 16});
+    pos_.setBox({px, top, lw > 0 ? pw - lw - 8 : pw, 16});
+    seek_.setBox({px, top + 16 + 6, pw, 16});
+    y = std::max(y + bh, top + 16 + 6 + 16) + 8;
+    // Subsong < 1/3 >, then Random (the view's); Volume, its slider and its value at the right.
+    const double rh = subPrev_.naturalHeight(), cy = y + std::floor((rh - 16) / 2);
+    double sx = x;
+    const auto put = [&](gemui::Widget& w, double ww, double wy, double wh) {
+        w.setBox({sx, wy, ww, wh});
+        sx += ww + kGap;
+    };
+    put(labSub_, labSub_.naturalWidth(), cy, 16);
+    put(subPrev_, subPrev_.naturalWidth(), y, rh);
+    put(subv_, subv_.naturalWidth(), cy, 16);  // laid out again when its text changes (layoutKey)
+    put(subNext_, subNext_.naturalWidth(), y, rh);
+    miniRandom_ = {int(sx + 8), int(y), kMiniRandomW, int(rh)};
+    const double vw = gemui::Label("100 %").naturalWidth(), right = x + contentW;
+    const double vl = std::floor(x + contentW / 2) + 40;
+    labVol_.setBox({vl, cy, labVol_.naturalWidth(), 16});
+    volv_.setBox({right - vw, cy, vw, 16});
+    const double sl = vl + labVol_.naturalWidth() + 8;
+    vol_.setBox({sl, cy, right - vw - 8 - sl, 16});
+    return y + rh;
+}
+
+void PlayerPanel::miniRoom(const gemui::Widget& root, const gemui::Desktop& desk, int& w, int& h, bool& open) {
+    const int bar = gemui::MenuBar::height(), m = kMiniMargin;
+    const auto hold = [&](const gemui::Rect& r, int below) {
+        open = true;
+        w = std::max(w, (r.w + 2 * m + 7) / 8 * 8);
+        h = std::max(h, bar + r.h + m + below);
+    };
+    for (const gemui::Widget* c : root.children())
+        if (const auto* f = dynamic_cast<const gemui::FloatWindow*>(c); f && f->visible()) hold(f->bounds(), m);
+    // A box: a menu bar's height under it too, so that it keeps its margins (an alert taller than the desktop less
+    // two bars tightens them), the Information box whole (Indus, 25/12/2026 18:38).
+    if (const gemui::Widget* box = desk.topModal()) hold(box->bounds(), bar + m);
+}
+
+void PlayerPanel::centreOnMini(gemui::Widget& root, int deskW, int deskH) {
+    const int bar = gemui::MenuBar::height();
+    for (gemui::Widget* c : root.children())
+        if (auto* f = dynamic_cast<gemui::FloatWindow*>(c); f && f->visible()) {
+            const gemui::Rect r = f->bounds();
+            const int x = std::max(0, (deskW - r.w) / 2), y = std::max(bar, bar + (deskH - bar - r.h) / 2);
+            if (x != r.x || y != r.y) f->moveBy(x - r.x, y - r.y);
+        }
+}
+
+// Compact on or off (Mini off too, review of 24/12/2026, B1 and S1): Options > View's Compact or Normal. The compact
+// view is a small window: full screen left first, else the window stayed maximised around it (Indus, 16/11/2026
+// 22:48); the Settings window's Desktop columns and rows greyed or not too.
+void PlayerPanel::toggleCompact() { setViewOf(compactOn(m_.host_) ? 0 : 1); }
 
 int PlayerPanel::speakerOf(const Host& host) {
     const std::string s = host.preference("playerSpeaker", "direct");
@@ -240,15 +430,15 @@ void PlayerPanel::applyVolume() {
 }
 
 std::string PlayerPanel::positionText(uint32_t position, uint32_t frames, int rate) {
-    // As the prototype's ymSetPos wrote it: (pos + 1) / frames   (frames / rate, one decimal), the three spaces
-    // collapsed to one by the page; unknown duration of an SNDH: "?".
-    std::string s = std::to_string(position + 1) + " / ";
+    // As the prototype's ymSetPos wrote it: (pos + 1)/frames (frames / rate, one decimal), without spaces around the
+    // slash (Indus, 24/12/2026 03:22); unknown duration of an SNDH: "?".
+    std::string s = std::to_string(position + 1) + "/";
     if (frames == 0) return s + "? (? s)";
     const double secs = double(frames) / double(std::max(rate, 1));
     return s + std::to_string(frames) + " (" + gemui::formatDecimal("%.1f", secs) + " s)";
 }
 
-std::string PlayerPanel::positionText(uint32_t position, uint32_t frames, int rate, bool minutes) {
+std::string PlayerPanel::positionText(uint32_t position, uint32_t frames, int rate, bool minutes, int64_t total) {
     const auto time = [minutes](double seconds) {
         const long s = long(std::floor(std::max(0.0, seconds)));
         char t[32];
@@ -257,14 +447,43 @@ std::string PlayerPanel::positionText(uint32_t position, uint32_t frames, int ra
         return std::string(t);
     };
     const double r = double(std::max(rate, 1));
-    std::string s = std::to_string(position + 1) + " / " + (frames ? std::to_string(frames) : std::string("?")) + " (" +
-                    time(double(position) / r) + " / " + (frames ? time(double(frames) / r) : std::string("?"));
+    std::string s = std::to_string(position + 1) + "/" + (frames ? std::to_string(frames) : std::string("?")) + " (" +
+                    time(double(position) / r) + "/" + (frames ? time(double(frames) / r) : std::string("?"));
+    if (total < 0) s += "/...";  // being measured, as Length shows it
+    else if (total > 0) s += "/" + time(double(total) / r);
     return s + (minutes ? ")" : " s)");
 }
 
 std::string PlayerPanel::shownPosition(uint32_t position) const {
-    return view_ ? positionText(position, last_.frames, last_.rate, minutes_)
+    return view_ ? positionText(position, last_.frames, last_.rate, minutes_, total_)
                  : positionText(position, last_.frames, last_.rate);
+}
+
+// "   Pass 2/3" after the time (no spaces around the slash, Indus 24/12/2026), "Pass ?/3" while the length is measured; nothing without Per title.
+// One space in Mini (Indus, 25/12/2026 16:14, spaces too many between the length and Pass), and the count
+// alone there, " 2/3" (Indus, 26/12/2026 18:27, « pour économiser de la place »).
+std::string PlayerPanel::passText() const {
+    if (passOf_ <= 0) return {};
+    const std::string n = (pass_ < 0 ? std::string("?") : std::to_string(pass_)) + "/" + std::to_string(passOf_);
+    return mini_ ? " " + n : "   " + gemui::uiString("Pass") + " " + n;
+}
+
+void PlayerPanel::setPass(int pass, int of) {
+    if (pass == pass_ && of == passOf_) return;
+    pass_ = pass;
+    passOf_ = of;
+    // The pass counted: a click on the position picks another (Indus, 25/12/2026 18:15).
+    if (pass_ > 0 && passOf_ >= 2 && onPassMenu)
+        pos_.onClick = [this] { if (onPassMenu && pass_ > 0) onPassMenu(pos_.bounds(), pass_, passOf_); };
+    else pos_.onClick = nullptr;
+    refresh();
+}
+
+void PlayerPanel::setTotal(int64_t frames, int passes) {
+    if (frames == total_ && passes == totalPasses_) return;
+    total_ = frames;
+    totalPasses_ = passes;
+    refresh();
 }
 
 void PlayerPanel::setMinutes(bool on) {
@@ -287,18 +506,22 @@ std::string PlayerPanel::nameText() const {
 void PlayerPanel::build() {
     // Play, Loop, Begin, Rewind, Fast Forward, the Piano Roll's icons and size; larger in the
     // Player view, with Next file at the right of Fast Forward.
-    for (auto [b, icon, tip] : {std::tuple{&play_, &icons::kBigPlay.bitmap(), "Play"}, {&loop_, &icons::kBigLoop.bitmap(), "Loop"},
+    for (auto [b, icon, tip] : {std::tuple{&play_, &icons::kBigPlay.bitmap(), "Play"},
+                                {&pause_, &icons::kBigPause.bitmap(), "Pause: the title held where it is; Pause or Play "
+                                                                       "takes it up there"},
+                                {&loop_, &icons::kBigLoop.bitmap(), "Loop"},
                                 {&begin_, &icons::kBigStart.bitmap(), "Play from start"},
                                 {&prev_, &icons::kBigPrev.bitmap(), "Rewind: back to the start of the tune"},
                                 {&next_, &icons::kBigNext.bitmap(), "Forward 5 seconds"},
-                                {&nextFile_, &nextFileIcon(), "Play the next file of the playlist"}}) {
+                                {&nextFile_, &nextFileIcon(), "Play the next file of the playlist"},
+                                {&prevFile_, &prevFileIcon(), "Play the previous file of the playlist"}}) {
         iconButton(*b, *icon, tip);
-        if (view_) {
-            b->setPadding(10, 22);
-            b->setMinWidth(64);
+        if (view_) {  // seven since Pause: narrower, the row as wide as the six were
+            b->setPadding(10, 16);
+            b->setMinWidth(56);
         }
     }
-    for (gemui::Label* l : {&title_, &author_, &file_}) {
+    for (gemui::Label* l : std::initializer_list<gemui::Label*>{&title_, &author_, &file_, &nextLine_}) {
         l->setAlign(gemui::Label::Align::Center);
         l->setRaw(true);  // the tune's tags and the file's name, never translated
     }
@@ -313,8 +536,7 @@ void PlayerPanel::build() {
     }
     pos_.setAlign(gemui::Label::Align::Center);
     load_.setTip("Play another file (as File > Play...)");
-    toStudio_.setTip("Import the title played into the Studio's project, as File > Import does (its subsong first), "
-                     "then show the Studio; a project with changes can be saved first");
+    toStudio_.setTip(kToStudioTip);
     close_.setTip("Stop and close the player");
     subPrev_.setTip("Previous subsong (restarts the tune)");
     subNext_.setTip("Next subsong (restarts the tune)");
@@ -325,9 +547,11 @@ void PlayerPanel::build() {
                   "Follows changes the pitch with the speed, as a turntable");
     seek_.setRange(0, 1, 1);
     seek_.setTip("Position of the tune, in seconds: drag or click to move it");
+    listPos_.setAlign(gemui::Label::Align::Right);
+    listPos_.setTip("Position in the playlist");
     vol_.setRange(0, 100, 1);
-    vol_.setTip("Volume of the playback (not of the export)");
-    mute_.setTip("Mute: the playback silent, its volume kept (crossed: on; not the export)");
+    vol_.setTip("Volume of the playback heard (not of the export, nor of the oscilloscope and the spectrum)");
+    mute_.setTip("Mute: the playback silent, its volume kept, the oscilloscope and the spectrum still shown (crossed: on; not the export)");
     mute_.setCheckLook(true);  // a check box after its label, as Compact (Indus, 19/11/2026 04:32)
     // The sliders' values typed: a click on the value, then the number and Enter.
     volv_.setUnit(" %");
@@ -336,16 +560,16 @@ void PlayerPanel::build() {
     lengthv_.setMinChars(5);
     fadev_.setUnit(" s");
     fadev_.setMinChars(4);
-    compact_.setTip("Compact: the window as small as the player and the menu bar, without the desktop and its icons "
-                    "(crossed: on)");
-    // A check box, as every Compact (Indus, 18/11/2026 05:42).
-    compact_.setCheckLook(true);
     // Export.
     export_.setTip("Export the tune as WAV, FLAC or MP3: shows the export options");
+    // Format and Resolution as TOS 4's radio buttons (Indus, 24/12/2026 03:28, after the mock-ups): one choice
+    // of each, as the Settings' tabs.
     for (size_t i = 0; i < fmt_.size(); ++i) {
         fmt_[i].setText(kFormatNames[i]);
         fmt_[i].setTip(kFormatTips[i]);
+        fmt_[i].setRadioLook(true);
     }
+    for (Button& b : res_) b.setRadioLook(true);
     // Rate and Loop from: GEM pop-up buttons (Indus, 04/11/2026 20:28-20:41).
     rateSel_.setPopup(true);
     rateSel_.setTip("Sample rate of the export");
@@ -353,6 +577,17 @@ void PlayerPanel::build() {
     fromSel_.setTip("With Loop, when listening and in the export: Start plays each pass again from the start of the "
                     "tune; Loop point lets the tune play its own loop (a YM's loop frame, an SNDH's routine going on, a "
                     "module's or a song's restart position)");
+    normSel_.setPopup(true);
+    normSel_.setTip(kNormalizeTip);
+    exNormSel_.setPopup(true);
+    exNormSel_.setTip("Normalize the files written: Off, as they play; Tags, a FLAC or an MP3 tagged with its ReplayGain "
+                      "(the level players bring it to, -18 dB), the sound as it is, and Record all tags the album too; "
+                      "Audio, the sound brought to the loudness target of Settings (the title rendered twice, measured "
+                      "then written)");
+    perTitleSel_.setPopup(true);
+    perTitleSel_.setTip("With Loop, in the playlist: how many times each title plays through before the next one (its "
+                        "first pass, then its loop); \u221e: the title loops until you go on. A title's own number in the "
+                        "playlist's Loops column wins");
     // The A-B loop, in the window too.
     abSetA_.setTip("A-B loop: its start, at the position playing");
     abSetB_.setTip("A-B loop: its end, at the position playing; the tune goes back to A when it gets there");
@@ -360,13 +595,16 @@ void PlayerPanel::build() {
     abOff_.setTip("A-B loop: on while A is set; untick it to clear A and B");
     abOff_.setCheckLook(true);
     tags_.setCheckLook(true);
+    heard_.setCheckLook(true);
+    heard_.setTip("Raw: the export without Settings' Speaker nor the STE's Bass, Treble and Glide, the chip's output "
+                  "flat (Off: as the Player plays it)");
+    labHeard_.setTip(heard_.tip());
     pitch_.setPopup(true);
     abText_.setRaw(true);
     // Time or Loops (Indus, 06/12/2026 04:38-04:40): the seconds of the slider, or whole passes.
     loopsSel_.setPopup(true);
     // Two entries, the slider then the seconds or the loops (Indus, 07/12/2026 03:26).
-    loopsSel_.setTip("With Loop: Time exports the seconds of the slider; Loops exports the tune as many times through as "
-                     "the slider (1 to 8), whole, then the fade out (a tune of unknown length: Time)");
+    loopsSel_.setTip(kLoopsTip);
     length_.setRange(plugin::kPlayerMinSeconds, plugin::kOfflineMaxSeconds, plugin::kPlayerSecondsStep);
     length_.setTip("Length of the export with Loop on (or when the tune's length is unknown); without Loop, one pass "
                    "of the tune");
@@ -390,14 +628,14 @@ void PlayerPanel::build() {
 
 // In the order they are painted: the export's frame before what it holds.
 std::vector<gemui::Widget*> PlayerPanel::widgets() {
-    std::vector<gemui::Widget*> all = {&title_,  &author_,    &file_,     &play_,      &loop_,     &begin_,   &prev_,
+    std::vector<gemui::Widget*> all = {&title_,  &author_,    &file_,     &play_,      &pause_,     &loop_,     &begin_,   &prev_,
                                        &next_,   &labSub_,    &subPrev_,  &subv_,      &subNext_,  &pos_,     &seek_,
                                        &labSpeed_, &speedSel_, &labPitch_, &pitch_,
                                        &load_,   &close_,     &export_,   &exportFs_,  &labFormat_, &labRes_, &labRate_,
-                                       &labLength_, &labFrom_, &labFade_, &kbps_,      &rateSel_,  &loopsSel_, &length_,  &lengthv_,
+                                       &labLength_, &labFrom_, &labPerTitle_, &perTitleSel_, &labFade_, &kbps_,      &rateSel_,  &loopsSel_, &length_,  &lengthv_,
                                        &fromSel_, &fade_,     &fadev_,    &labTags_,   &tags_,     &labGenre_,
-                                       &genreSel_, &labChip_, &chipGenre_, &labModule_, &moduleGenre_, &record_, &recordAll_,
-                                       &nextFile_, &toStudio_, &labMute_, &mute_, &labVol_, &vol_, &volv_, &compact_, &labCompact_,
+                                       &genreSel_, &labExNorm_, &exNormSel_, &labHeard_, &heard_, &labChip_, &chipGenre_, &labModule_, &moduleGenre_, &record_, &recordAll_,
+                                       &nextFile_, &prevFile_, &nextLine_, &listPos_, &toStudio_, &labMute_, &mute_, &labNorm_, &normSel_, &labVol_, &vol_, &volv_,
                                        &abLab_, &abSetA_, &abSetB_, &abOff_, &abText_};
     for (gemui::Button& b : fmt_) all.push_back(&b);
     for (gemui::Button& b : res_) all.push_back(&b);
@@ -418,11 +656,21 @@ void PlayerPanel::stretchExport(double bottom) {
     if (bottom > b.y + b.h) exportFs_.setBox({b.x, b.y, b.w, bottom - b.y});
 }
 
+bool PlayerPanel::listChoiceEnabled() const { return last_.loop && listPasses && listPasses() > 0; }
+
 plugin::PlayerExportSettings PlayerPanel::exportSettings() const {
     plugin::PlayerExportSettings s = ex_;
     s.loop = last_.loop;
+    // Playlist: the title's passes in the list; nothing to follow, Length's Loops.
+    if (lengthFromList() && listPasses)
+        if (const int n = listPasses(); n > 0) s.loops = std::min(n, plugin::kPlayerLoopsMax);
     // The Dither of the WAV exports (Export dialogue of the project), for a 16-bit WAV here too.
     s.dither = m_.host_.prefOn("wavDither", false);
+    s.target = std::clamp(prefInt(m_.host_, "playerLoudness", plugin::kDefaultLoudnessTarget), -23, -11);
+    // Settings > Speaker as heard: the Player view's playback only goes through it.
+    s.speaker = s.asHeard && view_ ? speakerOf(m_.host_) : 0;
+    if (s.normalize == plugin::PlayerNormalize::Tags && s.format == plugin::PlayerFormat::Wav)
+        s.normalize = plugin::PlayerNormalize::Off;  // a WAV has no tags
     return s;
 }
 
@@ -462,10 +710,27 @@ void PlayerPanel::customSpeed() {
     });
 }
 
+void PlayerPanel::setNormalize(int mode) {
+    normalize_ = std::clamp(mode, 0, 2);
+    m_.host_.setPreference(kNormalizePref, kNormalizeKeys[size_t(normalize_)]);
+    normSel_.setText(kNormalizeNames[size_t(normalize_)]);
+}
+
+void PlayerPanel::setNormalizeTip(const std::string& now) {
+    normSel_.setTip(now.empty() ? std::string(kNormalizeTip) : std::string(kNormalizeTip) + "\n" + now);
+}
+
+void PlayerPanel::setPerTitle(int passes) {
+    perTitle_ = std::clamp(passes, 0, 8);
+    m_.host_.setPreference(kPerTitlePref, std::to_string(perTitle_));
+    perTitleSel_.setText(perTitleName(perTitle_));
+}
+
 void PlayerPanel::setRecordAll(bool enabled) {
     recordAll_.setEnabled(enabled);
-    recordAll_.setTip(enabled ? "Choose a folder and export every title of the playlist into it, in its order: a "
-                                "file for each subsong kept, with these options"
+    recordAll_.setTip(enabled ? "Record the playlist with these options: Playlist, a file for each subsong kept, into a "
+                                "folder; Mix, the whole playlist in one file, as it plays; Folder, the files of a folder "
+                                "and of its subfolders"
                               : "Add files to the playlist to export them all");
 }
 
@@ -489,15 +754,20 @@ void PlayerPanel::loadExport() {
     const int secs = prefInt(h, kSecondsPref, 180) / plugin::kPlayerSecondsStep * plugin::kPlayerSecondsStep;
     s.seconds = std::clamp(secs, plugin::kPlayerMinSeconds, int(plugin::kOfflineMaxSeconds));
     s.fromStart = h.preference(kLoopFromPref, "loop") == "start";
+    fromList_ = h.prefOn(kLoopsListPref, false);
     s.loops = std::clamp(prefInt(h, kLoopsPref, 0), 0, plugin::kPlayerLoopsMax);
     loopCount_ = s.loops > 0 ? s.loops : std::clamp(prefInt(h, kLoopCountPref, 2), 1, plugin::kPlayerLoopsMax);
     s.fade = std::clamp(prefInt(h, kFadePref, 0), 0, plugin::kPlayerMaxFade);
     s.tags = h.prefOn(kTagsPref, true);
+    s.asHeard = h.prefOn("playerAsHeard", true);
     const std::string g = h.preference(kGenrePref, kGenreKeys[0]);
     for (size_t i = 0; i < kGenreKeys.size(); ++i)
         if (g == kGenreKeys[i]) s.genre = plugin::PlayerGenre(i);
     s.chipGenre = cleanGenre(h.preference(kChipGenrePref, plugin::kChipGenre));
     s.moduleGenre = cleanGenre(h.preference(kModuleGenrePref, plugin::kModuleGenre));
+    const std::string n = h.preference(kExportNormalizePref, kExportNormalizeKeys[0]);
+    for (size_t i = 0; i < kExportNormalizeKeys.size(); ++i)
+        if (n == kExportNormalizeKeys[i]) s.normalize = plugin::PlayerNormalize(i);
     ex_ = s;
 }
 
@@ -512,11 +782,14 @@ void PlayerPanel::saveExport() {
     h.setPreference(kLoopFromPref, ex_.fromStart ? "start" : "loop");
     h.setPreference(kLoopsPref, std::to_string(ex_.loops));
     h.setPreference(kLoopCountPref, std::to_string(loopCount_));
+    h.setPreference(kLoopsListPref, fromList_ ? "1" : "0");
     h.setPreference(kFadePref, std::to_string(int(std::lround(ex_.fade))));
     h.setPreference(kTagsPref, ex_.tags ? "1" : "0");
+    h.setPreference("playerAsHeard", ex_.asHeard ? "1" : "0");
     h.setPreference(kGenrePref, kGenreKeys[size_t(ex_.genre)]);
     h.setPreference(kChipGenrePref, ex_.chipGenre);
     h.setPreference(kModuleGenrePref, ex_.moduleGenre);
+    h.setPreference(kExportNormalizePref, kExportNormalizeKeys[size_t(ex_.normalize)]);
 }
 
 void PlayerPanel::wire() {
@@ -525,10 +798,20 @@ void PlayerPanel::wire() {
         const bool on = !last_.playing;
         if (onPlay) onPlay(on);
         m_.host_.ymPlay(on);
+        // Stop, as the Song's: the title back to its start; Play after Pause takes it up where it was held.
+        if (!on && !paused_) {
+            m_.host_.ymSeek(0);
+            last_.position = 0;
+        }
+        paused_ = false;
         last_.playing = on;
         refresh();
     };
-    compact_.onClick = [this] { toggleCompact(); };
+    pause_.onClick = [this] {
+        // Mini's Play/Pause (Indus, 25/12/2026 18:05): stopped, the title plays again from its start.
+        if (mini_ && last_.loaded && !last_.playing && !paused_) return play_.onClick();
+        pause();
+    };
     mute_.onClick = [this] {
         mute_.setOn(!mute_.on());
         applyVolume();
@@ -547,6 +830,7 @@ void PlayerPanel::wire() {
         refresh();
     };
     begin_.onClick = [this] {
+        if (onBegin && onBegin()) return;  // with the playlist's fade
         m_.host_.ymRewind();
         last_.playing = true;
         last_.position = 0;
@@ -556,6 +840,7 @@ void PlayerPanel::wire() {
     // Rewind (Indus, 06/11/2026 08:34): a click back to the start of the tune, as Begin; a double click, the previous
     // file of the playlist (the Player view).
     prev_.onClick = [this] {
+        if (onBegin && onBegin()) return;  // with the playlist's fade
         m_.host_.ymRewind();
         last_.playing = true;
         last_.position = 0;
@@ -572,6 +857,7 @@ void PlayerPanel::wire() {
     seek_.onGestureEnd = [this] {
         held_ = false;
         const uint32_t frame = uint32_t(seek_.value() * std::max(last_.rate, 1));
+        if (onSeek) onSeek(frame);
         m_.host_.ymSeek(frame);
         last_.position = frame;
         refresh();
@@ -581,6 +867,9 @@ void PlayerPanel::wire() {
     toStudio_.onClick = [this] { m_.importPlayed(); };
     nextFile_.onClick = [this] {
         if (onNextFile) onNextFile();
+    };
+    prevFile_.onClick = [this] {
+        if (onPrevFile) onPrevFile();
     };
     close_.onClick = [this] {
         if (onClose) onClose();
@@ -713,6 +1002,7 @@ void PlayerPanel::wire() {
         m_.popup(rateSel_, std::move(items), checked);
     };
     length_.onChange = [this](double v) {
+        if (lengthFromList()) return;  // Playlist: the slider shows the title's passes
         if (ex_.loops > 0 && loopsSel_.enabled()) {  // Loops: the slider counts them
             ex_.loops = loopCount_ = std::clamp(int(std::lround(v)), 1, plugin::kPlayerLoopsMax);
             lengthv_.setText(std::to_string(ex_.loops));
@@ -737,6 +1027,44 @@ void PlayerPanel::wire() {
         changed();
         return true;
     };
+    // Normalize.
+    normSel_.onClick = [this] {
+        std::vector<gemui::MenuItem> items;
+        for (size_t i = 0; i < kNormalizeNames.size(); ++i) {
+            gemui::MenuItem m;
+            m.label = kNormalizeNames[i];
+            m.pick = [this, i] { setNormalize(int(i)); };
+            items.push_back(std::move(m));
+        }
+        m_.popup(normSel_, std::move(items), normalize_);
+    };
+    exNormSel_.onClick = [this, changed] {
+        std::vector<gemui::MenuItem> items;
+        for (size_t i = 0; i < kExportNormalizeNames.size(); ++i) {
+            gemui::MenuItem m;
+            m.label = kExportNormalizeNames[i];
+            m.disabled = i == 1 && ex_.format == plugin::PlayerFormat::Wav;  // a WAV has no tags
+            if (m.disabled) m.why = "A WAV has no tags: FLAC or MP3";
+            m.pick = [this, i, changed] {
+                ex_.normalize = plugin::PlayerNormalize(i);
+                changed();
+            };
+            items.push_back(std::move(m));
+        }
+        m_.popup(exNormSel_, std::move(items), int(ex_.normalize));
+    };
+    perTitleSel_.onClick = [this] {
+        std::vector<gemui::MenuItem> items;
+        int at = 0;
+        for (const int n : kPerTitleChoices) {
+            if (n == perTitle_) at = int(items.size());
+            gemui::MenuItem m;
+            m.label = perTitleName(n);
+            m.pick = [this, n] { setPerTitle(n); };
+            items.push_back(std::move(m));
+        }
+        m_.popup(perTitleSel_, std::move(items), at);
+    };
     fromSel_.onClick = [this, changed] {
         std::vector<gemui::MenuItem> items;
         for (const bool start : {true, false}) {
@@ -752,20 +1080,26 @@ void PlayerPanel::wire() {
     };
     loopsSel_.onClick = [this, changed] {
         std::vector<gemui::MenuItem> items;
-        for (const bool loops : {false, true}) {
+        for (int k = 0; k < 3; ++k) {
             gemui::MenuItem m;
-            m.label = loops ? "Loops" : "Time";
-            m.pick = [this, loops, changed] {
-                ex_.loops = loops ? loopCount_ : 0;
+            m.label = k == 0 ? "Time" : k == 1 ? "Loops" : "Playlist";
+            m.disabled = k == 2 && !listChoiceEnabled();  // nothing to follow
+            m.pick = [this, k, changed] {
+                ex_.loops = k > 0 ? loopCount_ : 0;
+                fromList_ = k == 2;
                 changed();
             };
             items.push_back(std::move(m));
         }
-        m_.popup(loopsSel_, std::move(items), ex_.loops > 0 ? 1 : 0);
+        m_.popup(loopsSel_, std::move(items), lengthFromList() ? 2 : ex_.loops > 0 ? 1 : 0);
     };
     // Tags: On/Off, the genre, the genres typed (kept at each character).
     tags_.onClick = [this, changed] {
         ex_.tags = !ex_.tags;
+        changed();
+    };
+    heard_.onClick = [this, changed] {
+        ex_.asHeard = !ex_.asHeard;
         changed();
     };
     genreSel_.onClick = [this, changed] {
@@ -823,12 +1157,22 @@ void PlayerPanel::setActive(bool on) {
     close_.setVisible(!view_);
     export_.setVisible(!view_);
     nextFile_.setVisible(view_);
+    prevFile_.setVisible(false);  // Mini's
+    nextLine_.setVisible(false);
+    listPos_.setVisible(false);
     toStudio_.setVisible(view_ && m_.hasStudio());
-    for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&labMute_, &mute_, &labVol_, &vol_, &volv_, &compact_})
+    labPerTitle_.setVisible(view_);  // the playlist's
+    perTitleSel_.setVisible(view_);
+    perTitle_ = std::clamp(prefInt(m_.host_, kPerTitlePref, 0), 0, 8);
+    {
+        const std::string n = m_.host_.preference(kNormalizePref, kNormalizeKeys[0]);
+        for (size_t i = 0; i < kNormalizeKeys.size(); ++i)
+            if (n == kNormalizeKeys[i]) normalize_ = int(i);
+        normSel_.setText(kNormalizeNames[size_t(normalize_)]);
+    }
+    for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&labMute_, &mute_, &labNorm_, &normSel_, &labVol_,
+                                                                  &vol_, &volv_})
         w->setVisible(view_);
-    compact_.setVisible(view_ && m_.hasCompact());
-    labCompact_.setVisible(compact_.visible());
-    compact_.setOn(compactOn(m_.host_));
     const int volume = std::clamp(std::atoi(m_.host_.preference(kVolumePref, "100").c_str()), 0, 100);
     vol_.setValue(volume);
     if (!volv_.editing()) volv_.setText(std::to_string(volume) + " %");
@@ -855,6 +1199,8 @@ bool PlayerPanel::poll() {
     y.position &= ~7u;
     y.regs = {};
     if (y == last_) return shown;
+    // Pause: forgotten once the title plays again, or when another plays or nothing is loaded.
+    if (paused_ && (y.playing || !y.loaded || y.subsong != last_.subsong || y.name != last_.name)) paused_ = false;
     last_ = y;
     refresh();
     return true;
@@ -952,16 +1298,32 @@ void PlayerPanel::refresh() {
     }
     file_.setText(fitted(under == line ? std::string() : under, contentW, file_.px(),
                          view_ ? gemui::Face::kSystem : gemui::Face::kSmall));
-    // toggleBtn(#ymPlay): button lit and Stop during playback.
-    play_.setOn(last_.playing);
+    // Stop during playback, never pressed (Indus, 26/12/2026 11:39): the icon says it all.
+    play_.setOn(false);
     play_.setIcon(last_.playing ? &icons::kBigStop.bitmap() : &icons::kBigPlay.bitmap());
     // The view: the tune alone, the playlist having its own Play.
-    play_.setTip(last_.playing ? "Stop" : view_ ? "Play this tune alone (the Play of PLAYLIST plays the list)" : "Play");
+    play_.setTip(last_.playing ? "Stop: the title back to its start"
+                 : paused_    ? "Play: the title taken up where Pause held it"
+                 : view_      ? "Play this tune alone (the Play of PLAYLIST plays the list)"
+                              : "Play");
+    // Mini (Indus, 25/12/2026 18:05): one Play/Pause button, Pause while the title plays, Play otherwise.
+    if (mini_) {
+        pause_.setOn(false);
+        pause_.setIcon(last_.playing ? &icons::kBigPause.bitmap() : &icons::kBigPlay.bitmap());
+        pause_.setTip(last_.playing ? "Pause: the title held where it is; Play takes it up there"
+                      : paused_     ? "Play: the title taken up where Pause held it"
+                                    : "Play: the title from its start");
+    } else {
+        pause_.setOn(paused_);
+        pause_.setIcon(&icons::kBigPause.bitmap());
+        pause_.setTip("Pause: the title held where it is; Pause or Play takes it up there");
+    }
     loop_.setOn(last_.loop);
     // A tune: 5 seconds back or forward; a project: the entries of a Song, the last without a next one. Nothing
     // loaded (the Player view before a file): greyed but Loop.
     const bool t = tune(), loaded = last_.loaded;
     play_.setEnabled(loaded);
+    pause_.setEnabled(loaded && (mini_ || last_.playing || paused_));
     if (toStudio_.visible()) toStudio_.setEnabled(m_.playedImportable(last_));  // no copy (OP2)
     begin_.setEnabled(loaded);
     prev_.setEnabled(loaded);
@@ -970,19 +1332,35 @@ void PlayerPanel::refresh() {
     prev_.setTip(view_ ? "Rewind: back to the start of the tune; double click: the previous file of the playlist"
                        : "Rewind: back to the start of the tune");
     next_.setTip(t ? "Forward 5 seconds" : "Next song entry");
-    if (!held_) pos_.setText(loaded ? shownPosition(last_.position) : std::string("-"));
-    pos_.setTip(last_.sndh ? kHintSndh : kHintYm);
-    // The slider in seconds of one pass; greyed when the length is unknown (an SNDH without one) and for a project,
-    // which shows its place there once its length is measured but does not move by it.
+    if (!held_) pos_.setText(loaded ? shownPosition(last_.position) + passText() : std::string("-"));
+    {
+        // The length with the passes in the tooltip too.
+        // English, translated by the catalogue's "{1} one pass, {2} with its {3} passes", line by line.
+        std::string tip = last_.sndh ? kHintSndh : kHintYm;
+        if (total_ > 0 && last_.frames > 0) {
+            const double r = double(std::max(last_.rate, 1));
+            tip += "\n" + pluginui::lengthText(double(last_.frames) / r, minutes_) + " one pass, " +
+                   pluginui::lengthText(double(total_) / r, minutes_) + " with its " + std::to_string(totalPasses_) +
+                   " passes";
+        }
+        if (pos_.onClick) tip += "\nClick: another pass of the title, at the same place";
+        if (tip != pos_.tip()) pos_.setTip(tip);
+    }
+    // The slider in seconds of one pass; greyed when the length is unknown (an SNDH without one, a project not yet
+    // measured). A project played as a Song moves by it too, to the second (Indus, 24/12/2026 09:01);
+    // its current pattern alone does not.
     const int rate = std::max(last_.rate, 1);
     const bool known = last_.loaded && last_.frames > 0;
-    seek_.setEnabled(t && known);
+    seek_.setEnabled(known && (t || last_.entries > 0));
     seek_.setRange(0, known ? std::max(1.0, std::floor(double(last_.frames - 1) / rate)) : 1, 1);
     if (!held_) seek_.setValue(known ? std::floor(double(last_.position) / rate) : 0);
     const bool subs = last_.sndh && last_.subsongs > 1;
     for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&labSub_, &subPrev_, &subv_, &subNext_})
         w->setVisible(subs);
-    subv_.setText(std::to_string(last_.subsong) + " / " + std::to_string(last_.subsongs));
+    // Mini: the row always there, greyed for a title of one subsong.
+    labSub_.setDim(!subs);
+    subv_.setDim(!subs);
+    subv_.setText(std::to_string(std::max(1, last_.subsong)) + "/" + std::to_string(std::max(1, last_.subsongs)));
     subPrev_.setEnabled(last_.subsong > 1);
     subNext_.setEnabled(last_.subsong < last_.subsongs);
     const int vblSpeed = speedVbl();
@@ -994,10 +1372,15 @@ void PlayerPanel::refresh() {
     fromSel_.setEnabled(last_.loop && last_.frames > 0);
     fromSel_.setText(ex_.fromStart ? "Start" : "Loop point");
     labFrom_.setDim(!fromSel_.enabled());
+    // Per title: greyed without Loop (Indus, 18/12/2026 13:58).
+    perTitleSel_.setEnabled(last_.loop);
+    perTitleSel_.setText(perTitleName(perTitle_));
+    labPerTitle_.setDim(!last_.loop);
     showAb();
     refreshExport();
+    if (mini_) hideForMini();
     // Placed again when what is shown changes its rows or their widths, not at each step of the position.
-    std::string key = title_.text() + '\n' + author_.text() + '\n' + file_.text() + '\n' + subv_.text() + '\n' +
+    std::string key = std::string(mini_ ? "m" : "") + (nextLine_.text().empty() ? "" : "n") + listPos_.text() + title_.text() + '\n' + author_.text() + '\n' + file_.text() + '\n' + subv_.text() + '\n' +
                       labRes_.text();
     for (const gemui::Widget* w : std::initializer_list<const gemui::Widget*>{&author_, &labSub_, &exportFs_, &kbps_})
         key += w->visible() ? '1' : '0';
@@ -1011,7 +1394,8 @@ void PlayerPanel::refreshExport() {
     export_.setOn(extended_);
     for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{
              &exportFs_, &labFormat_, &labRes_, &labRate_, &labLength_, &labFade_, &rateSel_, &loopsSel_, &length_,
-             &lengthv_, &fade_, &fadev_, &labTags_, &tags_, &labGenre_, &genreSel_, &labChip_, &chipGenre_,
+             &lengthv_, &fade_, &fadev_, &labTags_, &tags_, &labGenre_, &genreSel_, &labExNorm_, &exNormSel_,
+             &labHeard_, &heard_, &labChip_, &chipGenre_,
              &labModule_, &moduleGenre_, &record_, &fmt_[0], &fmt_[1], &fmt_[2]})
         w->setVisible(extended_);
     recordAll_.setVisible(extended_ && view_);
@@ -1043,24 +1427,53 @@ void PlayerPanel::refreshExport() {
     // Loops with Loop; a tune of unknown length plays the slider's seconds.
     const bool unknown = tune() && last_.frames == 0;
     loopsSel_.setEnabled(last_.loop && !unknown);
-    loopsSel_.setText(ex_.loops > 0 && !unknown ? "Loops" : "Time");
+    loopsSel_.setText(ex_.loops > 0 && !unknown ? (fromList_ ? "Playlist" : "Loops") : "Time");
     const bool passes = last_.loop && !unknown && ex_.loops > 0;
+    // Playlist: the passes of the title in the list, the slider showing them, greyed; nothing to follow: Loops.
+    const int listed = passes && fromList_ && listPasses ? listPasses() : 0;
+    const int shownLoops = listed > 0 ? listed : ex_.loops;
     // Loops: the slider counts the passes, 1 to 8; Time: the seconds.
     if (ex_.loops > 0 && !unknown) {
         length_.setRange(1, plugin::kPlayerLoopsMax, 1);
-        length_.setValue(ex_.loops);
+        length_.setValue(shownLoops);
     } else {
         length_.setRange(plugin::kPlayerMinSeconds, plugin::kOfflineMaxSeconds, plugin::kPlayerSecondsStep);
         length_.setValue(ex_.seconds);
     }
-    length_.setEnabled(own);
+    const bool followed = passes && fromList_;  // Playlist: the list chooses
+    length_.setEnabled(own && !followed);
     const int rate = std::max(last_.rate, 1);
-    lengthv_.setEditable(own);  // the seconds, or the loops
+    lengthv_.setEditable(own && !followed);  // the seconds, or the loops
+    lengthv_.setDim(!own || followed);       // greyed with the slider and its label
+    labLength_.setDim(!own);
+    // A tune whose tags give no length is measured (Indus, 18/12/2026 13:27, « calculer la durée réelle du
+    // morceau à l'export et l'afficher dans l'infobulle »): "..." meanwhile, then its length, in the tooltip too.
+    const bool measuring = tune() && last_.measure == 1 && !last_.loop;
     if (!lengthv_.editing())
-        lengthv_.setText(passes              ? std::to_string(ex_.loops)
+        lengthv_.setText(passes              ? std::to_string(shownLoops)
+                         : measuring         ? std::string("...")
                          : own               ? minutes(ex_.seconds)
                          : last_.frames > 0 ? minutes(double(last_.frames) / rate)
                                             : std::string("-"));
+    {
+        // The tune's length as measured, added to the tooltips of Length and of Time / Loops.
+        std::string note;
+        if (tune() && last_.measure == 1) note = "The tune's length is being measured.";
+        else if (tune() && last_.measure == 2 && last_.frames > 0)
+            note = "The tune lasts " + minutes(double(last_.frames) / rate) + " (measured), its loop from " +
+                   minutes(double(last_.loopFrame) / rate) + ".";
+        else if (tune() && last_.measure == 3)
+            note = "The tune has no loop in its first 10 minutes: its length is unknown, Time exports the slider's seconds.";
+        if (note != lengthNote_) {  // set again only when it changes (review, O4)
+            lengthNote_ = note;
+            const std::string lengthTip = "Length of the export with Loop on (or when the tune's length is unknown); "
+                                          "without Loop, one pass of the tune";
+            const std::string loopsTip = kLoopsTip;
+            length_.setTip(note.empty() ? lengthTip : lengthTip + "\n" + note);
+            lengthv_.setTip(length_.tip());
+            loopsSel_.setTip(note.empty() ? loopsTip : loopsTip + "\n" + note);
+        }
+    }
     fade_.setValue(ex_.fade);
     if (!fadev_.editing()) fadev_.setText(std::to_string(int(ex_.fade)) + " s");
     // Tags: a FLAC or an MP3; the genre and its fields with Tags on.
@@ -1068,6 +1481,8 @@ void PlayerPanel::refreshExport() {
     tags_.setEnabled(tagged);
     tags_.setOn(ex_.tags);
     tags_.setText(ex_.tags ? "On" : "Off");
+    heard_.setOn(!ex_.asHeard);  // Raw
+    heard_.setText(ex_.asHeard ? "Off" : "On");
     const bool genres = tagged && ex_.tags;
     genreSel_.setEnabled(genres);
     genreSel_.setText(kGenreNames[size_t(ex_.genre)]);
@@ -1077,6 +1492,9 @@ void PlayerPanel::refreshExport() {
     }
     labTags_.setDim(!tagged);
     for (gemui::Label* l : {&labGenre_, &labChip_, &labModule_}) l->setDim(!genres);
+    // Normalize: Tags is Off for a WAV.
+    const bool asTags = ex_.normalize == plugin::PlayerNormalize::Tags && !tagged;
+    exNormSel_.setText(kExportNormalizeNames[size_t(asTags ? plugin::PlayerNormalize::Off : ex_.normalize)]);
     record_.setEnabled(last_.loaded);
 }
 
@@ -1106,9 +1524,20 @@ double PlayerPanel::layoutPlayer(double x, double y, double contentW) {
         file_.setBox({x, y, contentW, double(file_.px())});
         y += fileLine;
     }
+    // In the view, the title the playlist plays next under the file, as in Mini (Indus, 25/12/2026 18:44);
+    // its room kept when empty, the frame keeping its height as the line comes and goes.
+    if (view_) {
+        if (contentW != nextFitW_ && !nextRaw_.empty()) {  // fitted again to a width changed
+            nextFitW_ = contentW;
+            nextLine_.setText(fitted(nextRaw_, contentW, nextLine_.px(), gemui::Face::kSystem));
+        }
+        nextLine_.setVisible(!nextLine_.text().empty());
+        if (nextLine_.visible()) nextLine_.setBox({x, y + 1, contentW, double(nextLine_.px())});
+        y += nextLine_.px() + 2;
+    }
     // The transport, centred, the icons close together as a toolbar.
     y += view_ ? 12 : 8;
-    std::vector<FlexItem> tr = {btn(play_), btn(loop_), btn(begin_), btn(prev_), btn(next_)};
+    std::vector<FlexItem> tr = {btn(play_), btn(pause_), btn(loop_), btn(begin_), btn(prev_), btn(next_)};
     if (view_) tr.push_back(btn(nextFile_));
     for (size_t k = 1; k < tr.size(); ++k) tr[k].marginLeft = kIconGap - kGap;
     y += centred(tr, y, kGap);
@@ -1155,6 +1584,13 @@ double PlayerPanel::layoutPlayer(double x, double y, double contentW) {
     y += view_ ? 8 : 10;
     labFrom_.setBox({x, y + std::floor((rowH - 16) / 2), labW, 16});
     fromSel_.setBox({x + labW, y, fromW, rowH});
+    // Per title at the right of the row, under Pitch.
+    if (view_) {
+        const double ptW = Button("Loop").naturalWidth();
+        perTitleSel_.setBox({x + contentW - ptW, y, ptW, rowH});
+        const double lw = labPerTitle_.naturalWidth();
+        labPerTitle_.setBox({x + contentW - ptW - kGap - lw, y + std::floor((rowH - 16) / 2), lw, 16});
+    }
     y += rowH + 6;
     // The view: To Studio at the right of the row of A-B loop (Indus, 27/11/2026 22:13; Loop from's before).
     const double tsW = toStudio_.naturalWidth();
@@ -1189,7 +1625,7 @@ double PlayerPanel::layoutExport(double x, double y, double w) {
         for (Button* b : row) {
             if (!b->visible()) continue;
             b->setBox({bx, ry, b->naturalWidth(), rowH});
-            bx += b->naturalWidth() + kButtonGap;
+            bx += b->naturalWidth() + (b->radioLook() ? 16 : kButtonGap);  // 16 px between radio choices
         }
         return bx;
     };
@@ -1218,11 +1654,17 @@ double PlayerPanel::layoutExport(double x, double y, double w) {
     };
     label(labRate_);
     rateSel_.setBox({cx, ry, popupW({"176.4 kHz", "192 kHz"}), rowH});
+    {
+        // Raw at the right of the row, its check box at the right edge as Normalize's pop-up below.
+        const double hw = heard_.naturalWidth(), lw = labHeard_.naturalWidth();  // a check box
+        heard_.setBox({right - hw, ry, hw, rowH});
+        labHeard_.setBox({right - hw - kLabelGap - lw, ry + (rowH - 16) / 2, lw, 16});
+    }
     ry += rowH + kRowGap;
     label(labLength_);
     {
         // Time or Loops before the slider.
-        const double lw = popupW({"Time", "Loops"});
+        const double lw = popupW({"Time", "Loops", "Playlist"});
         loopsSel_.setBox({cx, ry, lw, rowH});
         const double vw = gemui::Label("60:00").naturalWidth(), sx = cx + lw + kLabelGap;
         length_.setBox({sx, ry + (rowH - 16) / 2, right - vw - kLabelGap - sx, 16});
@@ -1239,6 +1681,19 @@ double PlayerPanel::layoutExport(double x, double y, double w) {
     const double gx = cx + tagsW + 2 * kLabelGap;
     labGenre_.setBox({gx, ry + (rowH - 16) / 2, labGenre_.naturalWidth(), 16});
     genreSel_.setBox({gx + labGenre_.naturalWidth() + kLabelGap, ry, popupW({"Auto", "Chip", "Module"}), rowH});
+    {
+        // Normalize at the right of the row; a row of its own where it would cover Genre's pop-up (the
+        // Studio's YM/MOD PLAYER window, Indus, 23/12/2026 17:27).
+        const double nw = popupW({"Off", "Tags", "Audio"}), lw = labExNorm_.naturalWidth();
+        if (right - nw - kLabelGap - lw < genreSel_.bounds().right() + 2 * kLabelGap) {
+            ry += rowH + kRowGap;
+            label(labExNorm_);
+            exNormSel_.setBox({cx, ry, nw, rowH});
+        } else {
+            exNormSel_.setBox({right - nw, ry, nw, rowH});
+            labExNorm_.setBox({right - nw - kLabelGap - lw, ry + (rowH - 16) / 2, lw, 16});
+        }
+    }
     ry += rowH + kRowGap;
     const double fh = chipGenre_.naturalHeight();
     label(labChip_);
@@ -1259,8 +1714,27 @@ double PlayerPanel::layoutExport(double x, double y, double w) {
     return bottom;
 }
 
+void PlayerPanel::stop() {
+    if (!last_.loaded) return;
+    m_.host_.ymPlay(false);
+    m_.host_.ymSeek(0);
+    paused_ = false;
+    last_.playing = false;
+    last_.position = 0;
+    refresh();
+}
+
+bool PlayerPanel::pause() {
+    if (!last_.loaded || (!last_.playing && !paused_)) return false;
+    paused_ = last_.playing;  // held, or taken up
+    m_.host_.ymPlay(!paused_);
+    last_.playing = !paused_;
+    refresh();
+    return true;
+}
+
 bool PlayerPanel::press(std::string_view id) {
-    gemui::Button* b = id == "Play" ? &play_ : id == "Loop" ? &loop_ : id == "Begin" ? &begin_ : id == "Prev" ? &prev_
+    gemui::Button* b = id == "Play" ? &play_ : id == "Pause" ? &pause_ : id == "Loop" ? &loop_ : id == "Begin" ? &begin_ : id == "Prev" ? &prev_
                      : id == "Next" ? &next_ : nullptr;
     if (!active_ || !b || !b->visible() || !b->enabled() || !b->onClick) return false;
     b->onClick();
@@ -1268,20 +1742,24 @@ bool PlayerPanel::press(std::string_view id) {
 }
 
 double PlayerPanel::layoutVolume(double x, double y, double w) {
-    // Mute (its label, then its check box), Volume, its slider over the width left, its value, then Compact at
-    // the right.
-    // Without Compact (the STYM2149 Player, always compact), the slider goes to the right edge.
-    // Compact: its label, then its check box.
-    const double bh = mute_.naturalHeight(), lcw = labCompact_.naturalWidth();
-    const double cw = m_.hasCompact() ? lcw + 6 + compact_.naturalWidth() : -24.0;
+    // Mute (its label, then its check box), Volume, its slider over the width left to the right edge, its
+    // value; Compact is in Options > Compact view (Indus, 19/12/2026 18:10).
+    const double bh = mute_.naturalHeight(), cw = -24.0;
     const double vw = gemui::Label("100 %").naturalWidth(), mw = mute_.naturalWidth(), lmw = labMute_.naturalWidth();
     const double cy = y + (bh - 16) / 2, right = x + w;
-    labCompact_.setBox({right - cw, cy, lcw, 16});
-    compact_.setBox({right - compact_.naturalWidth(), y, compact_.naturalWidth(), bh});
     labMute_.setBox({x, cy, lmw, 16});
     x += lmw + 6;
     mute_.setBox({x, y, mw, bh});
     x += mw + 24;  // a wider gap before Volume (Indus, 19/11/2026 04:41)
+    if (view_) {
+        // Normalize: its label, then its pop-up button as wide as Loudness, then the same gap.
+        Button widest{"Loudness"};
+        widest.setPopup(true);
+        const double nl = labNorm_.naturalWidth(), nw = widest.naturalWidth(), nh = normSel_.naturalHeight();
+        labNorm_.setBox({x, cy, nl, 16});
+        normSel_.setBox({x + nl + 6, y + (bh - nh) / 2, nw, nh});
+        x += nl + 6 + nw + 24;
+    }
     const double lw = labVol_.naturalWidth();
     labVol_.setBox({x, cy, lw, 16});
     volv_.setBox({right - cw - 24 - vw, cy, vw, 16});
@@ -1293,21 +1771,26 @@ std::optional<Rect> PlayerPanel::rectOf(std::string_view id) const {
     if (!active_) return std::nullopt;
     if (id == "Transport") return play_.bounds().unite((view_ ? nextFile_ : next_).bounds());  // the icons
     if (id == "Play") return play_.bounds();
+    if (id == "Pause") return pause_.bounds();
     if (id == "Loop") return loop_.bounds();
     if (id == "Begin") return begin_.bounds();
     if (id == "Prev") return prev_.bounds();
     if (id == "Next") return next_.bounds();
     if (id == "NextFile" && view_) return nextFile_.bounds();
+    if (id == "PrevFile" && mini_) return prevFile_.bounds();
+    if (id == "NextLine" && view_) return nextLine_.visible() ? std::optional<Rect>(nextLine_.bounds()) : std::nullopt;
+    if (id == "ListPos" && mini_) return listPos_.visible() ? std::optional<Rect>(listPos_.bounds()) : std::nullopt;
     if (id == "ToStudio" && toStudio_.visible()) return toStudio_.bounds();
     if (id == "Pos") return pos_.bounds();
     if (id == "Seek") return seek_.bounds();
     if (id == "Mute" && view_) return mute_.bounds();
+    if (id == "Normalize" && view_) return normSel_.bounds();
     if (id == "Volume" && view_) return vol_.bounds();
     if (id == "VolumeValue" && view_) return volv_.bounds();  // typed
-    if (id == "Compact" && compact_.visible()) return compact_.bounds();
     if (id == "Load") return load_.bounds();
     if (id == "Speed") return speedSel_.bounds();
     if (id == "Pitch") return pitch_.bounds();
+    if (id == "PerTitle" && view_) return perTitleSel_.bounds();
     if (id == "Close" && close_.visible()) return close_.bounds();
     if (id == "Export" && export_.visible()) return export_.bounds();
     if (extended_) {
@@ -1323,7 +1806,9 @@ std::optional<Rect> PlayerPanel::rectOf(std::string_view id) const {
         if (id == "FadeValue") return fadev_.bounds();
         if (id == "Fade") return fade_.bounds();
         if (id == "Tags") return tags_.bounds();
+        if (id == "Raw") return heard_.bounds();
         if (id == "Genre") return genreSel_.bounds();
+        if (id == "ExportNormalize") return exNormSel_.bounds();
         if (id == "ChipGenre") return chipGenre_.bounds();
         if (id == "ModuleGenre") return moduleGenre_.bounds();
         if (id == "Record") return record_.bounds();
@@ -1341,6 +1826,13 @@ std::optional<Rect> PlayerPanel::rectOf(std::string_view id) const {
         if (id == "SubNext") return subNext_.bounds();
     }
     return std::nullopt;
+}
+
+void PlayerPanel::setOnTitle(std::function<void()> click) {
+    for (ClickLabel* l : {&title_, &author_}) {
+        l->onClick = click;
+        l->setTip(click ? "Information on this title" : "");
+    }
 }
 
 }  // namespace stym::pluginui

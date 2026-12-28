@@ -40,6 +40,8 @@ public:
     // Flushes the encoder, then writes the final Info tag over the first frame and goes back to the end of the file.
     bool finish();
     uint64_t frames() const noexcept { return frames_; }  // stereo frames given to write()
+    // After finish(): the track's ReplayGain over its values in the ID3v2 tag, when the tags asked for them.
+    bool setReplayGain(double db, double peak) { return slots_.write(sink_, db, peak); }
     uint32_t rate() const noexcept { return rate_; }  // the MPEG-1 rate actually encoded (mp3Rate)
 
 private:
@@ -48,6 +50,7 @@ private:
     ByteSink& sink_;
     uint32_t rate_;
     uint64_t audioStart_ = 0;  // position of the first MP3 frame (the Info tag's place)
+    ReplayGainSlots slots_;    // the track's ReplayGain values in the ID3v2 tag
     uint64_t frames_ = 0;
     bool finished_ = false;
     std::vector<float> l_, r_;  // input converted for LAME (clipped, NaN as 0)

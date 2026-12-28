@@ -300,6 +300,11 @@ public:
     gemui::ScrollBar& edgeVBarWidget() noexcept { return vbar_; }
     // Scrolls the strips so that the strip of `track` shows whole.
     void reveal(int track);
+    // The tracks the controllers' faders drive, in a red frame as the Session's (Indus, 13/12/2026 23:52, « un
+    // cadre rouge qui montre quelles sont les pistes gérées par le contrôleur »), and the Master when one drives it;
+    // dotted black in Mono. ctrlFrame(): the frame of the tracks, the Master's (tests; empty: none).
+    void paintOver(gemui::Painter& p) override;
+    std::pair<gemui::Rect, gemui::Rect> ctrlFrame() const;
 
     // Peak amplitude (1 = full scale) -> height of a meter in %, linear in dB over kVuDb (vuPct).
     static double vuPct(double amplitude) noexcept;
@@ -379,6 +384,7 @@ private:
     friend class SurfaceLink;    // M and S of a Mackie Control surface
     friend class SeqWindow;      // M and S of the Piano Roll
     friend class TrackerWindow;  // the same on the Tracker's transport row
+    friend class MainWindow;     // M and S of the controllers' track buttons by bank
     void pushUndo();              // pushes one mixer step (UndoEntry::Kind::Mix) before a change (pushMixUndo)
     void pushTrackUndo(int track);  // fader of a chip channel: its Volume, a setting of the track
     void setInsert(int track, double percent);  // the Insert, a setting of the track's sound

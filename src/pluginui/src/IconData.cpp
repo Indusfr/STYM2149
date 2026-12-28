@@ -61,6 +61,7 @@ const AssetBitmap kTbBmGo{"icons/toolbar/bm-go.png", 15, 15};
 const AssetBitmap kTbBmSet{"icons/toolbar/bm-set.png", 15, 15};
 const AssetBitmap kTbChordArp{"icons/toolbar/chord-arp.png", 15, 15};
 const AssetBitmap kTbClone{"icons/toolbar/clone.png", 15, 15};
+const AssetBitmap kTbNewPattern{"icons/toolbar/new-pattern.png", 15, 15};
 const AssetBitmap kTbConsolidate{"icons/toolbar/consolidate.png", 15, 15};
 const AssetBitmap kTbDegDown{"icons/toolbar/deg-down.png", 15, 15};
 const AssetBitmap kTbDegUp{"icons/toolbar/deg-up.png", 15, 15};

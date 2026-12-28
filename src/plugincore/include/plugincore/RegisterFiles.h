@@ -47,6 +47,8 @@ struct RegisterFile {
     std::vector<std::string> notes;  // what the file does not render like the engine
     std::string error;               // file refused by its writer (SNDH too large…)
     std::vector<std::string> load;   // the 68000 load (RegisterFileOptions::cpuLoad)
+    std::string flags;               // SNDH and SC68: the letters of its FLAG tag
+    std::vector<uint32_t> seconds68; // SC68: the SCTI of each track written
 
     double seconds() const noexcept { return frameHz ? double(frames) / double(frameHz) : 0.0; }
 };

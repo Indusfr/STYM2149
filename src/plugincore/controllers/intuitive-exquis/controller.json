@@ -1,7 +1,8 @@
 {
   "format": 1,
   "id": "intuitive-exquis",
-  "name": "Exquis (Developer Mode)",
+  "name": "Exquis",
+  "status": { "level": "pending", "by": "Indus" },
   "vendor": "Intuitive Instruments",
   "ports": {
     "in": [
@@ -12,7 +13,6 @@
     ]
   },
   "init": [
-    "F0 00 21 7E 7F 00 2B F7",
     "F0 00 21 7E 7F 02 00 00 00 00 70 2C 2C 78 48 20 78 5C 1C 74 70 24 58 6C 24 30 60 30 24 5C 50 2C 64 70 38 54 78 34 40 74 48 40 74 58 3C 70 6C 38 64 78 4C 5C 5C 44 2C 4C 4C 4C 70 60 00 00 7F 00 7F 00 00 18 18 18 F7"
   ],
   "exit": [
@@ -20,32 +20,48 @@
   ],
   "map": [
     {
-      "key": "CC110",
-      "id": "vol",
-      "channel": 16,
-      "range": true,
-      "encoder": "offset"
+      "key": "CC41",
+      "id": "knob@0",
+      "channel": 1,
+      "range": true
     },
     {
-      "key": "CC111",
-      "id": "ef",
-      "channel": 16,
-      "range": true,
-      "encoder": "offset"
+      "key": "CC42",
+      "id": "knob@1",
+      "channel": 1,
+      "range": true
     },
     {
-      "key": "CC112",
-      "id": "np",
-      "channel": 16,
-      "range": true,
-      "encoder": "offset"
+      "key": "CC43",
+      "id": "knob@2",
+      "channel": 1,
+      "range": true
     },
     {
-      "key": "CC113",
-      "id": "vibDepth",
-      "channel": 16,
-      "range": true,
-      "encoder": "offset"
+      "key": "CC44",
+      "id": "knob@3",
+      "channel": 1,
+      "range": true
+    },
+    {
+      "key": "CC21",
+      "id": "cmd:knobPage",
+      "channel": 1
+    },
+    {
+      "key": "CC22",
+      "id": "cmd:knobPage",
+      "channel": 1
+    },
+    {
+      "key": "CC23",
+      "id": "cmd:knobPage",
+      "channel": 1
+    },
+    {
+      "key": "CC24",
+      "id": "cmd:knobPage",
+      "channel": 1
     },
     {
       "key": "CC105",
@@ -58,13 +74,13 @@
       "channel": 16
     },
     {
-      "key": "CC107",
-      "id": "cmd:nextPattern",
+      "key": "CC106",
+      "id": "cmd:sessionDown",
       "channel": 16
     },
     {
-      "key": "CC106",
-      "id": "cmd:prevPattern",
+      "key": "CC107",
+      "id": "cmd:sessionUp",
       "channel": 16
     },
     {
@@ -76,100 +92,119 @@
       "key": "CC109",
       "id": "cmd:redo",
       "channel": 16
+    },
+    {
+      "key": "Note12",
+      "id": "mixMute@f0",
+      "channel": 16
+    },
+    {
+      "key": "Note6",
+      "id": "mixSolo@f0",
+      "channel": 16
+    },
+    {
+      "key": "Note1",
+      "id": "mixArm@f0",
+      "channel": 16
+    },
+    {
+      "key": "Note13",
+      "id": "mixMute@f1",
+      "channel": 16
+    },
+    {
+      "key": "Note7",
+      "id": "mixSolo@f1",
+      "channel": 16
+    },
+    {
+      "key": "Note2",
+      "id": "mixArm@f1",
+      "channel": 16
+    },
+    {
+      "key": "Note14",
+      "id": "mixMute@f2",
+      "channel": 16
+    },
+    {
+      "key": "Note8",
+      "id": "mixSolo@f2",
+      "channel": 16
+    },
+    {
+      "key": "Note3",
+      "id": "mixArm@f2",
+      "channel": 16
+    },
+    {
+      "key": "Note15",
+      "id": "mixMute@f3",
+      "channel": 16
+    },
+    {
+      "key": "Note9",
+      "id": "mixSolo@f3",
+      "channel": 16
+    },
+    {
+      "key": "Note4",
+      "id": "mixArm@f3",
+      "channel": 16
+    },
+    {
+      "key": "Note10",
+      "id": "cmd:duplicate",
+      "channel": 16
     }
   ],
   "grid": {
-    "rows": 11,
-    "cols": 6,
+    "rows": 7,
+    "cols": 4,
     "channel": 16,
     "notes": [
       [
-        55,
         56,
         57,
         58,
-        59,
-        60
+        59
       ],
       [
         50,
         51,
         52,
-        53,
-        54,
-        127
+        53
       ],
       [
-        44,
         45,
         46,
         47,
-        48,
-        49
+        48
       ],
       [
         39,
         40,
         41,
-        42,
-        43,
-        127
+        42
       ],
       [
-        33,
         34,
         35,
         36,
-        37,
-        38
+        37
       ],
       [
         28,
         29,
         30,
-        31,
-        32,
-        127
+        31
       ],
       [
-        22,
         23,
         24,
         25,
-        26,
-        27
-      ],
-      [
-        17,
-        18,
-        19,
-        20,
-        21,
-        127
-      ],
-      [
-        11,
-        12,
-        13,
-        14,
-        15,
-        16
-      ],
-      [
-        6,
-        7,
-        8,
-        9,
-        10,
-        127
-      ],
-      [
-        0,
-        1,
-        2,
-        3,
-        4,
-        5
+        26
       ]
     ],
     "colors": {
@@ -196,7 +231,27 @@
       14,
       15,
       16
-    ]
+    ],
+    "buttons": {
+      "scenes": [
+        "Note60",
+        "Note54",
+        "Note49",
+        "Note43",
+        "Note38",
+        "Note32",
+        "Note27"
+      ],
+      "tracks": [
+        "Note17",
+        "Note18",
+        "Note19",
+        "Note20"
+      ],
+      "stopAll": "Note21",
+      "on": 18,
+      "dim": 20
+    }
   },
   "script": "controller.lua"
 }

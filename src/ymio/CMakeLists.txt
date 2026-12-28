@@ -31,8 +31,10 @@ add_library(ymio STATIC
   src/Sndh.cpp
   src/SndhWriter.cpp
   src/SyrWriter.cpp
+  src/Asm68k.cpp
   src/ReplayModel.cpp
   src/ReplaySndh.cpp
+  src/StymreplTailor.cpp
   src/Pt3.cpp
   src/TTrak.cpp
   src/Vgm.cpp

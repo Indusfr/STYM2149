@@ -2,6 +2,7 @@
   "format": 1,
   "id": "novation-launchpad-pro",
   "name": "Launchpad Pro",
+  "status": "documentation",
   "vendor": "Novation",
   "ports": {
     "in": [
@@ -21,23 +22,27 @@
   "map": [
     {
       "key": "CC91",
-      "id": "cmd:prevPattern"
+      "id": "cmd:sessionUp"
     },
     {
       "key": "CC92",
-      "id": "cmd:nextPattern"
+      "id": "cmd:sessionDown"
     },
     {
       "key": "CC93",
-      "id": "cmd:prevTrack"
+      "id": "cmd:sessionLeft"
     },
     {
       "key": "CC94",
-      "id": "cmd:nextTrack"
+      "id": "cmd:sessionRight"
     },
     {
       "key": "CC10",
       "id": "cmd:record"
+    },
+    {
+      "key": "CC96",
+      "id": "cmd:modeKeys"
     }
   ],
   "grid": {
@@ -73,6 +78,31 @@
       11,
       2
     ],
-    "pulseChannel": 0
+    "pulseChannel": 0,
+    "buttons": {
+      "scenes": [
+        "CC89",
+        "CC79",
+        "CC69",
+        "CC59",
+        "CC49",
+        "CC39",
+        "CC29",
+        "CC19"
+      ],
+      "arm": "CC1",
+      "mute": "CC3",
+      "solo": "CC4",
+      "volume": "CC5",
+      "pan": "CC6",
+      "sends": "CC7",
+      "stop": "CC8",
+      "shift": "CC80",
+      "delete": "CC50",
+      "quantize": "CC40",
+      "duplicate": "CC30",
+      "record": "CC10",
+      "session": "CC95"
+    }
   }
 }

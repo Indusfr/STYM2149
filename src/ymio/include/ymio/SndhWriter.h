@@ -42,6 +42,9 @@ namespace stym::ymio {
 struct SndhSubsong {
     std::span<const ymengine::RegisterFrame> frames;  // one per replay tick (timer C call)
     std::span<const ymengine::DmaFrame> dma;  // frame by frame, or empty (no DMA sound)
+    // A Song that loops (a restart point): FRMS 0, endless for the players, as SNDH 2.2 writes it; TIME
+    // keeps its length.
+    bool loops = false;
 };
 
 // One slot of the DMA bank, as the routine plays it (STE only).
@@ -59,10 +62,11 @@ struct SndhWriteInfo {
     bool ste = false;  // STE machine: DMA sound
     bool microwire = false;  // STE machine: the frames' bass and treble sent to the LMC1992
     std::string title, composer;
-    // RIPP, YEAR, CONV ("STYM2149" when empty) and !# (the default subsong, 1-based; written when not 1).
+    // RIPP, YEAR, CONV ("STYM2149" when empty) and #! (the default subsong, 1-based; written when not 1, two digits
+    // as the SNDH 2.2 specification asks).
     std::string ripper, year, converter;
     int defaultSubsong = 1;  // 1-based
-    // Names of the subsongs, in their order: the !#SN tag, written when one of them has a name.
+    // Names of the subsongs, in their order: the #!SN tag, written when one of them has a name.
     std::vector<std::string> names;
     // 4-bit values of the Digidrum slots and the slots of the DMA bank, as many as the project has (at most
     // 255 each, the effects naming them by a byte).
@@ -91,6 +95,7 @@ struct SndhWriteResult {
     std::string error;  // why no file was written (empty on success)
     SndhReport report;  // what the routine plays differently from the engine
     uint32_t syncOffset = 0;  // position in the file of the sync byte (Zxx), whose address the init returns in A0
+    std::string flags;  // the letters of the FLAG tag written, "y" at least
 };
 
 // The file must fit in the memory of the AtariAudio machine (kSndhMaxSize); each subsong has at least one frame,

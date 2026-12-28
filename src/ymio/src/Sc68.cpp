@@ -187,7 +187,9 @@ SndhParseResult parseSc68(std::span<const uint8_t> data) {
         return r;
     }
     SndhInfo& si = f.info;
-    si.title = album == "n/a" ? std::string() : album;
+    // "n/a" (STYM2149 earlier) and "???" (the specification's default): no title, no author.
+    const auto unset = [](const std::string& s) { return s == "n/a" || s == "???"; };
+    si.title = unset(album) ? std::string() : album;
     si.year = year;
     si.ripper = ripper;
     si.converter = converter;
@@ -220,11 +222,25 @@ SndhParseResult parseSc68(std::span<const uint8_t> data) {
         lastSize = t.size;
         // Titles and artists: the disk's, then each track's for the tracks after it (file68's valid()).
         if (!t.artist.empty()) artist = t.artist;
-        if (!t.title.empty() && t.title != "n/a") title = t.title;
+        if (!t.title.empty() && !unset(t.title)) title = t.title;
         const std::string name = title == si.title ? std::string() : title;
         named = named || !name.empty();
         si.names.push_back(name.substr(0, kSndhMaxName));
-        if (i == 0 && si.composer.empty()) si.composer = artist == "n/a" ? std::string() : artist;
+        if (i == 0 && si.composer.empty()) {
+            // SCCN, the composer (SCAN by default); SCAN kept apart when it names someone else.
+            const std::string composer = !t.composer.empty() ? t.composer : diskComposer;
+            const std::string a = unset(artist) ? std::string() : artist;
+            si.composer = !composer.empty() && !unset(composer) ? composer : a;
+            if (si.composer != a) si.artist = a;
+        }
+        // The year, ripper and converter, which the format has no chunk for (sc68 3's TG aside): those of the SNDH
+        // the first track holds (STYM2149's SC68).
+        if (i == 0 && looksLikeSndh({t.data, t.size}) && (si.year.empty() || si.ripper.empty() || si.converter.empty()))
+            if (const SndhParseResult in = parseSndh({t.data, t.size}); in.file) {
+                if (si.year.empty()) si.year = in.file->info.year;
+                if (si.ripper.empty()) si.ripper = in.file->info.ripper;
+                if (si.converter.empty()) si.converter = in.file->info.converter;
+            }
         // The external replay, then the data. The replay "sndh_ice" only unpacks an SNDH (Ice) and calls it: the SNDH
         // is unpacked here and loaded in its place, its init at the load address, its play 8 bytes after.
         std::span<const uint8_t> replay;

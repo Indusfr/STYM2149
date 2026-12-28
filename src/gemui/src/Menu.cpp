@@ -15,6 +15,7 @@
 #include "gemui/Font.h"
 #include "gemui/Language.h"
 #include "gemui/Look.h"
+#include "gemui/Scroll.h"
 
 namespace stym::gemui {
 namespace {
@@ -58,6 +59,24 @@ void pickOnlyWhile(std::vector<MenuItem>& items, const std::function<bool()>& st
 }
 
 // ----------------------------------------------------------------------------------------------- MenuList
+
+// The scroll bar of a cut list: ScrollPane's vertical bar inside the menu's right frame, its maximum at the
+// top (the first entries). Over it, the menu counts as hovered: the cascade stays open.
+class MenuScroll : public ScrollBar {
+public:
+    explicit MenuScroll(MenuList& m) : m_(m) {}
+    void mouseEnter() override {
+        ScrollBar::mouseEnter();
+        m_.mouseEnter();
+    }
+    void mouseExit() override {
+        ScrollBar::mouseExit();
+        m_.mouseExit();
+    }
+
+private:
+    MenuList& m_;
+};
 
 MenuList::MenuList(std::vector<MenuItem> items, int checked) : items_(std::move(items)), checked_(checked) {
     flagMarks_ = checked_ == kNoMarks && std::any_of(items_.begin(), items_.end(),
@@ -155,6 +174,79 @@ void MenuList::widen(Size& size, int minW) noexcept {
     size.w = minW;
 }
 
+void MenuList::cut(Size& size, int maxH) {
+    const int fw = frameW();
+    if (rows_.empty() || size.h <= maxH) return;
+    // The rows that fit whole: the list as tall as they are, so that no entry shows cut.
+    int h = 0;
+    for (const Row& r : rows_) {
+        if (h + r.r.h > maxH - 2 * fw) break;
+        h += r.r.h;
+    }
+    listH_ = std::max(h, rows_.front().r.h);
+    size.h = listH_ + 2 * fw;
+    size.w += kScrollW;
+    cut_ = true;
+}
+
+void MenuList::startScroll() {
+    if (!cut_) return;
+    offset_.clear();
+    for (const Row& r : rows_) offset_.push_back(r.r.y - rows_.front().r.y);
+    listY_ = rows_.front().r.y;
+    // The last first row: the one from which the rest fits.
+    const int total = offset_.back() + rows_.back().r.h;
+    maxTop_ = 0;
+    while (maxTop_ < int(rows_.size()) - 1 && total - offset_[size_t(maxTop_)] > listH_) ++maxTop_;
+    bar_ = std::make_unique<MenuScroll>(*this);
+    bar_->setBounds(scrollBarRect());
+    bar_->setRange(0, maxTop_, 1);
+    countShown();
+    bar_->setValue(maxTop_);
+    bar_->onChange = [this](double v) { scrollTo(maxTop_ - int(std::lround(v))); };
+    add(*bar_);
+}
+
+Rect MenuList::scrollBarRect() const noexcept {
+    if (!cut_) return {};
+    const Rect b = bounds();
+    const int fw = frameW();
+    return {b.right() - fw - kScrollW, b.y + fw, kScrollW, b.h - 2 * fw};
+}
+
+// The rows shown whole from top_ (separators are lower than entries): the scroll bar's page.
+void MenuList::countShown() {
+    shown_ = 0;
+    for (size_t i = size_t(top_); i < rows_.size(); ++i)
+        if (offset_[i] - offset_[size_t(top_)] + rows_[i].r.h <= listH_) ++shown_;
+    if (bar_) bar_->setPage(shown_, std::max(1, shown_ - 1));
+}
+
+void MenuList::placeRows() {
+    for (size_t i = 0; i < rows_.size(); ++i) rows_[i].r.y = listY_ + offset_[i] - offset_[size_t(top_)];
+}
+
+void MenuList::scrollTo(int first) {
+    if (!cut_) return;
+    first = std::clamp(first, 0, maxTop_);
+    if (first == top_) return;
+    top_ = first;
+    closeSub();
+    hover_ = down_ = -1;
+    placeRows();
+    countShown();
+    if (bar_) bar_->setValue(maxTop_ - top_);
+    repaint();
+}
+
+// The wheel moves a cut list by an entry per 16 px wanted, one at least.
+bool MenuList::mouseWheel(const WheelEvent& e) {
+    if (!cut_ || e.dy == 0) return false;
+    const int n = std::max(1, int(std::lround(std::abs(e.dy) / 16)));
+    scrollTo(top_ + (e.dy > 0 ? n : -n));
+    return true;
+}
+
 // One row per item, stacked from y = 0 with its height; arrange() then sets the columns and the widths.
 void MenuList::layoutRows() {
     rows_.clear();
@@ -202,9 +294,14 @@ MenuList& MenuList::place(Desktop& d, std::vector<MenuItem> items, int checked, 
     Size size = m->arrange(maxH);
     const bool gem = gemLook();
     if (gem && overAnchor) m->widen(size, int(std::lround(anchor.w)));
-    const double w = size.w, h = size.h;
     // The GEM shadow of a pop-up stays inside the desktop with the menu.
     const int shadow = gem && !fromBar ? kGemShadow : 0;
+    // Taller than the desktop: cut, under the bar down to the desktop's bottom margin.
+    if (!columns) {
+        const int room = fromBar ? int(d.height() - 4 - shadow - anchor.bottom()) : d.height() - 8 - shadow;
+        m->cut(size, std::max(room, 2 * fw + kGemRowH));
+    }
+    const double w = size.w, h = size.h;
     // Below the anchor; moved left when it would leave the desktop's right edge, opened above the anchor when it
     // would leave the bottom. Under a button, as under the bar, the menu's frame lies on the button's rule, with no
     // gap (GEM; 6 px lower in the prototype, 24/10/2026).
@@ -232,6 +329,7 @@ MenuList& MenuList::place(Desktop& d, std::vector<MenuItem> items, int checked, 
     // The rows were laid out inside the frame: move them to the desktop, rounded edge by edge like the box.
     for (Row& r : m->rows_)
         r.r = Box{x + fw + r.r.x, y + fw + r.r.y, double(r.r.w), double(r.r.h)}.snapped();
+    m->startScroll();
     MenuList& ref = *m;
     d.openPopup(std::move(m));
     return ref;
@@ -304,16 +402,20 @@ void MenuList::openSub(int row) {
     m->desk_ = desk_;
     m->parentMenu_ = this;
     m->layoutRows();
-    const Size size = m->arrange(INT_MAX);
+    Size size = m->arrange(INT_MAX);
+    // Cut, under the menu bar down to the desktop's bottom margin.
+    const int barH = MenuBar::height();
+    m->cut(size, desk_->height() - 4 - barH);
     const int w = size.w, h = size.h, fw = frameW();
     // To the right of the parent, over its border; on its left when there is no room on the right, and moved up to
     // stay inside the desktop. GEM look: its first entry level with the parent's row (its frame one pixel above).
     const Rect pr = bounds();
     int x = pr.right() - fw, y = rows_[size_t(row)].r.y - (gemLook() ? fw : 1);  // the two rules merge
     if (x + w > desk_->width() - 4) x = std::max(4, pr.x - w + fw);
-    if (y + h > desk_->height() - 4) y = std::max(4, desk_->height() - h - 4);
+    if (y + h > desk_->height() - 4) y = std::max(m->cut_ ? barH : 4, desk_->height() - h - 4);
     m->setBox({double(x), double(y), double(w), double(h)});
     for (Row& r : m->rows_) r.r = {x + fw + r.r.x, y + fw + r.r.y, r.r.w, r.r.h};
+    m->startScroll();
     sub_ = m.get();
     subRow_ = row;
     repaint();
@@ -321,6 +423,7 @@ void MenuList::openSub(int row) {
 }
 
 int MenuList::rowAt(Point p) const noexcept {
+    if (cut_ && (p.y < listY_ || p.y >= listY_ + listH_)) return -1;  // scrolled out of sight
     for (int i = 0; i < int(rows_.size()); ++i)
         if (rows_[size_t(i)].r.contains(p)) return i;
     return -1;
@@ -402,6 +505,8 @@ void MenuList::paintGem(Painter& p) {
         p.fill({b.x + 1, b.bottom(), b.w + 1, kGemShadow}, colors::kBlack);
     }
     const int ascent = int(std::lround(Font::ascent(kGemPx)));
+    const Rect clip = p.clip();
+    if (cut_) p.setClip(clip.intersect({b.x, listY_, b.w, listH_}));  // the rows scrolled out of sight
     for (int i = 0; i < int(rows_.size()); ++i) {
         const Row& row = rows_[size_t(i)];
         const MenuItem& it = items_[size_t(row.item)];
@@ -443,6 +548,7 @@ void MenuList::paintGem(Painter& p) {
         else if (!it.key.empty()) p.textAt(it.key, right - Font::width(it.key, kGemPx), base, kGemPx, ink);
         if (it.disabled) p.endOpacity();
     }
+    p.setClip(clip);
 }
 
 // The prototype's menu (gemshot's scenes); paintGem draws the GEM one, the default.
@@ -454,6 +560,8 @@ void MenuList::paint(Painter& p) {
     const Rect b = bounds();
     p.fill(b, colors::kPaper);
     p.frame(b, kFrame, colors::kBlack);
+    const Rect clip = p.clip();
+    if (cut_) p.setClip(clip.intersect({b.x, listY_, b.w, listH_}));
     for (int i = 0; i < int(rows_.size()); ++i) {
         const Row& row = rows_[size_t(i)];
         const MenuItem& it = items_[size_t(row.item)];
@@ -490,6 +598,7 @@ void MenuList::paint(Painter& p) {
         else if (!it.key.empty()) p.text(it.key, right - Font::width(it.key, kPx), row.r.y + kPadY, kPx, ink);
         if (it.disabled) p.endOpacity();
     }
+    p.setClip(clip);
 }
 
 // ------------------------------------------------------------------------------------------------ MenuBar

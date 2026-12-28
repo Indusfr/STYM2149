@@ -130,6 +130,9 @@ public:
     void importBankText(const std::string& text);  // the file read (tests)
     void openSound(int k);         // double click: loaded, the Modulation window opened
     void goTo(int k);              // the page of slot k, the cursor on it
+    // The next (by 1) or previous (by -1) used instrument that the focused track can play, loaded into it from the last
+    // one loaded so (or the cursor): FL Studio's Preset buttons, on the FLkey. The slot, -1 none.
+    int stepLoaded(int by);
     // Keys while the window is in front (MainWindow::keyDown); true if used.
     bool key(const gemui::KeyEvent& e);
 
@@ -137,6 +140,7 @@ public:
     int minWidth() const override { return kWidth + kBarW; }
 
 private:
+    int stepped_ = -1;  // the last instrument stepPreset loaded
     void build();   // creates the widgets; the window is resizable (3 or 4 columns when wider)
     void wire();    // connects the slots (click, double click, right click, Alt+click, drop) and the bottom row
     // Places the note, the slots column by column, the page row and the bottom row; the height follows, the width is

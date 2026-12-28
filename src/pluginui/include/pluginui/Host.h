@@ -6,6 +6,7 @@
 // reads and changes the non-automatable state, sends the screen's notes and the sequencer commands, reads the engine
 // status and keeps its editor state at the host (Session.h). Everything happens on the message thread.
 #pragma once
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdint>
@@ -68,14 +69,19 @@ public:
     // Raw MIDI bytes (status with its channel, two data bytes); pushed into a fixed FIFO for the audio thread, dropped
     // when it is full.
     virtual void screenMidi(uint8_t status, uint8_t data1, uint8_t data2) = 0;
+    // A message of a controller's port played as a keyboard (the Exquis's Notes, a controller without a grid): to the
+    // engine as from a MIDI input, its channel kept (MPE: its notes' bend, pressure and slide).
+    virtual void controllerMidi(uint8_t status, uint8_t data1, uint8_t data2) { screenMidi(status, data1, data2); }
     // Note on and off received from the host (MIDI, not on-screen playing), CC 120 and 123 (all cut), in order of
     // arrival: true and `message` filled while some are left (lit keys, recording into the sequencer, like press and
     // release in the prototype).
     virtual bool hostNote(std::array<uint8_t, 3>& message) = 0;
     // MIDI monitor (Options > MIDI monitor): every message received from the host, learned ones included, in
     // order of arrival, but the MIDI clock and active sensing; a SysEx as its first data bytes and its length.
-    // true and `message` filled while some are left. A host without MIDI (tests) has none.
-    virtual bool monitorMidi(plugin::MonitorMessage& /*message*/) { return false; }
+    // true and `message` filled while some are left. A host without MIDI (tests) has none. `sysEx`: a SysEx's bytes,
+    // F0 and F7 included, its first plugin::kSysExKept at most; empty for any other message, or when they could
+    // not be kept (a queue full).
+    virtual bool monitorMidi(plugin::MonitorMessage& /*message*/, std::vector<uint8_t>& /*sysEx*/) { return false; }
     // MIDI learn: learned CCs and notes, which the host keeps for the interface instead of the engine,
     // and armed control (the next CC or the next note played is taken for it, once). The caught messages come back
     // through learnMidi, in order of arrival: true and `message` filled while some are left.
@@ -83,6 +89,11 @@ public:
     // the next CC or note once. learnMidi is polled from MainWindow::tick until it returns false.
     virtual void setMidiCapture(const plugin::MidiKeys& keys, bool armed) = 0;
     virtual bool learnMidi(std::array<uint8_t, 3>& message) = 0;
+    // The messages of each MIDI input with the name of its port (the standalone application; a plugin gets its
+    // inputs merged by the host): true and `port`, `message` filled while some are left, polled from MainWindow::tick.
+    // portsTagged: the host gives them, so that what is learned keeps the port of a Keyboard input too.
+    virtual bool portMidi(std::string& /*port*/, std::array<uint8_t, 3>& /*message*/) { return false; }
+    virtual bool portsTagged() const { return false; }
 
     // Sequencer, through the same queue as on-screen playing (Driver.h, UiCommand): Play, Stop (no effect in Host
     // sync), choice of a pattern (a; when stopped at once, when playing at the end of the loop), preview of a grid
@@ -118,9 +129,21 @@ public:
     // filled while some are left; its notes do not reach the instrument) and the messages sent to it (lights, SysEx).
     // None without MIDI devices (in a host that lends none, the tests).
     virtual std::vector<std::string> gridPorts() { return {}; }
+    // Every MIDI port, its input turned on or not (a keyboard's screen).
+    virtual std::vector<std::string> allGridPorts() { return gridPorts(); }
     virtual bool openGridPort(const std::string& port) { return port.empty(); }
     virtual bool gridMessage(std::vector<uint8_t>& /*message*/) { return false; }
     virtual void sendGrid(const std::vector<uint8_t>& /*message*/) {}
+    // The pads the grid's port plays itself on its MIDI thread, by the note a pad sends: 0x100 | note (a note
+    // as from the keyboard), 0x200 | pad (a drum pad), -1 the interface's; and what the message last read by
+    // gridMessage played that way (-1: nothing, the interface plays it).
+    virtual void setGridDirect(const std::array<int16_t, 128>& /*table*/) {}
+    // Note repeat on those pads: every periodMs (0: off), on the beat (phase 0 to 1 now, -1 stopped; beatMs).
+    virtual void setGridRepeat(double /*periodMs*/, double /*phase*/, double /*beatMs*/) {}
+    // Several controllers: the grid functions above act on the port `id` selected (0: the first
+    // controller's; another id: an extra controller's own port, made on its first use).
+    virtual void selectGrid(int /*id*/) {}
+    virtual int gridPlayed() { return -1; }
     // Shift held on the computer's keyboard now (Shift + a grid pad edits the clip), false without one.
     virtual bool shiftHeld() { return false; }
     // Mackie Control surface of the Mixer: a port of its own, as the grid's (an input and an output of the
@@ -129,6 +152,17 @@ public:
     virtual bool openSurfacePort(const std::string& port) { return port.empty(); }
     virtual bool surfaceMessage(std::vector<uint8_t>& /*message*/) { return false; }
     virtual void sendSurface(const std::vector<uint8_t>& /*message*/) {}
+    // Its extender: the surface functions above act on the port of `unit` selected (0 the surface, 1 the
+    // extender).
+    virtual void selectSurface(int /*unit*/) {}
+    // Port scout (Indus, 12/12/2026 21:27): the ports named opened together for a moment, outside the grid's and
+    // the surface's (an input and its output of the same name, the standalone's input turned off meanwhile, as a grid's),
+    // to find a Mackie Control surface by its answer to the protocol's query, or the port of a pad pressed or a fader
+    // moved. scoutMessage: the oldest message of any of them and its port (false: none). Nothing without MIDI devices.
+    virtual void openScout(const std::vector<std::string>& /*ports*/) {}
+    virtual bool scoutMessage(std::string& /*port*/, std::vector<uint8_t>& /*message*/) { return false; }
+    virtual void sendScout(const std::string& /*port*/, const std::vector<uint8_t>& /*message*/) {}
+    virtual void closeScout() {}
     // MIDI learn feedback: the MIDI outputs, the one opened for the values sent back to the controller (""
     // closes it; false if it cannot be opened), and a message sent on it at once. None without MIDI devices.
     virtual std::vector<std::string> feedbackPorts() { return {}; }
@@ -161,8 +195,19 @@ public:
     // (its width and height, 0 0 out of it): as many columns and rows as the screen holds at a whole zoom.
     virtual bool canFullScreen() const { return false; }
     virtual bool fullScreen() const { return false; }
+    // Options > Always on top of the Player (Indus, 25/12/2026 10:27): the standalone application's window kept
+    // over the other windows; a plugin's window is the host's (false, greyed).
+    virtual bool canStayOnTop() const { return false; }
+    virtual void setOnTop(bool /*on*/) {}
     virtual void setFullScreen(bool /*on*/) {}
     virtual std::array<int, 2> fullScreenDesk() const { return {0, 0}; }
+    // The desktop that full screen would show at Options > Zoom `percent`, on the screen of the window (Indus,
+    // 26/12/2026 19:04, a zoom whose desktop cannot hold the main window greyed); 0 0 out of full screen.
+    virtual std::array<int, 2> fullScreenDeskAt(int /*percent*/) const { return {0, 0}; }
+    // The standalone window's place on the screen, "x,y" ("" unknown, and in full screen), and the window moved there
+    // (Indus, 23/12/2026 16:58, full screen left, the window back where it was).
+    virtual std::string windowPlace() const { return {}; }
+    virtual void setWindowPlace(const std::string& /*place*/) {}
     // The tallest desktop that the editor's window shows whole on its screen at its zoom, 0 where unknown (Indus,
     // 06/12/2026 18:43): the compact view grows no taller for a window, which is cut with a scroll bar instead.
     virtual int screenDeskHeight() const { return 0; }
@@ -263,6 +308,16 @@ public:
         uint32_t loads = 0;  // tunes and projects loaded so far: a new count, a new title, even the same file
         uint32_t position = 0;   // frame in the tune (0 = first)
         uint32_t frames = 0;     // frames of one pass (0: unknown)
+        // The length of a tune whose tags give none: 1 being measured, 2 measured (frames set, its loop going
+        // back to `loopFrame`), 3 no loop found; 0 otherwise (known from its tags, or a project).
+        int measure = 0;
+        // The frame its loop goes back to: a YM dump's loop frame, an SNDH's measured loop; 0 otherwise.
+        uint32_t loopFrame = 0;
+        uint64_t played = 0;     // frames played since the start (Driver::YmStatus::frames), the passes of Per title
+        // Normalize: the loudness of what plays, asked by ymMeasureLoudness: 0 not measured, 1 being measured,
+        // 2 measured (`lufs`, integrated, and `peak`, linear).
+        int loudness = 0;
+        float lufs = -200, peak = 0;
         int rate = 50;           // frames per second
         std::array<uint8_t, 14> regs{};  // R0 to R13 of the player's chip after the last block played
         // What channels A, B and C sound, held (Driver::YmStatus::channels): VOICES' level of a channel with
@@ -325,13 +380,19 @@ public:
     // bytes: the whole file (YM, LHA-packed YM, SNDH, ICE-packed SNDH...); fileName: its name, for the format and the
     // name line. Builds the playback on the message thread and hands it to the audio thread.
     virtual std::string loadYm(std::string_view /*bytes*/, const std::string& /*fileName*/) { return "Unsupported file"; }
+    // Without a gap (Indus, 24/12/2026 09:26): a YM dump or an SNDH (`subsong` of it) queued to play from the
+    // sample after the end of the tune heard (without Loop), which counts as a load (YmPlayer::loads) once it plays;
+    // false when the host cannot (nothing queued). ymUnqueue drops it; a load, a seek or a subsong drop it too.
+    virtual bool ymQueue(std::string_view /*bytes*/, const std::string& /*fileName*/, int /*subsong*/) { return false; }
+    virtual void ymUnqueue() {}
     // A project played in the YM Player instead of a tune (File > Play, a maxYMiser, YM-Tracker, XM or MOD song
     // converted, or a STYM2149 file): a second engine plays it from the start of its Song (`song`) or of its current
     // pattern, then stops; the plugin's project is untouched. `name`: the name line; `tags`: what the file tells of
-    // itself, for the tags of the export. Returns the alert of a refusal (empty: loaded, stopped).
+    // itself, for the tags of the export; `length`: the one its file holds, not measured again.
+    // Returns the alert of a refusal (empty: loaded, stopped).
     virtual std::string playProject(const plugin::ParamValues& /*values*/, const plugin::NonParamState& /*extras*/,
-                                    bool /*song*/, const std::string& /*name*/,
-                                    const plugin::PlayerFileTags& /*tags*/) {
+                                    bool /*song*/, const std::string& /*name*/, const plugin::PlayerFileTags& /*tags*/,
+                                    const plugin::ProjectLength* /*length*/ = nullptr) {
         return "Unsupported file";
     }
     virtual YmPlayer ymPlayer() const { return {}; }
@@ -353,9 +414,15 @@ public:
     virtual void ymFadeOut(double /*seconds*/) {}
     virtual void ymFadeIn(double /*seconds*/) {}
     virtual void ymVolume(float /*gain*/) {}  // linear gain 0 to 1, ramped by the driver
+    // Normalize: the gain of the title played (linear, 1/16 to 4), glided by the driver; the loudness of the
+    // title played measured on a worker (YmPlayer::loudness).
+    virtual void ymNormalize(float /*gain*/) {}
+    virtual void ymMeasureLoudness() {}
     // Speaker of the playback: a plugin::MonitorSpeaker::Model (0 Direct, 1 or 2 a 12- or 14-inch
     // monitor), never applied to an export.
     virtual void ymMonitor(int /*model*/) {}
+    // The Player view's own Computer for the player's chip: 0 ST, 1 STE, -1 the project's.
+    virtual void ymComputer(int /*computer*/) {}
     // The voices cut and the stereo width of the playback (the Player view): plugin::Driver::ymVoiceMute and
     // ymStereo; never applied to an export.
     virtual void ymVoiceMute(uint8_t /*mask*/) {}
@@ -485,6 +552,19 @@ public:
         return std::nullopt;
     }
     virtual bool writeFile(const std::string& /*path*/, std::string_view /*bytes*/) { return false; }
+    // The first `maxBytes` bytes of a file, and bytes written over a file at `offset`, the rest kept (the album's
+    // ReplayGain of Record all, review, O1). By default through readFile and writeFile, the whole file.
+    virtual std::optional<std::string> readFileHead(const std::string& path, size_t maxBytes) const {
+        std::optional<std::string> all = readFile(path, size_t(-1));
+        if (all && all->size() > maxBytes) all->resize(maxBytes);
+        return all;
+    }
+    virtual bool patchFile(const std::string& path, uint64_t offset, std::string_view bytes) {
+        std::optional<std::string> all = readFile(path, size_t(-1));
+        if (!all || offset + bytes.size() > all->size()) return false;
+        std::copy(bytes.begin(), bytes.end(), all->begin() + ptrdiff_t(offset));
+        return writeFile(path, *all);
+    }
     // The files of a folder, not those of its subfolders, as full paths sorted by name (the Player view's playlist);
     // empty if it cannot be read.
     virtual std::vector<std::string> filesInFolder(const std::string& /*folder*/) const { return {}; }
@@ -496,6 +576,10 @@ public:
     virtual bool fileExists(const std::string& path) const { return readFile(path, size_t(-1)).has_value(); }
     // The file shown in the system's file manager (the playlist's Show in folder).
     virtual void revealFile(const std::string& /*path*/) {}
+    // An installed document (docs/MANUAL.pdf, docs/CONTROLLERS.fr.pdf...) found and opened in the system's viewer
+    // (Fuji > Manual, Controllers manual: Indus, 11/12/2026 16:33); by default, none installed.
+    virtual bool hasDocument(const std::string& /*name*/) const { return false; }
+    virtual bool openDocument(const std::string& /*name*/) { return false; }
     // Files dragged out of the window to the system's file manager or another application (the playlist's lines),
     // during a drag of the mouse; false: not done here (no system drag).
     virtual bool dragFilesOut(const std::vector<std::string>& /*paths*/) { return false; }
@@ -517,5 +601,18 @@ public:
     virtual std::string dmaLibrary() const { return {}; }
     virtual void setDmaLibrary(const std::string& /*json*/) {}
 };
+
+// The titles the Player's History keeps (Indus, 25/12/2026 16:22-16:58): Settings > PLAYER > History size,
+// 50 by default, 1 to 2000 (kept in the preferences file, a line each).
+inline constexpr int kHistoryDefault = 50, kHistoryMin = 1, kHistoryMax = 2000;
+inline int historySize(const Host& h) {
+    const std::string v = h.preference("playerHistorySize", "50");
+    int n = 0;
+    for (const char c : v) {
+        if (c < '0' || c > '9') return kHistoryDefault;
+        n = std::min(n * 10 + (c - '0'), kHistoryMax);
+    }
+    return v.empty() ? kHistoryDefault : std::clamp(n, kHistoryMin, kHistoryMax);
+}
 
 }  // namespace stym::pluginui

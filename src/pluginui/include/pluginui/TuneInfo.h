@@ -26,6 +26,10 @@ struct TuneInfo {
     int subsongs = 1;             // 1 for a project or a module
     int defaultSubsong = 1;       // 1-based
     std::vector<double> seconds;  // length of one pass of each subsong; 0: unknown (an SNDH without TIME or FRMS)
+    // What a loop plays again of each subsong, in seconds (Indus, 23/12/2026 16:05): a YM dump's from its loop
+    // frame, a tune measured from its loop found; 0 or none: the whole pass, as the player counts Per title then; -1
+    // the same, known to have no loop (not read again).
+    std::vector<double> again;
     std::string title, author;    // from the file's tags, blanks collapsed; empty: none
     std::vector<std::string> names;  // name of each subsong (an SNDH's !#SN); empty: none
     bool operator==(const TuneInfo&) const = default;
@@ -34,6 +38,17 @@ struct TuneInfo {
 // A YM dump (LHA archive included) or an SNDH file (Ice-packed or not): its subsongs, their lengths and names, its
 // title and author. Nothing for another file, or one the player refuses.
 std::optional<TuneInfo> readTuneInfo(std::string_view bytes, const std::string& fileName);
+
+// What the Information of a playlist's title shows of its file besides TuneInfo (Indus, 24/12/2026 11:51), read
+// when it opens; English parts, which the caller translates one by one (the tags stay as they are).
+struct TuneSheet {
+    std::vector<std::string> format;  // "SNDH", "ICE packed", "9 kB"
+    std::string replay;               // "Timer C at 50 Hz", "VBL at 50 Hz"; empty: none (a project, a module)
+    std::string machine;              // "ST (YM2149)", "STE (YM2149 + DMA)", "Amstrad CPC (AY-3-8912)"...
+    std::string year, ripper, converter;  // an SNDH's tags, blanks collapsed; empty: none
+    std::vector<bool> tagged;  // each subsong's length told by the file (not measured)
+};
+TuneSheet readTuneSheet(std::string_view bytes, const std::string& fileName);
 
 // A STYM2149 file, an XM, MOD, S3M or OKT module, a YM-Tracker song, a TTrak module or an Arkos Tracker song: its title
 // and author (a module's name; a TTrak module's title and author) and its length in seconds as the YM Player plays it

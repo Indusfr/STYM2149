@@ -58,6 +58,7 @@ void Engine::prepare(const EngineConfig& config) {
         for (size_t k = 0; k < 64; ++k) m.subTab[vol][k] = m.tab1[k & 31] + ((k & 32) ? m.tab1[2 * vol + 1] : 0.0);
     // A chip renders its mixing table / 32768 (ChipRenderer::render): gain3 brings it to the unit of tab1.
     m.gain3 = 32768.0 / top;
+    m.masterUnit = top / double(mix[32 * 32 * 32 - 1]);  // three channels at 31: 1
     (void)ymMixTable();  // computed here rather than on the audio thread
     // 32-channel mode: buses and outputs.
     // One sinc table for every bus of the engine (the same configuration): computed once, shared by the
@@ -1031,6 +1032,11 @@ Engine::VoiceInfo Engine::voice(int index) const noexcept {
             (r ? info.ornVolStep : info.ornNoiseStep) = Impl::ownRow(v, r) ? std::min(v.ornRowPrevPos[u], len - 1) : op;
         }
         info.ornRelease = v.ornRel;
+    }
+    info.ins = v.linked ? v.linked : v.ins;
+    if (const PitchTable* t = v.on ? m.bankTable(v) : nullptr) {
+        info.bankTable = v.bankTab;
+        if (v.vblIndex > 0) info.bankStep = std::clamp(v.bankPrevPos, 0, std::max(1, int(t->length)) - 1);
     }
     return info;
 }

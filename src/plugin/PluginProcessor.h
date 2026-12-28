@@ -84,6 +84,16 @@ public:
 
     bool hasEditor() const override { return true; }
     juce::AudioProcessorEditor* createEditor() override;  // message thread: a new StymEditor
+    // The controllers with the plugin's window closed (Indus, 12/12/2026 22:36, « Contrôleurs actifs éditeur
+    // fermé (plugin dans un DAW) »): when the host closes the window and a controller is chosen (a grid, other
+    // controllers, a Mackie surface) with Settings > Controllers > Window closed: on, an editor of the processor's own,
+    // never shown, runs them (their ports, the Session, the lights, the scripts) until the host opens the window again;
+    // not in the standalone application. Message thread.
+    void editorClosed(bool background);
+    void stopBackground();
+    bool backgroundRunning() const noexcept { return background_ != nullptr; }
+    // Makes the editor run in the background (tests: one with their preferences); by default a StymEditor.
+    std::function<juce::AudioProcessorEditor*()> backgroundEditor;
 
     // Programs of the host: Init, then the factory sounds (FactoryPatches.h). Choosing one loads its sound into
     // the focused track, on the message thread (serviceMessageThread) whatever thread the host calls from; the program
@@ -129,6 +139,11 @@ public:
     bool followPattern(int idx);
     // On-screen playing (MidiEvent::screen), played at the start of the next block. A single writer (the editor).
     void pushScreenMidi(uint8_t status, uint8_t data1, uint8_t data2) noexcept;
+    // A pad of a grid played on a MIDI input thread: `kind` 0x100 a note as from the keyboard, 0x200 a drum
+    // pad; velocity 0 a release; `ms` its time (juce::Time::getMillisecondCounterHiRes). Placed in the next block at
+    // one block's delay from its time, so that the pads keep their spacing (no jitter of the interface's frames).
+    // Several writers (one MIDI thread a port), one at a time.
+    void pushGridPad(int kind, int target, int velocity, double ms) noexcept;
     // Sequencer command (Play, Stop, pattern, preview of a step), through the same queue as on-screen playing.
     void pushSeqCommand(UiCommand command, uint8_t a = 0, uint8_t b = 0, uint8_t c = 0) noexcept;
     // Two commands that only make sense together (an instrument, then the note that previews it): both are queued, or
@@ -145,8 +160,9 @@ public:
     bool popHostNote(std::array<uint8_t, 3>& message) noexcept;
     void dropHostNotes() noexcept;  // empties the queue (editor opening)
     // MIDI monitor: every message received from the host but the MIDI clock and active sensing, a SysEx as its
-    // first data bytes and its length; a single reader, the same queue rules as the host notes.
-    bool popMonitorMidi(MonitorMessage& message) noexcept;
+    // first data bytes and its length; a single reader, the same queue rules as the host notes. `sysEx`: its
+    // bytes, the first kSysExKept, empty when they found no room; allocates (the editor's thread).
+    bool popMonitorMidi(MonitorMessage& message, std::vector<uint8_t>& sysEx);
     void dropMonitorMidi() noexcept;  // empties the queue (editor opening)
     // MIDI learn: map from the preferences (JSON text of midiMap), read when the plugin is created so that
     // the learned CCs and notes are caught even with the editor closed; keys and armed control given by the editor;
@@ -178,8 +194,13 @@ public:
     // loaded), project played instead, playback, back to the start, subsong, closing.
     // Error text of the refusal; empty when loaded.
     std::string loadYm(std::span<const uint8_t> bytes, std::string fileName);
+    // The next tune queued without a gap, and dropped; ymSync: a switch to it taken by the message thread.
+    bool queueYm(std::span<const uint8_t> bytes, std::string fileName, int subsong);
+    void unqueueYm();
+    void syncYm();
+    // `length`: the one its file holds, taken instead of measuring.
     void playProject(const ParamValues& values, const NonParamState& extras, bool song, std::string name,
-                     PlayerFileTags tags = {});
+                     PlayerFileTags tags = {}, const ProjectLength* length = nullptr);
     // The YM Player commands below: message thread. Most take controlLock_ (the driver's message side shares state with
     // prepare and the loads); those marked as atomics do not.
     void ymPlay(bool on);  // play or pause
@@ -201,7 +222,14 @@ public:
         driver_.ymFadeIn(seconds);
     }
     void ymVolume(float gain) noexcept { driver_.ymVolume(gain); }  // an atomic
+    void ymNormalize(float gain) noexcept { driver_.ymNormalize(gain); }  // an atomic
+    // Normalize, message thread: the loudness of the title the YM Player holds (its tune and subsong, or its
+    // project), measured on a worker of its own (measureTuneLoudness / measureProjectLoudness, 120 s); one at a time,
+    // another title's measure cancelled. loudnessOf: 0 none, 1 measuring, 2 measured (`out` set), for what plays now.
+    void measureLoudness();
+    int loudnessOf(Loudness& out) const;
     void ymMonitor(int model) noexcept { driver_.ymMonitor(model); }  // an atomic
+    void ymComputer(int computer) noexcept { driver_.ymComputer(computer); }  // an atomic
     void ymVoiceMute(uint8_t mask) noexcept { driver_.ymVoiceMute(mask); }  // Player voice mutes
     void ymTrackMutes(uint64_t tracks, uint64_t channels) noexcept { driver_.ymTrackMutes(tracks, channels); }
     void ymDmaScopeTracks(uint64_t tracks) noexcept { driver_.ymDmaScopeTracks(tracks); }
@@ -252,9 +280,21 @@ private:
     // Length of the project played: the measuring thread (one at a time; a new project cancels it) and its
     // result, for the project it measured.
     void measureProject(std::shared_ptr<const Driver::PlayerProject> project);
+    // The same worker measures a tune's subsong whose tags give no length (measureTuneLength, stored in the
+    // tune); nothing for a tune whose length is known.
+    void measureTune(std::shared_ptr<const YmTune> tune, int subsong);
     void stopMeasure();
     std::thread measure_;  // the length worker, joined by stopMeasure
     std::atomic<bool> measureCancel_{false};  // asks the length worker to stop
+    // Normalize's loudness worker and its result, for the title it measured (tune or project, and subsong).
+    void stopLoudness();
+    std::thread loud_;
+    std::atomic<bool> loudCancel_{false};
+    mutable std::mutex loudLock_;
+    // The title measured, held (not only its address, which a title loaded later could take: review).
+    std::shared_ptr<const void> loudWhat_;
+    int loudSubsong_ = 0, loudState_ = 0;
+    Loudness loudness_;
     // What the YM Player held when the Information box borrowed it.
     struct Borrowed {
         bool on = false;
@@ -283,7 +323,21 @@ private:
     std::vector<MidiEvent> midi_;  // events of the block: 4096 reserved by the constructor, never grown
     uint64_t preparedOutputs_ = 0;  // track outputs enabled at prepareToPlay (bit t = track t); the others stay silent
     std::vector<float> click_;  // metronome of the block, as long as the longest block announced
+    float outputGain_ = 1.0f;   // Output of the main window at the end of the last block, ramped from it
 
+    std::unique_ptr<juce::AudioProcessorEditor> background_;
+    bool backgroundWanted_ = false;
+    bool backgroundSkip_ = false;  // its own destruction: no other one after it
+    bool controllersWanted() const;
+    // The pads played on the MIDI threads, to the audio thread.
+    struct GridPadEvent {
+        uint16_t kind = 0;
+        uint8_t target = 0, velocity = 0;
+        double ms = 0;
+    };
+    std::mutex gridWrite_;  // the writers, never the audio thread
+    juce::AbstractFifo gridFifo_{256};
+    std::array<GridPadEvent, 256> gridBuffer_{};
     // On-screen playing, from the editor to the audio thread.
     juce::AbstractFifo screenFifo_{256};
     std::array<std::array<uint8_t, 4>, 256> screenBuffer_{};  // command (UiCommand), then 3 bytes
@@ -294,6 +348,11 @@ private:
     // MIDI monitor, from the audio thread to the editor.
     juce::AbstractFifo monitorFifo_{256};
     std::array<MonitorMessage, 256> monitorBuffer_{};
+    // The bytes of the SysEx of the monitor, in order, beside the messages: monitorKept_ the count each
+    // message has in monitorBytes_ (0: none). Written before their message, read after it.
+    std::array<uint16_t, 256> monitorKept_{};
+    juce::AbstractFifo monitorByteFifo_{65536};
+    std::array<uint8_t, 65536> monitorBytes_{};
     // MIDI learn: messages caught for the editor (neither engine nor host notes).
     MidiCapture capture_;
     // MIDI learn with the editor closed, on the message thread: the user's map (JSON), the map in use (the

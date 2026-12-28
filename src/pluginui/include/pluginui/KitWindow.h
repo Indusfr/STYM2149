@@ -34,7 +34,7 @@ std::string kitLabel(const ymengine::KitParams& kit);
 class KitWindow : public gemui::FloatWindow {
 public:
     static constexpr int kX = 190, kY = 150;  // #kitWin: left 190, top 150
-    static constexpr int kMaxRows = 5;        // kick and toms: four settings and the level
+    static constexpr int kMaxRows = 6;        // kick and toms: four settings, the release and the level
 
     explicit KitWindow(MainWindow& main);
 
@@ -43,19 +43,19 @@ public:
     // Reads the kit and the focused track's generator again (called by MainWindow::refresh); nothing while closed.
     void refresh();
 
-    // Settings of the shown instrument: number (4 or 5), sliders and values (tests).
+    // Settings of the shown instrument: number (5 or 6), sliders and values (tests).
     int rows() const noexcept;
     const gemui::Slider& slider(int row) const { return rows_[size_t(row)].slider; }
     const gemui::ValueField& valueField(int row) const { return rows_[size_t(row)].value; }
 
     // Rectangle of an element by the prototype's id (captures, tests): "kitWin", "kitOff", "kitBody", "kitPlay",
-    // "kitReset", "kitBank", "kitName", and "kitInst0" to "kitInst7" for the instrument buttons.
+    // "kitReset", "kitBank", "kitName", "kitChoke", and "kitInst0" to "kitInst7" for the instrument buttons.
     std::optional<gemui::Rect> rectOf(std::string_view id) const;
 
     // The same kit in the GENERATOR frame of a Chipdrum track (Indus, 04/11/2026 01:45), through these.
     // Name of instrument k (Kick to Tom 2); the instrument shown, here and in the frame (EditorSession::kitInst).
     static std::string_view instName(int k);
-    static int rowsOf(int k);                         // settings of instrument k (4 or 5)
+    static int rowsOf(int k);                         // settings of instrument k (5 or 6)
     static std::string_view rowLabel(int k, int row);  // label of its setting `row`
     int inst() const noexcept;  // 0 to ymengine::kDrumSlots - 1
     void selectInst(int k);     // shows instrument k here and in the frame (a session value, no undo step)
@@ -67,6 +67,10 @@ public:
     RowView rowView(int row) const;
     // Setting `row` of the instrument shown set to v, clamped to its range; no change, no undo step.
     void setField(int row, int v, bool undo);
+    // Choke: shown with the Open Hat and the Closed Hat; one undo step.
+    static bool chokeOf(int k) noexcept;
+    void setChoke(bool on);
+    const gemui::CheckBox& chokeBox() const { return choke_; }
     void audition();             // plays the instrument shown once (Audition)
     void resetInst();            // its factory values (Reset)
     void kitMenu(gemui::Button& anchor);  // the factory kits, in a menu under `anchor` (Kits)
@@ -93,6 +97,7 @@ private:
     Layer body_;  // everything below the note: at 40 % and inert on a track that is not a Chipdrum
     std::array<gemui::Button, ymengine::kDrumSlots> inst_;  // Kick to Tom 2, the one shown lit
     std::array<Row, kMaxRows> rows_;  // the settings of the instrument shown; rows beyond rows() hidden
+    gemui::CheckBox choke_{"Choke: the Closed Hat cuts the Open Hat"};
     Rule sep_;
     gemui::Button play_{"Audition"}, reset_{"Reset"}, bank_{"Kits"};
     gemui::Label hint_{"Rebuilds live while playing.", 12};

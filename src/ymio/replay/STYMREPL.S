@@ -12,6 +12,10 @@
 ; WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR
 ; COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR
 ; OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+; Exception: the binaries assembled from this source may be distributed inside or with a piece of music (a
+; Replay BIN, a SNDH or SC68 file, a demo, a game) without the copyright notice and this permission notice; this
+; source and its copies keep them. The music itself (its .SYR module, its notes and sounds) belongs to its author:
+; only the routine that plays it is under this licence.
 ;
 ; Plays a .SYR module (see src/ymio/include/ymio/Syr.h) on the YM2149 of an Atari ST or STE: the Songs of a STYM2149
 ; project as its engine plays them in Authentic 3ch. Position independent; supervisor mode; every register kept.
@@ -90,6 +94,8 @@ VOLSUB          equ     RTG             ; Subtracted step volume: VOL takes 15 -
                                         ; with RTG (0: the module's VOL must be Scaled)
 NOTEFIRST       equ     DIGIDRUM        ; Digidrum priority Note (header +51 bit 0): a hit gives way to
                                         ; the note attacked in its row on its channel, with DIGIDRUM
+DRUMHOLD        equ     DIGIDRUM        ; with Ticks, a note held (TIE) on a channel that a hit takes plays on at
+                                        ; the hit's end, with DIGIDRUM
 MIDISYNC        equ     1               ; Multi-PSG by MIDI: the 'SYM' file of a Multi-PSG Song, one module
                                         ; per PSG, each on an Atari of its own; PSG 1 (the master) sends a MIDI
                                         ; clock byte at each tick, the others play a tick at each one they receive
@@ -683,10 +689,26 @@ V_CLK           equ     (VARS_END2+1)&-2
 ; its cycle.
         ifne    CHIPVIB
 V_TICK          equ     V_CLK+4
-VARS_SIZE       equ     V_CLK+8
+VARS_SIZE0      equ     V_CLK+8
         endc
         ifeq    CHIPVIB
-VARS_SIZE       equ     V_CLK+4
+VARS_SIZE0      equ     V_CLK+4
+        endc
+; The notes held over a hit: bit c of V_HMASK for channel c, its voice in V_HELD + c x H_STRIDE, laid out
+; as a voice for the part an attack writes (O_STATE to O_TMS, and V_SIZE0 to V_SIZE): the frame plays it there.
+        ifne    DRUMHOLD
+V_HMASK         equ     VARS_SIZE0
+V_HELD          equ     (VARS_SIZE0+2)&-2
+        ifne    V_SIZE-V_SIZE0
+H_STRIDE        equ     V_SIZE
+        endc
+        ifeq    V_SIZE-V_SIZE0
+H_STRIDE        equ     O_RTONE
+        endc
+VARS_SIZE       equ     V_HELD+3*H_STRIDE
+        endc
+        ifeq    DRUMHOLD
+VARS_SIZE       equ     VARS_SIZE0
         endc
 ; What init found, for stop to give back (not cleared by init): the timers taken (0: none), the vectors of timers
 ; A, B and D, then IERA, IERB, IMRA, IMRB, TACR, TBCR and TCDCR.
@@ -729,7 +751,20 @@ DL_VOL          equ     42              ; its volume table x 256
 DL_OWN          equ     44              ; the track's own sound
 DL_VMAP         equ     48              ; the volume table of each VOL of the track
 DL_GATE         equ     52              ; the track's gate
+; RTG: the step's RTG (0: none), the hits left (DL_RTGON, the next one at DL_RTGACC, every DL_RTGPER),
+; the VOL of the step (the volume table of the hits: the high nibble of the track's table).
+        ifne    RTG
+DL_FRTG         equ     54
+DL_RTGON        equ     55
+DL_RTGLEFT      equ     56
+DL_RTGVOL       equ     57
+DL_RTGACC       equ     58
+DL_RTGPER       equ     62
+DL_SIZE         equ     66
+        endc
+        ifeq    RTG
 DL_SIZE         equ     54
+        endc
 DV_HAS          equ     0               ; the module has DMA tracks
 DV_PLAY         equ     1               ; the STE's DMA is started
 DV_SPEED        equ     2               ; the last Sxx of the DMA tracks' step (0: none)
@@ -2540,6 +2575,16 @@ ply_g:
         ifne    ARP
         move.w  #-1,L_ARPNOTE(a3)       ; 
         endc
+        ifne    DRUMHOLD
+        cmp.w   V_DCH(a6),d7            ; a hit on the channel: the note it keeps ends, the hit plays on 
+        bne.s   ply_g1
+        lea     LANES+3*L_SIZE(a6),a0   ; (not the end of the hit's own steps, ply_dh)
+        cmp.l   a0,a3
+        beq.s   ply_g1
+        bclr    d7,V_HMASK(a6)
+        bra     ply_pick
+ply_g1:
+        endc
         cmp.b   #ST_ON,O_STATE(a4)
         bne     ply_pick
         ifne    ECHO
@@ -2806,11 +2851,97 @@ drumoff:
         clr.b   O_STATE(a4)
         bsr.s   dchoff
         bra     applychip
-; dchoff: no living hit of the Digidrum track: every track plays its steps.
+; dchoff: d7 = V_DCH, a4 = its voice: no living hit of the Digidrum track: every track plays its steps. The note
+; the hit kept plays on.
 dchoff:
         move.w  #-1,V_DCH(a6)
         move.w  V_MASK(a6),V_LMASK(a6)
+        ifne    DRUMHOLD
+        bclr    d7,V_HMASK(a6)
+        bne.s   heldback
+        endc
         rts
+        ifne    DRUMHOLD
+; heldback: d7 = a channel, a4 = its voice: the note held over the hit given back, where its frames have got to,
+; the channel's timer left as it is (O_TTYPE); to the chip now.
+heldback:
+        movem.l d0-d6/a0-a3,-(sp)
+        move.b  O_TTYPE(a4),d3
+        bsr.s   heldrec
+        move.l  a0,a1
+        move.l  a4,a0
+        bsr.s   hcopy
+        move.b  d3,O_TTYPE(a4)
+        tst.b   O_GEN(a4)
+        beq.s   hb_1
+        st      O_FXST(a4)              ; its timer starts again
+        st      V_TMR(a6)
+hb_1:
+        clr.w   O_PEND(a4)              ; and O_F0
+        sf      V_EOK(a6)               ; the envelope owner to compute again
+        bsr     applychip
+        sf      O_PEND(a4)
+        bsr     actone
+        movem.l (sp)+,d0-d6/a0-a3
+        rts
+; heldrec: d7 = a channel -> a0 = the record of its held note. Clobbers d0.
+heldrec:
+        move.w  d7,d0
+        mulu    #H_STRIDE,d0
+        lea     V_HELD(a6),a0
+        adda.w  d0,a0
+        rts
+; hcopy: a1 -> a0, the part of a voice an attack writes (by movem: 21 longs, and 16 with all the effects; with
+; some of them alone, the bytes of V_SIZE0 to V_SIZE exactly: never past the record, nor past the voice).
+; Clobbers d0/a0-a1.
+hcopy:
+        movem.l d1-d7/a2-a4,-(sp)
+        movem.l (a1)+,d0-d7/a2-a4       ; O_STATE to O_TMS: 11 longs
+        movem.l d0-d7/a2-a4,(a0)
+        movem.l (a1)+,d0-d7/a2-a3       ; and 10
+        movem.l d0-d7/a2-a3,44(a0)
+        ifne    V_SIZE-V_SIZE0
+        lea     V_SIZE0-O_RTONE(a1),a1  ; V_SIZE0 to V_SIZE
+        ifeq    V_SIZE-V_SIZE0-64
+        movem.l (a1)+,d0-d7/a2-a4       ; (11 longs)
+        movem.l d0-d7/a2-a4,V_SIZE0(a0)
+        movem.l (a1)+,d0-d4             ; (5)
+        movem.l d0-d4,V_SIZE0+44(a0)
+        endc
+        ifne    V_SIZE-V_SIZE0-64
+        lea     V_SIZE0(a0),a0
+        rept    (V_SIZE-V_SIZE0)/4
+        move.l  (a1)+,(a0)+
+        endr
+        ifne    (V_SIZE-V_SIZE0)&2
+        move.w  (a1),(a0)
+        endc
+        endc
+        endc
+        movem.l (sp)+,d1-d7/a2-a4
+        rts
+; heldframes: the VBL frame of each note held over a hit, in its record. Clobbers d0-d7/a0-a4.
+heldframes:
+        moveq   #2,d7
+        lea     LANES+2*L_SIZE(a6),a3
+hf_l:
+        btst    d7,V_HMASK(a6)
+        beq.s   hf_n
+        bsr.s   heldrec
+        tst.b   O_VBLON(a0)
+        beq.s   hf_n
+        move.l  a0,a4
+        tst.b   O_F0(a4)                ; (its first frame, played at the attack)
+        beq.s   hf_1
+        sf      O_F0(a4)
+        bra.s   hf_n
+hf_1:
+        bsr     frame
+hf_n:
+        lea     -L_SIZE(a3),a3
+        dbra    d7,hf_l
+        rts
+        endc
         endc
 ; lanedue: L_NEXT of the track a3, the earliest of its countdowns. Clobbers d0.
 lanedue:
@@ -3067,6 +3198,12 @@ ply_f6:
         subq.w  #1,L_NEXT(a3)
         st      V_TMR(a6)
 ply_d1:
+        ifne    DRUMHOLD
+        tst.b   V_HMASK(a6)             ; the frames of the notes held over a hit go on 
+        beq.s   ply_dh0
+        bsr     heldframes
+ply_dh0:
+        endc
         move.w  V_DCH(a6),d7
         bmi.s   ply_d4
         bsr     chvoice
@@ -3966,6 +4103,12 @@ loaditem:
         move.b  4(a0),d0
         move.w  d0,V_CMDBPM(a6)
 li_0:
+        moveq   #0,d0
+        move.b  5(a0),d0                ; bits 3-7, in Ticks: the speed of the Sxx before the jump back 
+        lsr.w   #3,d0
+        beq.s   li_s
+        move.w  d0,V_SPEED(a6)
+li_s:
         move.w  2(a0),d0
         beq.s   li_1
         clr.w   V_CMDBPM(a6)
@@ -4993,6 +5136,17 @@ sp_tm0:
         tst.w   V_DCH(a6)
         bmi     sp_tl1
         move.w  (a2),d5
+        ifne    DRUMHOLD
+        btst    d7,V_HMASK(a6)          ; the note the hit keeps: a tied step goes on with it, any other
+        beq.s   sp_dh                   ; drops it
+        tst.w   d5
+        bmi.s   sp_dh0
+        btst    #FB_TIE,d5
+        bne.s   sp_dh
+sp_dh0:
+        bclr    d7,V_HMASK(a6)
+sp_dh:
+        endc
         move.w  (a3),d0                 ; L_START
         cmp.w   L_LAST(a3),d0
         beq.s   sp_d1
@@ -5071,6 +5225,18 @@ sp_d9:
         ifne    RTG
         sf      L_RTGON(a3)
         endc
+        ifne    DRUMHOLD
+        btst    d7,V_HMASK(a6)          ; its GAT ends the note held 
+        beq.s   sp_d9l
+        btst    #FB_GAT,d5
+        beq.s   sp_d9l
+        moveq   #0,d0
+        move.w  F_GAT(a2),d0
+        bsr     gatetime
+        add.l   V_STEPACC(a6),d0
+        move.l  d0,L_GATEACC(a3)
+        st      L_GATEON(a3)
+        endc
 sp_d9l:
         clr.w   L_CUTON(a3)             ; and L_RETON
         ifne    POLY
@@ -5143,9 +5309,15 @@ ds_hit:
         move.l  V_DTAB(a6),a1
         adda.l  d0,a1                   ; the hit's record
         moveq   #0,d7
+        btst    #FB_SRC,d5              ; an Hxx on the hit's line: its channel, the sample's own given way 
+        beq.s   ds_ho
+        tst.w   F_SRC(a2)
+        bne.s   ds_ht
+ds_ho:
         move.b  16(a1),d7               ; the sample's own channel, or the track's
         cmp.w   #3,d7
         blo.s   ds_h1
+ds_ht:
         move.w  V_DTRK(a6),d7
 ds_h1:
         bsr     chvoice
@@ -5207,6 +5379,35 @@ ds_h30:
         ifne    ECHO
         move.l  V_STEPACC(a6),d0
         bsr     echorel
+        endc
+        ifne    DRUMHOLD
+; A hit that takes the channel of a note held by a track keeps that note, given back at the hit's end; a hit after
+; a hit keeps the note the first one took. With Ticks only.
+        move.b  O_STATE(a4),d0
+        cmp.b   #GEN_DRUM,O_GEN(a4)
+        beq.s   ds_hd                   ; (a hit after a hit)
+        move.l  V_SONG(a6),a0
+        tst.b   (a0)
+        bne.s   ds_hn0
+        cmp.b   #ST_ON,d0
+        bne.s   ds_hn0
+        ifne    ECHO
+        tst.b   O_ECHO(a4)              ; (a repeat: not a track's)
+        bne.s   ds_hn0
+        endc
+        move.l  a1,d2
+        bsr     heldrec
+        move.l  a4,a1
+        bsr     hcopy
+        move.l  d2,a1
+        bset    d7,V_HMASK(a6)
+        bra.s   ds_hk
+ds_hd:
+        tst.b   d0
+        bne.s   ds_hk
+ds_hn0:
+        bclr    d7,V_HMASK(a6)
+ds_hk:
         endc
 ; The voice: silent in the mixer, the tone period the engine leaves there, the sample's first value as its volume
 ; (to the chip when the timer starts, at the end of the tick).
@@ -7264,10 +7465,10 @@ at_cv1:
         moveq   #0,d0
 at_cv:
         endc
-        ifne    LFO
         ifne    ECHO
         move.l  d0,O_ECHO(a4)           ; no repeat, no echo yet (and O_ECREP, O_ECID)
         endc
+        ifne    LFO
         move.l  d0,O_LFOP(a4)           ; its LFO from the start (startLfo())
         move.w  d0,O_LFON(a4)
         move.w  S_LFO(a0),d0
@@ -8258,6 +8459,9 @@ dr_rd:
         lea     (a5,d0.l),a0
         moveq   #0,d5
         move.b  #15,DL_FVOL(a3)
+        ifne    RTG
+        sf      DL_FRTG(a3)
+        endc
         moveq   #0,d0
 dr_c:
         move.b  (a0)+,d0
@@ -8284,6 +8488,8 @@ dr_c:
         ifne    RTG
         cmp.b   #$98,d0                 ; Dxx: in the high byte of the mask; skipped by DELAY 0
         beq.s   dr_dly
+        cmp.b   #$95,d0                 ; RTG 
+        beq.s   dr_rtg
         endc
         move.b  (a0)+,DL_FSYNC(a3)      ; Zxx
         bset    #6,d5
@@ -8311,14 +8517,27 @@ dr_gat:
 dr_cut:
         move.b  (a0)+,DL_FCUT(a3)
         bset    #5,d5
+        ifne    RTG
+        bra     dr_c
+        endc
+        ifeq    RTG
         bra.s   dr_c
+        endc
 dr_spd:
         move.b  (a0)+,d1
+        ifne    RTG
+        beq     dr_c
+        endc
+        ifeq    RTG
         beq.s   dr_c
+        endc
         move.b  d1,DV_SPEED+1(a4)
         bset    #7,d5
         bra     dr_c
         ifne    RTG
+dr_rtg:
+        move.b  (a0)+,DL_FRTG(a3)
+        bra     dr_c
 dr_dly:
         move.b  (a0)+,d1
         ifne    DELAY
@@ -8508,6 +8727,9 @@ dms_2:
 dms_2b:
         endc
         sf      DL_CUTON(a3)
+        ifne    RTG
+        sf      DL_RTGON(a3)            ; a step ends the RTG of the one before 
+        endc
         move.w  DL_FMASK(a3),d5
         btst    #6,d5
         beq.s   dms_3
@@ -8557,6 +8779,12 @@ dms_4:
         add.l   d1,d0
         move.l  (a5,d0.l),DL_STEP(a3)
         bsr     dms_vol
+        ifne    RTG
+        move.b  DL_FRTG(a3),d0          ; RTG: the hits after the first
+        beq.s   dms_rt9
+        bsr     dms_rtga
+dms_rt9:
+        endc
         btst    #3,d5
         sne     DL_TIED(a3)
         seq     DL_GATEON(a3)
@@ -8635,6 +8863,9 @@ dms_cutc:
         sf      DL_ON(a3)
         sf      DL_GATEON(a3)
         sf      DL_TIED(a3)
+        ifne    RTG
+        sf      DL_RTGON(a3)
+        endc
         bra.s   dms_n
 dms_7:
         swap    d0
@@ -8655,8 +8886,90 @@ dms_vol:
         moveq   #0,d0
         move.b  DL_FVOL(a3),d0
         move.l  DL_VMAP(a3),a0
+        ifne    RTG
+        move.b  (a0,d0.w),d0
+        and.b   #15,d0                  ; (the high nibble: the hits of RTG)
+        move.b  d0,DL_VOL(a3)
+        endc
+        ifeq    RTG
         move.b  (a0,d0.w),DL_VOL(a3)
+        endc
         rts
+        ifne    RTG
+; dms_rtga: d0.b = the RTG of the note of DMA track a3 at d4, the step lasting V_STEPDUR: its hits after the first,
+; every step / hits. Clobbers d0-d2.
+dms_rtga:
+        moveq   #0,d1
+        move.b  d0,d1
+        cmp.b   #3,d1
+        bls.s   drg_1
+        moveq   #3,d1
+drg_1:
+        move.b  d1,DL_RTGLEFT(a3)
+        addq.w  #1,d1                   ; the hits: the step's duration divided by them, exactly
+        move.l  V_STEPDUR(a6),d0
+        swap    d0
+        moveq   #0,d2
+        move.w  d0,d2
+        divu    d1,d2
+        move.w  d2,d0
+        swap    d0
+        move.w  d0,d2
+        divu    d1,d2
+        move.w  d2,d0
+        tst.l   d0
+        bne.s   drg_2
+        moveq   #1,d0
+drg_2:
+        move.l  d0,DL_RTGPER(a3)
+        add.l   d4,d0
+        moveq   #0,d1
+        move.w  V_SAMPLE16(a6),d1
+        sub.l   d1,d0
+        move.l  d0,DL_RTGACC(a3)
+        move.b  DL_FVOL(a3),DL_RTGVOL(a3)
+        st      DL_RTGON(a3)
+        st      DV_ARM(a4)
+        rts
+; dma_rtg: a hit of RTG on DMA track a3: its sound again from its start, at the volume table of the hits;
+; the next one, or none. A Cxx before it has ended the voice. Clobbers d0/a0.
+dma_rtg:
+        tst.b   DL_CUTON(a3)
+        beq.s   drt_1
+        move.l  DL_CUTACC(a3),d0
+        cmp.l   DL_RTGACC(a3),d0
+        bgt.s   drt_1
+        sf      DL_RTGON(a3)
+        rts
+drt_1:
+        tst.b   DL_GATEON(a3)           ; its gate came first: released, then struck again
+        beq.s   drt_0
+        move.l  DL_GATEACC(a3),d0
+        cmp.l   DL_RTGACC(a3),d0
+        bge.s   drt_0                   ; (at the same time: struck, then released, as the engine)
+        sf      DL_GATEON(a3)
+        bsr     dma_rel
+drt_0:
+        move.l  DL_SND(a3),a0
+        tst.l   4(a0)
+        sne     DL_ON(a3)
+        clr.l   DL_POS(a3)
+        clr.w   DL_FRAC(a3)
+        moveq   #0,d0
+        move.b  DL_RTGVOL(a3),d0
+        move.l  DL_VMAP(a3),a0
+        move.b  (a0,d0.w),d0
+        lsr.b   #4,d0
+        move.b  d0,DL_VOL(a3)
+        subq.b  #1,DL_RTGLEFT(a3)
+        bne.s   drt_2
+        sf      DL_RTGON(a3)
+        rts
+drt_2:
+        move.l  DL_RTGPER(a3),d0
+        add.l   d0,DL_RTGACC(a3)
+        rts
+        endc
 
 ; dma_tick: the end of the tick for the DMA tracks: their part of the step played in the tick, the gates and the
 ; Cxx that are due, then the buffer of the tick mixed from the voices (dmaMixTick() of the model); at the first
@@ -8674,7 +8987,12 @@ dma_tick:
 dt_0:
 ; The gates and the Cxx that count down: none since the last step left one, nothing to look at.
         tst.b   DV_ARM(a4)
+        ifne    RTG
+        beq     dt_la
+        endc
+        ifeq    RTG
         beq.s   dt_la
+        endc
         lea     DV_LANES(a4),a3
         moveq   #7,d7
         moveq   #0,d5                   ; not 0: one counts down still
@@ -8687,6 +9005,19 @@ dt_l:
         bsr     dma_dly
         moveq   #1,d5                   ; (it waits still, or its note may have set a gate)
 dt_d2:
+        endc
+        ifne    RTG
+dt_r0:
+        tst.b   DL_RTGON(a3)            ; the hits of RTG due in the tick 
+        beq.s   dt_r9
+        tst.l   DL_RTGACC(a3)
+        bgt.s   dt_r8
+        bsr     dma_rtg
+        bra.s   dt_r0
+dt_r8:
+        subq.w  #1,DL_RTGACC(a3)
+        moveq   #1,d5
+dt_r9:
         endc
         tst.b   DL_GATEON(a3)
         beq.s   dt_2
@@ -8707,6 +9038,9 @@ dt_2:
         sf      DL_ON(a3)
         sf      DL_GATEON(a3)
         sf      DL_TIED(a3)
+        ifne    RTG
+        sf      DL_RTGON(a3)
+        endc
         bra.s   dt_4
 dt_3:
         subq.w  #1,DL_CUTACC(a3)

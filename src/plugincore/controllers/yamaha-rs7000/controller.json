@@ -2,6 +2,7 @@
   "format": 1,
   "id": "yamaha-rs7000",
   "name": "RS7000 (keyboard on patterns)",
+  "status": { "level": "pending", "by": "Indus" },
   "vendor": "Yamaha",
   "ports": {
     "in": [

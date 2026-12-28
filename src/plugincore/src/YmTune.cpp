@@ -7,6 +7,9 @@
 #include "plugincore/YmTune.h"
 
 #include <algorithm>
+#include <array>
+#include <atomic>
+#include <bit>
 #include <cstring>
 #include <vector>
 
@@ -104,8 +107,77 @@ int YmTune::frameRate(int subsong) const noexcept {
 
 uint32_t YmTune::frames(int subsong) const noexcept {
     if (ym) return ym->frameCount;
-    if (sndh && subsong >= 1 && size_t(subsong) <= sndh->info.frames.size()) return sndh->info.frames[size_t(subsong - 1)];
+    if (sndh && subsong >= 1 && size_t(subsong) <= sndh->info.frames.size() && sndh->info.frames[size_t(subsong - 1)] > 0)
+        return sndh->info.frames[size_t(subsong - 1)];
+    // Measured.
+    if (measured && subsong >= 1 && size_t(subsong) <= measured->frames.size())
+        return measured->frames[size_t(subsong - 1)].load(std::memory_order_acquire);
     return 0;
+}
+
+bool YmTune::endsAfterPass(int subsong) const noexcept {
+    if (!measured || subsong < 1 || size_t(subsong) > measured->end.size()) return false;
+    return measured->end[size_t(subsong - 1)].load(std::memory_order_acquire) == TuneMeasure::Ends;
+}
+
+bool YmTune::endChecked(int subsong) const noexcept {
+    if (!measured || subsong < 1 || size_t(subsong) > measured->end.size()) return false;
+    return measured->end[size_t(subsong - 1)].load(std::memory_order_acquire) != TuneMeasure::Unchecked;
+}
+
+bool checkTuneEnd(const YmTune& tune, int subsong, const std::atomic<bool>* cancel) {
+    if (!tune.sndh || !tune.measured || subsong < 1 || size_t(subsong) > tune.measured->end.size()) return false;
+    const size_t i = size_t(subsong - 1);
+    std::atomic<uint8_t>& end = tune.measured->end[i];
+    if (const uint8_t e = end.load(std::memory_order_acquire); e != TuneMeasure::Unchecked) return e == TuneMeasure::Ends;
+    const ymio::SndhFile& f = *tune.sndh;
+    const uint64_t pass = i < f.info.frames.size() ? f.info.frames[i] : 0;  // its tags' length only
+    if (pass == 0) return false;
+    // A low capture rate: only the registers count, not the sound (the 68000's time is the same).
+    constexpr uint32_t kRate = 12500;
+    constexpr int kDigiChanges = 8;  // levels written in 20 ms that play a sample (a tune changes them once a frame)
+    const uint64_t rate = uint64_t(std::max(1, f.tickRate(subsong)));
+    // Its last notes cut or fading out at the end: a second left to them.
+    const uint64_t from = pass + rate, until = from + uint64_t(kTuneEndSilence) * rate;
+    ymio::SndhCapture capture(f, subsong, kRate);
+    std::array<uint8_t, 14> reg{};
+    std::vector<ymio::SndhEvent> events;
+    bool before = false, after = false;  // something heard before the end of the pass, after it
+    while (capture.ok() && capture.ticks() < until && !after) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+        events.clear();
+        const bool beyond = capture.ticks() > from;
+        // 20 ms at a time: heard, a channel at a level other than 0 whose tone or noise plays, one on the envelope, a
+        // level changed several times (a sample played by the volume) or the STE's DAC moving.
+        bool heard = false;
+        int changes = 0;
+        const bool alive = capture.run(capture.sample() + kRate / 50, events);
+        for (const ymio::SndhEvent& e : events) {
+            if (e.kind == ymio::SndhEvent::Kind::Dac) heard = heard || e.left != 0 || e.right != 0;
+            if (e.kind != ymio::SndhEvent::Kind::Write || e.reg >= reg.size()) continue;
+            if (e.reg >= 8 && e.reg <= 10 && e.value != reg[e.reg]) ++changes;
+            reg[e.reg] = e.value;
+        }
+        heard = heard || changes >= kDigiChanges;
+        for (unsigned c = 0; c < 3; ++c)
+            if ((reg[8 + c] & 0x10) != 0 || ((reg[8 + c] & 0x0f) != 0 && (~reg[7] >> c & 9u) != 0)) heard = true;
+        (beyond ? after : before) |= heard;
+        if (!alive) break;
+    }
+    if (cancel && cancel->load(std::memory_order_relaxed)) return false;
+    const bool ends = before && !after && capture.ticks() >= until;
+    end.store(ends ? TuneMeasure::Ends : TuneMeasure::GoesOn, std::memory_order_release);
+    return ends;
+}
+
+TuneMeasure::State YmTune::measureState(int subsong) const noexcept {
+    if (!measured || subsong < 1 || size_t(subsong) > measured->state.size()) return TuneMeasure::None;
+    return TuneMeasure::State(measured->state[size_t(subsong - 1)].load(std::memory_order_acquire));
+}
+
+uint32_t YmTune::measuredLoop(int subsong) const noexcept {
+    if (!measured || subsong < 1 || size_t(subsong) > measured->loop.size()) return 0;
+    return measured->loop[size_t(subsong - 1)].load(std::memory_order_acquire);
 }
 
 ymcore::MasterClock YmTune::clock() const noexcept {
@@ -178,6 +250,8 @@ YmTuneLoad loadYmTune(std::span<const uint8_t> data, std::string fileName) {
         r.error = "Unsupported chip clock: " + std::to_string(int64_t(hz)) + " Hz.";
         return r;
     }
+    // Room for the lengths to measure of an SNDH's or an SC68's subsongs.
+    if (tune->sndh) tune->measured = std::make_shared<TuneMeasure>(size_t(std::max(1, tune->subsongs())));
     r.tune = std::move(tune);
     return r;
 }
@@ -259,6 +333,12 @@ void YmPlayback::seekTo(uint64_t frame) noexcept {
 }
 
 void YmPlayback::render(float* out, float* right, uint32_t n, bool offline) noexcept {
+    // A routine found to fall silent at the end of its pass (found while it plays, or before): it starts again
+    // from its init there, Loop playing the subsong again from its start.
+    if (sndh_ && !restartSet_ && tune_->endsAfterPass(subsong_)) {
+        stream_->restartAfter(tune_->frames(subsong_));
+        restartSet_ = true;
+    }
     // With the levels of the channels for the meters, kLevelSamples at a time (a host block is shorter).
     for (uint32_t done = 0; done < n;) {
         const uint32_t k = std::min<uint32_t>(n - done, kLevelSamples);
@@ -283,7 +363,23 @@ void YmPlayback::render(float* out, float* right, uint32_t n, bool offline) noex
                 right[done + i] -= side_[i];
             }
         }
-        digi_.feed(levels_.data(), k);  // Digidrum detection for VOICES
+        // Digidrum detection for VOICES: the volume registers written, a frame of 20 ms at a time.
+        {
+            const ymcore::Ym2149::VolumeWrites w = renderer_.chip().takeVolumeWrites();
+            for (unsigned c = 0; c < 3; ++c) {
+                volCount_[c] += w.count[c];
+                volValues_[c] |= w.values[c];
+            }
+            volSamples_ += k;
+            if (volSamples_ >= std::max<uint32_t>(1, renderer_.config().hostRate / 50)) {
+                for (unsigned c = 0; c < 3; ++c)
+                    if (volCount_[c] >= kDigiWrites && std::popcount(volValues_[c]) >= kDigiVolumes)
+                        digiSeen_ |= uint8_t(1u << c);
+                volCount_ = {};
+                volValues_ = {};
+                volSamples_ = 0;
+            }
+        }
         for (uint32_t i = 0; i < k; ++i)
             for (unsigned c = 0; c < 3; ++c) {
                 const uint8_t l = uint8_t(levels_[i] >> (5 * c) & 31u);

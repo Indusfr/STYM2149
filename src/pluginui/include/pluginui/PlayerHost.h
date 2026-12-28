@@ -32,7 +32,7 @@ public:
     // The patterns of File > Play... and of the playlist's dialogues (a Quartet score or its samples).
     static constexpr const char* kPlayPatterns = "*.ym;*.ym2;*.ym3;*.ym5;*.ym6;*.sndh;*.snd;*.sc68;*.mys;*.myv;*.ymt;*.tpm;"
                                                  "*.aks;*.pt3;*.vgm;*.vgz;"
-                                                 "*.xm;*.mod;*.s3m;*.okt;*.4v;*.set;*.stym;*.stympat;*.stymsng";
+                                                 "*.xm;*.mod;*.s3m;*.okt;*.4v;*.set;*.stym;*.stympat;*.stymsng;*.bin;*.syr";
 
     // The desktop the view's menus and alerts open on.
     virtual gemui::Desktop& playerDesk() noexcept = 0;
@@ -60,8 +60,12 @@ public:
     // A tune or a project that plays the STE's DMA sound has been loaded (Indus, 12/11/2026 00:49): the Player
     // and the Player view set Computer to STE; the Synth and Studio views leave it.
     virtual void steTuneLoaded() {}
-    // The view's Compact button: the desktop can be the full one or the compact one (false: always compact).
-    virtual bool hasCompact() const noexcept { return true; }
+    // The Player view's own Computer (Indus, 23/12/2026 11:06): 0 ST, 1 STE, kept in the preferences, in the
+    // place of the project's for what the player plays; -1 the project's (the other views, the Player application,
+    // whose project is its own). playerSte: an STE plays the title.
+    virtual int playerComputer() const noexcept { return -1; }
+    virtual void setPlayerComputer(int /*computer*/) {}
+    bool playerSte() const noexcept { return playerComputer() >= 0 ? playerComputer() > 0 : ste(); }
     // The title played imported into the Studio's project (Indus, 27/11/2026): the view's "To Studio" button,
     // shown where there is a Studio (not in the STYM2149 Player application), enabled while the title played comes
     // from a file that File > Import reads; importPlayed offers to save the project first when it has changes.

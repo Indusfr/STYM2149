@@ -87,6 +87,7 @@ struct MidiImport {
                               // drum part alone
     bool kept = false;  // other tracks of the patterns taken hold notes: they stay, and so does the tempo
     bool song = false;  // the Song was empty and now plays the patterns taken
+    std::array<std::string, kTracks> names{};  // MidiImportOptions::nameTracks: the new names (empty: kept)
 };
 // Import settings: steps per quarter note (the sequencer's resolution) and steps per bar (its time signature), fit
 // off: patterns of the current pattern's length, as the prototype made them; generator of channel 10; the
@@ -104,7 +105,32 @@ struct MidiImportOptions {
     // The project's Step volume is Subtracted: the velocities become VOL that take as many steps off as the
     // velocity lowers the level live, on the YM tracks of the 3-channel modes (bug review 04/12/2026).
     bool volSubtract = false;
+    // The box of File > Import > MIDI file (Indus, 26/12/2026 06:49). pick: channel c goes to track
+    // channels[c] (-1: left out) rather than to the tracks chosen above (with Digidrum in the Authentic modes, the drum
+    // channel on a YM voice goes to the Digidrum track of its chip, as above); first: the first pattern (-1: the current
+    // one); merge: the notes merged into the tracks (a note of the file replaces the notes of its step, keeping its
+    // other rows, a held one ties up to the next note of the track; the tracks keep their own length; the part is
+    // written once, not repeated) rather than the tracks replaced; velocities off: VOL 15 (the loudest); song off: the
+    // Song stays, even empty.
+    bool pick = false;
+    std::array<int, 16> channels{};
+    int first = -1;
+    bool merge = false;
+    bool velocities = true;
+    bool song = true;
+    // The channels' names of the box (Indus, 26/12/2026 11:14): with nameTracks, each track filled takes the
+    // name of the first channel placed on it that has one (MidiImport::names).
+    bool nameTracks = false;
+    std::array<std::string, 16> names{};
 };
+// What importMidi would do with a file and these options before any choice (the defaults of the box): the
+// track of each channel (-1: none, no notes or no track left), the channel read as drums, the notes of each channel.
+struct MidiPlan {
+    std::array<int, 16> track{};
+    int drumChannel = 9;
+    std::array<int, 16> notes{};
+};
+MidiPlan midiImportPlan(const ymio::SmfSong& song, ymengine::VoiceMode mode, const MidiImportOptions& options);
 // Track of channel 10 with Digidrum in 3 channels: the Digidrum track of the first chip.
 inline constexpr int kMidiDigidrumTrack = 3;
 // Fills the tracks of the file in the patterns from the current one, and an empty Song, of `project`; nothing changes
@@ -112,6 +138,33 @@ inline constexpr int kMidiDigidrumTrack = 3;
 // Parses and fills on the message thread (File > Import callback); allocates.
 std::optional<MidiImport> importMidi(std::span<const uint8_t> file, ymengine::VoiceMode mode, ymseq::Project& project,
                                      const MidiImportOptions& options = {});
+// Notes only (Indus, 26/12/2026): a MIDI file dropped on the Tracker or the Piano Roll writes its notes into
+// the current pattern, from the track and step aimed at; the instruments, generators, lengths, tempo and Song stay as
+// they are. A file with one channel goes to that track; with several, its melodic channels go to it and to the tracks
+// of the mode after it (midiImportTracks), one each in channel order, and channel 10 is left out; on a drum track, channel 10 alone
+// when the file has it, its notes the rows of the kit (gmSlot). The notes fall on the steps of the sequencer's
+// resolution, up to the end of the track's length (the rest is reported, not written). Merge: a note of the file
+// replaces the notes of its step (chord voices included), its held steps tie only where the track has no note; the
+// other rows stay. Replace (Shift): the notes of the steps the file covers on those tracks are emptied first.
+struct MidiNotesOptions {
+    double stepsPerQuarter = 4;  // the sequencer's resolution
+    int track = 0;               // track aimed at, 0-based
+    int step = 0;                // step aimed at, 0-based
+    bool replace = false;        // Shift held: the range is emptied first
+    std::array<bool, kTracks> drums{};  // tracks that play Chipdrum or Digidrum
+    int ste = 0;                 // STE machines of the mode (Computer)
+    bool volSubtract = false;    // Step volume Subtracted, as importMidi
+};
+struct MidiNotes {
+    int tracks = 0;     // tracks written
+    int notes = 0;      // notes written
+    bool truncated = false;  // notes past the end of a track's length, or channels without a track: not written
+    std::array<bool, kTracks> filled{};
+};
+// Writes the notes into project.patterns[project.current] (marked used); nullopt for a file refused or without notes,
+// nothing changed then. Message thread; allocates.
+std::optional<MidiNotes> importMidiNotes(std::span<const uint8_t> file, ymengine::VoiceMode mode,
+                                         ymseq::Project& project, const MidiNotesOptions& options);
 // Free tempo set by the import: the file's, brought back to 60-240.
 float midiImportTempo(const MidiImport& r) noexcept;
 // Lines of the "MIDI imported" alert (gemInfo of the prototype).

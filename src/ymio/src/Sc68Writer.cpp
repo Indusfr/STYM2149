@@ -38,15 +38,17 @@ private:
 
 }  // namespace
 
-// Layout written: the v1 signature, "SC68" (its size covers all the chunks), the disk chunks (FN, AN, DF, TG), then
-// per subsong MU, MN (named), D0, FQ (not 50 Hz), FR (known length), TY and, for the first track only, DA; then EF.
-// Chunk sizes are little-endian 32 bits; strings end with a zero.
+// Layout written, the chunks of the format's specification (sc68.atari.org/developers_fileformat.html): the
+// signature, "SC68" (its size covers all the chunks), the disk chunks (FN, "???" for no title as the specification's
+// default, DF, TG year, ripper and converter of sc68 3), then per subsong MU, MN (named), AN (the author, the composer when none) and CN (the composer, "???" for none), D0, FQ (not 50 Hz), FR (0:
+// unknown), TI (its seconds, when FR is known), LP (1, or -1 for a subsong that loops), TY and, for the first track
+// only, DA; then EF. Chunk sizes are little-endian 32 bits; strings end with a zero.
 std::vector<uint8_t> sc68File(std::span<const uint8_t> sndh, const Sc68WriteInfo& info) {
     Chunks c;
-    c.text("FN", info.title.empty() ? std::string("n/a") : info.title);
-    c.text("AN", info.composer.empty() ? std::string("n/a") : info.composer);
+    c.text("FN", info.title.empty() ? std::string("???") : info.title);
     const size_t tracks = std::clamp<size_t>(info.frames.size(), 1, size_t(kSc68MaxTracks));
     if (info.defaultSubsong > 1 && size_t(info.defaultSubsong) <= tracks) c.number("DF", uint32_t(info.defaultSubsong - 1));
+    // sc68 3's tags: an older loader skips them as any other chunk (the specification).
     auto tag = [&](const char* key, const std::string& value) {
         if (value.empty()) return;
         std::vector<uint8_t> d(key, key + std::strlen(key) + 1);
@@ -57,13 +59,21 @@ std::vector<uint8_t> sc68File(std::span<const uint8_t> sndh, const Sc68WriteInfo
     tag("year", info.year);
     tag("ripper", info.ripper);
     tag("converter", info.converter.empty() ? std::string("STYM2149") : info.converter);
+    const std::string composer = info.composer.empty() ? std::string("???") : info.composer;
+    const std::string author = info.author.empty() ? composer : info.author;
     const uint32_t hw = kSc68Ym | (info.ste ? kSc68Dma | kSc68Lmc : 0u);
+    const uint32_t hz = std::max<uint32_t>(1, info.frameHz);
     for (size_t i = 0; i < tracks; ++i) {
         c.raw("MU", {});
         if (i < info.names.size() && !info.names[i].empty()) c.text("MN", info.names[i]);
+        c.text("AN", author);
+        c.text("CN", composer);
         c.number("D0", uint32_t(i + 1));
         if (info.frameHz != 50) c.number("FQ", info.frameHz);
-        if (i < info.frames.size() && info.frames[i]) c.number("FR", info.frames[i]);
+        const uint32_t frames = i < info.frames.size() ? info.frames[i] : 0;
+        c.number("FR", frames);
+        if (frames) c.number("TI", sc68Seconds(frames, hz));
+        c.number("LP", i < info.loops.size() && info.loops[i] ? 0xffffffffu : 1u);
         c.number("TY", hw);
         if (i == 0) c.raw("DA", sndh);
     }

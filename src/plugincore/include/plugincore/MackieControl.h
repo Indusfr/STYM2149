@@ -17,6 +17,7 @@
 //   display: SysEx F0 00 00 66 14 12 offset text F7, 2 lines of 56 characters (offset 0 and 56).
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -31,14 +32,44 @@ enum Button : int {
     kMute = 16,     // + strip
     kSelect = 24,   // + strip
     kVPot = 32,     // + strip: the V-Pot pressed
+    // The V-Pots' Assign buttons: Track, Send, Pan/Surround, Plug-In, EQ, Instrument.
+    kAssignTrack = 40,
+    kAssignSend = 41,
+    kAssignPan = 42,
+    kAssignPlugin = 43,
+    kAssignEq = 44,
+    kAssignInstrument = 45,
     kBankLeft = 46,
     kBankRight = 47,
     kChannelLeft = 48,
     kChannelRight = 49,
     kFlip = 50,
+    kGlobalView = 51,
     kNameValue = 52,
+    kSmpteBeats = 53,
+    kF1 = 54,       // F1-F8: 54-61
+    kView = 62,     // the Global View's buttons: MIDI Tracks, Inputs, Audio Tracks, Audio Inst., Aux, Busses, Outputs, User
+    kShift = 70,
+    kOption = 71,
+    kControl = 72,
+    kAlt = 73,
+    kRead = 74,     // the automation: Read/Off, Write, Trim, Touch, Latch
+    kWrite = 75,
+    kTrim = 76,
+    kTouchMode = 77,
+    kLatch = 78,
+    kGroup = 79,
+    kSave = 80,
     kUndo = 81,
+    kCancel = 82,
+    kEnter = 83,
+    kMarker = 84,
+    kNudge = 85,
     kCycle = 86,
+    kDrop = 87,
+    kReplace = 88,
+    kClick = 89,
+    kSoloAny = 90,
     kRewind = 91,
     kForward = 92,
     kStop = 93,
@@ -48,7 +79,12 @@ enum Button : int {
     kDown = 97,
     kLeft = 98,
     kRight = 99,
+    kZoom = 100,
+    kScrub = 101,
     kTouch = 104,  // + fader 0-8 (8 the master)
+    kSmpteLed = 113,
+    kBeatsLed = 114,
+    kRudeSolo = 115,
 };
 
 constexpr int kStrips = 8;
@@ -73,12 +109,24 @@ std::vector<uint8_t> led(int button, bool on);      // a button's LED
 // A V-Pot's ring: the dot at `position` 0-1 (0.5 the middle) of 11 LEDs, or a bar from the left with `bar`.
 std::vector<uint8_t> ring(int index, double position, bool bar);
 std::vector<uint8_t> meter(int index, double peak);  // a strip's meter, peak 1 = full scale (0 dB), 12 LEDs over 60 dB
-// Writes `text` from `offset` (0-111) on the display, its non-ASCII characters as '?'.
-std::vector<uint8_t> display(int offset, const std::string& text);
+// The time display: `text` from its left, 10 characters at most (digits, letters, spaces; a '.' after a
+// character lights its dot), as CC 64-73 (64 the rightmost digit); `previous` the characters sent before (10, -1 none),
+// only those that changed sent.
+std::vector<std::vector<uint8_t>> timeDisplay(const std::string& text, std::array<int, 10>& previous);
+// The 2 characters of the Assignment display (CC 75 the left, 74 the right).
+std::vector<std::vector<uint8_t>> assignDisplay(const std::string& text, std::array<int, 2>& previous);
+// The backlight's timeout of the surface, in minutes (SysEx 0B).
+std::vector<uint8_t> backlight(int minutes, uint8_t device);
+// The SysEx device of the surface and of its extender.
+constexpr uint8_t kSurfaceId = 0x14, kExtenderId = 0x15;
+// Writes `text` from `offset` (0-111) on the display of `device`, its non-ASCII characters as '?'.
+std::vector<uint8_t> display(int offset, const std::string& text, uint8_t device = kSurfaceId);
 // One display cell: `text` cut or padded to 6 characters, then a space (the cells of the X-Touch are 7 wide).
 std::string cell(const std::string& text);
 
 // Whether a MIDI port's name looks like a Mackie Control surface, for the automatic choice.
 bool looksLikeSurface(const std::string& port);
+// Whether it looks like an extender of one (an XT: "X-Touch Extender", "MCU XT", "Platform X+").
+bool looksLikeExtender(const std::string& port);
 
 }  // namespace stym::plugin::mcu

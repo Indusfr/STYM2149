@@ -58,6 +58,7 @@ inline constexpr size_t kSndhMaxSize = 4u << 20;       // memory of the machine 
 // What the header tags say (TITL, COMM, RIPP, CONV, YEAR, ##, !#, the timer tags, TIME and FRMS).
 struct SndhInfo {
     std::string title, composer, ripper, converter, year;
+    std::string artist;  // an SC68's SCAN when its SCCN names another composer; empty otherwise
     int subsongs = 1;
     int defaultSubsong = 1;  // 1-based, like the subsong numbers passed to the init
     int tickRate = 50;      // TA, TB, TC, TD or !V: play calls per second
@@ -121,6 +122,24 @@ bool looksLikeSndh(std::span<const uint8_t> data) noexcept;
 // patched). Pure function.
 SndhParseResult parseSndh(std::span<const uint8_t> data);
 
+// The default subsong and the subsong names written twice for every reader (Indus, 26/12/2026 09:36, « Ecrit
+// les deux tags (maximum de compatibilité) »): "!#nn" and a zero byte, then "#!nn" of the SNDH 2.2 specification
+// (default > 1 only); a zero byte to an even size; then, when a subsong is named, the tables "!#SN" (AtariAudio) and
+// "#!SN" (the specification), a word per subsong each, the offset from its own tag of one zero-terminated name, the
+// names once after both tables. To be placed at an even offset; `names` already in the Atari's characters.
+std::vector<uint8_t> sndhSubsongTags(int defaultSubsong, int subsongs, const std::vector<std::string>& names);
+
+// What a FLAG tag tells (SNDH 2.2) and its letters in the order of the specification: a, b, d the MFP timers,
+// e the STE, g Digidrums, l the Microwire, y the YM2149 (always), 0 to 3 the DMA rates, S a stereo DMA sample. One
+// function for the SNDH export, the Replay SNDH and the headers box.
+struct SndhFlags {
+    bool timer[3] = {false, false, false};  // A, B, D
+    bool ste = false, digi = false, microwire = false;
+    bool rate[4] = {false, false, false, false};
+    bool stereo = false;
+};
+std::string sndhFlagLetters(const SndhFlags& f);
+
 // Captured event, timed in cycles of the chip clock (2 MHz, that of AtariAudio).
 struct SndhEvent {
     // Write: chip register or tone-edge command; Dac: new STE DAC level; Tick: a call of the play (counts frames);
@@ -180,6 +199,7 @@ public:
     uint64_t sample() const noexcept { return sample_; }  // next sample to compute
     uint64_t ticks() const noexcept { return ticks_; }  // play calls made
     uint32_t samplesPerTick() const noexcept { return spt_; }  // samples between two play calls, at the current speed
+    uint32_t samplesToTick() const noexcept { return inner_; }  // samples before the next play call (0: this one)
     // Calls of the play per second in percent of the SNDH's rate (the YM/MOD Player's Speed with Pitch Fixed),
     // from the next call on: the tempo changes, the timers of the routine (SID, digidrums, DMA) do not.
     void setSpeed(uint32_t centi) noexcept;  // hundredths of a percent, 10000 = 100 %
@@ -302,6 +322,10 @@ public:
     void setSpeed(uint32_t centi) noexcept { speed_.store(centi, std::memory_order_relaxed); }
     // Any thread: the VBL replay (SndhCapture::setVbl), taken as the speed is.
     void setVbl(uint32_t milliHz) noexcept { vbl_.store(milliHz, std::memory_order_relaxed); }
+    // Any thread (Indus, 24/12/2026 19:12): a routine that falls silent at the end of its pass, `ticks` calls
+    // of its play, starts again from its init there, again at each pass; the events go on in time. 0: it goes on.
+    // A capture already beyond starts again at its next chunk.
+    void restartAfter(uint64_t ticks) noexcept { restart_.store(ticks, std::memory_order_relaxed); }
 
 private:
     // Worker thread: creates the capture, then keeps it `lookahead` ahead of reading_, in chunks of 10 ms, until
@@ -321,6 +345,7 @@ private:
     std::atomic<bool> failed_{false}, stop_{false};
     std::atomic<uint32_t> speed_{10000};
     std::atomic<uint32_t> vbl_{0};
+    std::atomic<uint64_t> restart_{0};  // restartAfter()
     std::thread thread_;  // the worker (work())
 };
 

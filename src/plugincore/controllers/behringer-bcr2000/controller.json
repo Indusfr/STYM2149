@@ -1,0 +1,241 @@
+{
+  "format": 1,
+  "id": "behringer-bcr2000",
+  "name": "BCR2000 (preset 1)",
+  "status": "documentation",
+  "vendor": "Behringer",
+  "ports": {
+    "in": [
+      "BCR2000"
+    ],
+    "out": [
+      "BCR2000"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC1",
+      "id": "knob@0",
+      "range": true
+    },
+    {
+      "key": "CC2",
+      "id": "knob@1",
+      "range": true
+    },
+    {
+      "key": "CC3",
+      "id": "knob@2",
+      "range": true
+    },
+    {
+      "key": "CC4",
+      "id": "knob@3",
+      "range": true
+    },
+    {
+      "key": "CC5",
+      "id": "knob@4",
+      "range": true
+    },
+    {
+      "key": "CC6",
+      "id": "knob@5",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "id": "knob@6",
+      "range": true
+    },
+    {
+      "key": "CC8",
+      "id": "knob@7",
+      "range": true
+    },
+    {
+      "key": "CC81",
+      "id": "mixSend@0",
+      "range": true
+    },
+    {
+      "key": "CC82",
+      "id": "mixSend@1",
+      "range": true
+    },
+    {
+      "key": "CC83",
+      "id": "mixSend@2",
+      "range": true
+    },
+    {
+      "key": "CC84",
+      "id": "mixSend@3",
+      "range": true
+    },
+    {
+      "key": "CC85",
+      "id": "mixSend@4",
+      "range": true
+    },
+    {
+      "key": "CC86",
+      "id": "mixSend@5",
+      "range": true
+    },
+    {
+      "key": "CC87",
+      "id": "mixSend@6",
+      "range": true
+    },
+    {
+      "key": "CC88",
+      "id": "mixSend@7",
+      "range": true
+    },
+    {
+      "key": "CC89",
+      "id": "mixPan@0",
+      "range": true
+    },
+    {
+      "key": "CC90",
+      "id": "mixPan@1",
+      "range": true
+    },
+    {
+      "key": "CC91",
+      "id": "mixPan@2",
+      "range": true
+    },
+    {
+      "key": "CC92",
+      "id": "mixPan@3",
+      "range": true
+    },
+    {
+      "key": "CC93",
+      "id": "mixPan@4",
+      "range": true
+    },
+    {
+      "key": "CC94",
+      "id": "mixPan@5",
+      "range": true
+    },
+    {
+      "key": "CC95",
+      "id": "mixPan@6",
+      "range": true
+    },
+    {
+      "key": "CC96",
+      "id": "mixPan@7",
+      "range": true
+    },
+    {
+      "key": "CC97",
+      "id": "mixFad@0",
+      "range": true
+    },
+    {
+      "key": "CC98",
+      "id": "mixFad@1",
+      "range": true
+    },
+    {
+      "key": "CC99",
+      "id": "mixFad@2",
+      "range": true
+    },
+    {
+      "key": "CC100",
+      "id": "mixFad@3",
+      "range": true
+    },
+    {
+      "key": "CC101",
+      "id": "mixFad@4",
+      "range": true
+    },
+    {
+      "key": "CC102",
+      "id": "mixFad@5",
+      "range": true
+    },
+    {
+      "key": "CC103",
+      "id": "mixFad@6",
+      "range": true
+    },
+    {
+      "key": "CC104",
+      "id": "mixFad@7",
+      "range": true
+    },
+    {
+      "key": "CC65",
+      "id": "mixTrk@0"
+    },
+    {
+      "key": "CC66",
+      "id": "mixTrk@1"
+    },
+    {
+      "key": "CC67",
+      "id": "mixTrk@2"
+    },
+    {
+      "key": "CC68",
+      "id": "mixTrk@3"
+    },
+    {
+      "key": "CC69",
+      "id": "mixTrk@4"
+    },
+    {
+      "key": "CC70",
+      "id": "mixTrk@5"
+    },
+    {
+      "key": "CC71",
+      "id": "mixTrk@6"
+    },
+    {
+      "key": "CC72",
+      "id": "mixTrk@7"
+    },
+    {
+      "key": "CC73",
+      "id": "mixSel@0"
+    },
+    {
+      "key": "CC74",
+      "id": "mixSel@1"
+    },
+    {
+      "key": "CC75",
+      "id": "mixSel@2"
+    },
+    {
+      "key": "CC76",
+      "id": "mixSel@3"
+    },
+    {
+      "key": "CC77",
+      "id": "mixSel@4"
+    },
+    {
+      "key": "CC78",
+      "id": "mixSel@5"
+    },
+    {
+      "key": "CC79",
+      "id": "mixSel@6"
+    },
+    {
+      "key": "CC80",
+      "id": "mixSel@7"
+    }
+  ]
+}

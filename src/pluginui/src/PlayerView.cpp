@@ -18,6 +18,9 @@
 #include "gemui/Menu.h"
 #include "pluginui/IconData.h"
 #include "pluginui/PlayerHost.h"
+#include "plugincore/RegisterImport.h"
+#include "plugincore/ReplayBinImport.h"
+#include "plugincore/YmTune.h"
 
 namespace stym::pluginui {
 
@@ -29,12 +32,15 @@ namespace colors = gemui::colors;
 namespace {
 
 constexpr const char* kListPref = "playerList";      // the playlist's paths, one per line
+constexpr const char* kAddedPref = "playerAdded";    // the files' paths in the order they were added
+constexpr const char* kSortPref = "playerSort";      // the sort of the list, -1 None to 5 Favourites
 constexpr const char* kListAtPref = "playerListAt";  // the entry last played, -1: none
 constexpr const char* kRandomPref = "playerRandom";  // Random: 1 on
 constexpr const char* kPlayedPref = "playerPlayed";  // Random: the files played, one per line, in that order
+constexpr const char* kRoundPref = "playerRoundFirst";  // Random + Repeat: the first title of the round (review, E3)
 constexpr const char* kXfadePref = "playerXfade";    // cross-fade in seconds, 0: none
-constexpr const char* kFadeModePref = "playerFadeMode";  // 0 Cross-fade, 1 Fade out/in
-constexpr std::array<const char*, 2> kFadeModes = {"Cross-fade", "Fade out/in"};
+constexpr const char* kFadeModePref = "playerFadeMode";  // 0 No fade, 1 Cross-fade, 2 Fade out, 3 Fade out/in
+constexpr std::array<const char*, 4> kFadeModes = {"No fade", "Cross-fade", "Fade out", "Fade out/in"};
 constexpr const char* kListFilePref = "playerListFile";  // the playlist file of the list, for Save
 // The list as last loaded from or saved to a playlist file (its M3U text): another one loaded asks first when the list
 // differs from it.
@@ -46,6 +52,7 @@ constexpr const char* kRemovedPref = "playerRemoved";    // the subsongs removed
 // What is known of the files: a line each, "path<TAB>subsongs<TAB>default<TAB>seconds seconds...
 // <TAB>title<TAB>author<TAB>name of subsong 1<TAB>...".
 constexpr const char* kInfoPref = "playerLengths";
+constexpr const char* kLoudnessCachePref = "playerLoudnessCache";  // a line per title, key, LUFS, peak
 constexpr const char* kLengthPref = "playerDuration";  // Settings > Duration: "m:ss" or "ss"
 // Settings > Default length (seconds, 0: none), the stereo width (0 Mono, 1 ABC, 2 ACB; percent), the
 // favourites (a key per line), Recent files and History (a line each, the latest first), Repeat (1 on).
@@ -53,6 +60,7 @@ constexpr const char* kDefaultLengthPref = "playerDefaultLength";
 constexpr const char* kStereoPref = "playerStereo";
 constexpr const char* kWidthPref = "playerWidth";
 constexpr const char* kFavouritesPref = "playerFavourites";
+constexpr const char* kLoopsPref = "playerLoops";  // the titles' own Loops, "path<TAB>subsong<TAB>passes"
 constexpr const char* kRecentPref = "playerRecent";
 constexpr const char* kHistoryPref = "playerHistory";
 constexpr const char* kRepeatPref = "playerRepeat";
@@ -70,6 +78,7 @@ constexpr const char* kStudioTip =
 constexpr std::array<int, 6> kSleepMinutes = {15, 30, 45, 60, 90, 120};
 constexpr int kProbesPerTick = 8;                      // files read at each tick
 constexpr size_t kProbeMaxBytes = size_t(64) << 20;    // as File > Play (kMaxFileBytes)
+constexpr double kGapAhead = 5;  // seconds before the end of a title, the next one queued
 constexpr size_t kUndoSteps = 100;                     // Undo steps of the list kept
 constexpr double kFramePad = 12;                     // the frames' content, from their edges
 constexpr double kLegend = 26;                       // the content under the legend's line
@@ -77,9 +86,9 @@ constexpr double kGapY = 12;                         // between two frames
 
 // The extensions of File > Play... (PlayerHost::kPlayPatterns); of Quartet, the score alone (its set found
 // beside it).
-constexpr std::array<std::string_view, 24> kPlayable = {
-    ".ym",  ".ym2", ".ym3", ".ym5", ".ym6", ".sndh", ".snd", ".sc68", ".pt3",  ".vgm",     ".vgz",    ".mys",
-    ".myv", ".ymt", ".tpm", ".aks", ".xm",  ".mod",  ".s3m", ".okt",  ".4v",   ".stym",    ".stympat", ".stymsng"};
+constexpr std::array<std::string_view, 26> kPlayable = {
+    ".ym",  ".ym2", ".ym3", ".ym5", ".ym6", ".sndh", ".snd",  ".sc68", ".pt3",  ".vgm",     ".vgz",    ".mys",    ".myv",
+    ".ymt", ".tpm", ".aks", ".xm",  ".mod", ".s3m",  ".okt",  ".4v",   ".stym", ".stympat", ".stymsng", ".bin", ".syr"};
 
 // The file's name, and its folder without the trailing separator ("" for a bare name).
 std::string baseName(const std::string& path) {
@@ -93,8 +102,10 @@ std::string folderOf(const std::string& path) {
 }
 
 constexpr size_t kM3uMaxBytes = 4 << 20;  // a playlist file, 4 MB at most
+constexpr size_t kReplayBinMaxBytes = 4 << 20;  // a.bin of a folder read to tell a Replay BIN (review, E2)
 constexpr const char* kM3uRemoved = "#STYM2149-REMOVED:";  // the line of a file's subsongs removed
 constexpr const char* kM3uSubsong = "#STYM2149-SUBSONG:";  // the line of a subsong's entry
+constexpr const char* kM3uLoops = "#STYM2149-LOOPS:";  // the line of a file's Loops, subsong=passes
 
 // "$01C0": `digits` upper-case hexadecimal digits after a $, as the register monitor writes them.
 std::string hex(unsigned v, int digits) {
@@ -636,7 +647,8 @@ Rect VoiceMeters::nextRect() const noexcept {
 }
 
 std::string VoiceMeters::psgText() const {
-    return std::to_string(psg_ + 1) + " / " + std::to_string(psgs_.size());
+    // « 1/4 », without spaces (Indus, 24/12/2026 08:57).
+    return std::to_string(psg_ + 1) + "/" + std::to_string(psgs_.size());
 }
 
 namespace {
@@ -1002,8 +1014,7 @@ int PlaylistBox::rows() const noexcept { return std::max(1, int((box().h - 4) / 
 void PlaylistBox::place(const gemui::Box& b) {
     setBox(b);
     const Rect r = bounds();
-    bar_.setBox({double(r.right() - gemui::ScrollPane::kBar), double(r.y), double(gemui::ScrollPane::kBar),
-                 double(r.h)});
+    bar_.setBox({double(r.right() - kBarW), double(r.y), double(kBarW), double(r.h)});
     scrollTo(first_);
 }
 
@@ -1030,6 +1041,8 @@ void PlaylistBox::setItems(std::vector<std::string> names, std::vector<std::stri
     marked_.resize(items_.size());
     folds_.assign(items_.size(), Fold::None);
     stars_.resize(items_.size(), false);
+    loops_.resize(items_.size());
+    loopOwn_.resize(items_.size(), false);
     timeW_ = 0;
     for (const std::string& t : times_)
         if (!t.empty()) timeW_ = std::max(timeW_, gemui::Font::width(t, 12, 0, gemui::Face::kSystem));
@@ -1046,12 +1059,46 @@ void PlaylistBox::setStars(std::vector<bool> stars) {
     repaint();
 }
 
-// Before the column of the lengths.
+// Before the column of the lengths, itself before the Loops.
 std::optional<Rect> PlaylistBox::starRect(int index) const {
     const std::optional<Rect> row = rowRect(index);
     if (!row) return std::nullopt;
-    const int x = int(row->right() - 4 - (timeW_ > 0 ? timeW_ + 8 : 0)) - 10;
+    const int x = int(row->right() - 4 - loopW_ - (timeW_ > 0 ? timeW_ + 8 : 0)) - 10;
     return Rect{x, row->y, 10, row->h};
+}
+
+void PlaylistBox::setLoops(std::vector<std::string> loops, std::vector<bool> own, bool on) {
+    loops.resize(items_.size());
+    own.resize(items_.size(), false);
+    if (loops == loops_ && own == loopOwn_ && on == loopsOn_) return;
+    loops_ = std::move(loops);
+    loopOwn_ = std::move(own);
+    loopsOn_ = on;
+    // As wide as its widest value, "x8" at least, 8 px from the lengths.
+    double w = 0;
+    for (const std::string& t : loops_)
+        if (!t.empty()) w = std::max(w, gemui::Font::width(t, 12, 0, gemui::Face::kSystem));
+    loopW_ = w > 0 ? std::max(w, gemui::Font::width("x8", 12, 0, gemui::Face::kSystem)) + 8 : 0;
+    repaint();
+}
+
+// At the right of the line, after its length.
+std::optional<Rect> PlaylistBox::loopsRect(int index) const {
+    const std::optional<Rect> row = rowRect(index);
+    if (!row || loopW_ <= 0 || index >= int(loops_.size()) || loops_[size_t(index)].empty()) return std::nullopt;
+    const int w = int(loopW_);
+    return Rect{row->right() - 4 - w + 4, row->y, w, row->h};
+}
+
+std::string PlaylistBox::tipAt(gemui::Point p) const {
+    for (int i = first_; i < std::min(int(items_.size()), first_ + rows()); ++i)
+        if (const std::optional<Rect> c = loopsRect(i); c && c->contains(p))
+            return !loopsOn_ ? "Loops: how many times this title plays before the next one, with Loop on (Loop is off)"
+                   : loopOwn(i) ? "Loops: how many times this title plays before the next one, its own number. Click: "
+                                  "choose, or As Per title"
+                                : "Loops: how many times this title plays before the next one, as Per title (grey). "
+                                  "Click: a number of its own";
+    return tip();
 }
 
 void PlaylistBox::reveal(int index) {
@@ -1143,7 +1190,7 @@ std::vector<int> PlaylistBox::selection() const {
 std::optional<Rect> PlaylistBox::rowRect(int index) const {
     if (index < first_ || index >= first_ + rows() || index >= int(items_.size())) return std::nullopt;
     const Rect r = bounds();
-    return Rect{r.x + 2, r.y + 2 + int((index - first_) * kLine), r.w - 4 - gemui::ScrollPane::kBar, int(kLine)};
+    return Rect{r.x + 2, r.y + 2 + int((index - first_) * kLine), r.w - 4 - kBarW, int(kLine)};
 }
 
 int PlaylistBox::rowAt(const gemui::MouseEvent& e) const {
@@ -1159,6 +1206,13 @@ int PlaylistBox::rowAt(const gemui::MouseEvent& e) const {
 void PlaylistBox::mouseDown(const gemui::MouseEvent& e) {
     const int index = rowAt(e);
     if (index < 0) return;
+    // The Loops' place: its menu, the line selected unless it already is.
+    if (e.button == gemui::MouseButton::Left && !e.mods.ctrl && !e.mods.shift && onLoops)
+        if (const std::optional<Rect> c = loopsRect(index); c && c->contains(e.pos)) {
+            if (!isSelected(index)) setSelected(index);
+            onLoops(index, {double(c->x), double(c->y), double(c->w), double(c->h)});
+            return;
+        }
     // The star's place: the line a favourite or no longer.
     if (e.button == gemui::MouseButton::Left && !e.mods.ctrl && !e.mods.shift && onStar)
         if (const std::optional<Rect> star = starRect(index); star && star->contains(e.pos)) {
@@ -1211,12 +1265,12 @@ void PlaylistBox::paint(Painter& p) {
     const Rect r = bounds();
     p.fill(r, colors::kWhite);
     const Rect saved = p.clip();
-    p.setClip(saved.intersect({r.x + 2, r.y + 2, r.w - 4 - gemui::ScrollPane::kBar, r.h - 4}));
+    p.setClip(saved.intersect({r.x + 2, r.y + 2, r.w - 4 - kBarW, r.h - 4}));
     // The lengths in a column at the right, as wide as the widest; the subsongs shifted under their file's
     // name.
     const double timeW = timeW_;
     // The star's column before the lengths.
-    const double textW = r.w - 4 - gemui::ScrollPane::kBar - 8 - (timeW > 0 ? timeW + 8 : 0) - 12;
+    const double textW = r.w - 4 - kBarW - 8 - (timeW > 0 ? timeW + 8 : 0) - 12 - loopW_;
     for (int i = first_; i < std::min(int(items_.size()), first_ + rows()); ++i) {
         const Rect row = *rowRect(i);
         const bool on = marked_[size_t(i)];
@@ -1246,7 +1300,14 @@ void PlaylistBox::paint(Painter& p) {
         if (const std::string& t = times_[size_t(i)]; !t.empty()) {
             const gemui::RawText raw;
             const double tw = gemui::Font::width(t, 12, 0, gemui::Face::kSystem);
-            p.text(t, int(row.right() - 4 - tw), row.y, 12, ink);
+            p.text(t, int(row.right() - 4 - loopW_ - tw), row.y, 12, ink);
+        }
+        // Its Loops: its own in ink, as Per title in grey; all grey with Loop off.
+        if (i < int(loops_.size()) && !loops_[size_t(i)].empty()) {
+            const gemui::RawText raw;
+            const std::string& t = loops_[size_t(i)];
+            const double tw = gemui::Font::width(t, 12, 0, gemui::Face::kSystem);
+            p.text(t, int(row.right() - 4 - tw), row.y, 12, loopsOn_ && loopOwn(i) ? ink : colors::kShadow);
         }
     }
     p.setClip(saved);
@@ -1290,13 +1351,14 @@ PlayerView::PlayerView(PlayerHost& main) : m_(main), panel_(main, true) {
     fileBtn_.setTip("Load a playlist (M3U) in the place of this one, add one at its end, or save this one");
     fileBtn_.setPopup(true);
     clear_.setTip("Empty the playlist");
-    xfadeSl_.setRange(0, kMaxCrossfade, 1);
-    xfadeSl_.setTip("Cross-fade: the next file of the playlist starts that many seconds before the end of the tune, "
-                    "over it; Fade out/in: the tune fades out over that many seconds, then the next one fades in over as "
-                    "many (0: none; a tune of known length, without Loop)");
+    xfadeSl_.setRange(1, kMaxCrossfade, 1);
+    xfadeSl_.setTip("The seconds of the fade: Cross-fade, the next file of the playlist starts that many seconds before the "
+                    "end of the tune, over it; Fade out, the tune fades out over that many seconds; Fade out/in, the next "
+                    "one fades in over as many after it (a tune of known length, without Loop)");
     fadeBtn_.setPopup(true);
-    fadeBtn_.setTip("From a tune of the playlist to the next: Cross-fade, the next one over the end of the tune; Fade "
-                    "out/in, the tune fades out to silence, then the next one fades in");
+    fadeBtn_.setTip("From a tune of the playlist to the next: No fade, the next one right after it; Cross-fade, the next "
+                    "one over the end of the tune; Fade out, the tune fades out to silence, then the next one at full "
+                    "volume; Fade out/in, the tune fades out, then the next one fades in");
     fadeBtn_.onClick = [this] {
         std::vector<gemui::MenuItem> items;
         for (int i = 0; i < int(kFadeModes.size()); ++i) {
@@ -1308,9 +1370,9 @@ PlayerView::PlayerView(PlayerHost& main) : m_(main), panel_(main, true) {
         m_.popup(fadeBtn_, std::move(items), int(fadeMode_));
     };
     xfadeSl_.onChange = [this](double v) {
-        xfade_ = std::clamp(int(std::lround(v)), 0, kMaxCrossfade);
+        xfade_ = std::clamp(int(std::lround(v)), 1, kMaxCrossfade);  // from 1 s, No fade for none
         m_.host_.setPreference(kXfadePref, std::to_string(xfade_));
-        xfadev_.setText(std::to_string(xfade_) + " s");  // 0 s: none (Indus, 05/11/2026 16:28)
+        xfadev_.setText(std::to_string(xfade_) + " s");
     };
     // Typed too (Indus, 05/11/2026 16:32).
     xfadev_.setUnit(" s");
@@ -1323,6 +1385,7 @@ PlayerView::PlayerView(PlayerHost& main) : m_(main), panel_(main, true) {
     };
     randomBtn_.setTip("Random: play the files of the playlist and their subsongs in a random order, each once (lit: on)");
     for (gemui::GroupBox* f : {&playerFs_, &voicesFs_, &listFs_}) f->setLegendInset(10);
+    listFs_.setHintFace(gemui::Face::kSystem);  // the playlist's length in 8x8 (Indus, 23/12/2026 09:00)
     panel_.onLayout = [this] {
         if (active_) m_.layout();
     };
@@ -1339,8 +1402,50 @@ PlayerView::PlayerView(PlayerHost& main) : m_(main), panel_(main, true) {
     };
     prev_.onClick = [this] { step(-1); };
     next_.onClick = [this] { step(1); };
+    // A click on the title playing (Indus, 24/12/2026 12:27): its Information, when it is the playlist's.
+    panel_.setOnTitle([this] {
+        if (at_ >= 0 && holds(m_.host_.ymPlayer(), at_)) showInfo(at_, atSub_);
+    });
     panel_.onNextFile = [this] { step(1); };  // the icon at the right of Fast Forward
-    panel_.onPrevFile = [this] { step(-1); };  // a double click on Rewind (Indus, 06/11/2026 08:34)
+    // The slider let go in a pass after the first: that pass kept, the frame taken in it.
+    panel_.onSeek = [this](uint32_t frame) {
+        if (lastFrames_ == 0 || heardFrames_ < lastFrames_) {
+            passBase_ = passFloor_ = 0;
+            return;
+        }
+        const auto [again, from] = passShape();
+        const uint64_t pass = 1 + (heardFrames_ - lastFrames_) / again;  // passes done: the first, then the loops
+        const uint64_t start = lastFrames_ + (pass - 1) * again;     // where the pass played began
+        passFloor_ = start;
+        passBase_ = start > from ? start - from : 0;
+        seekTo_ = frame;
+    };
+    // The position's pass clicked (Indus, 25/12/2026 18:15): Pass 1 to Pass n, the one played checked.
+    panel_.onPassMenu = [this](const gemui::Rect& under, int pass, int of) {
+        std::vector<gemui::MenuItem> items;
+        for (int k = 1; k <= of; ++k) {
+            gemui::MenuItem e;
+            e.label = gemui::uiString("Pass") + " " + std::to_string(k);
+            e.raw = true;
+            e.pick = [this, k] { goToPass(k); };
+            items.push_back(std::move(e));
+        }
+        gemui::MenuList::open(m_.playerDesk(), std::move(items), pass - 1, gemui::boxOf(under), false);
+    };
+    panel_.onPrevFile = [this] {  // a double click on Rewind (Indus, 06/11/2026 08:34)
+        // Its first click began a fade back to the start: the previous file instead, with the same fade.
+        if (std::exchange(rewinding_, false)) {
+            fadeEnds_ = -1;
+            pending_ = nullptr;
+        }
+        step(-1);
+    };
+    // Length > Playlist: the passes of the title playing, as the playlist plays it; 0: nothing to follow.
+    panel_.listPasses = [this] {
+        const auto& y = m_.host_.ymPlayer();
+        return holds(y, at_) ? std::max(0, perTitleOf(at_, y.subsong)) : 0;
+    };
+    panel_.onBegin = [this] { return fadedRewind(); };  // Begin, a click on Rewind: with the playlist's fade
     panel_.onRecordAll = [this] { recordAll(); };  // Record all, the playlist exported
     randomBtn_.onClick = [this] { setRandom(!random_); };
     add_.onClick = [this] { m_.popup(add_, addMenu(), gemui::kNoMarks); };
@@ -1356,8 +1461,6 @@ PlayerView::PlayerView(PlayerHost& main) : m_(main), panel_(main, true) {
     psgPrev_.setTip("The previous PSG");
     psgNext_.setTip("The next PSG");
     stereoBtn_.setPopup(true);
-    stereoBtn_.setTip("Stereo of the voices A, B and C: Mono, as an ST, or spread from left to right, ABC (B in the "
-                      "middle) or ACB (C in the middle); never in the exports");
     stereoBtn_.onClick = [this] {
         std::vector<gemui::MenuItem> items;
         for (int i = 0; i < int(kStereoNames.size()); ++i) {
@@ -1394,6 +1497,7 @@ PlayerView::PlayerView(PlayerHost& main) : m_(main), panel_(main, true) {
                    "line's star, or F, makes it one)");
     favBtn_.onClick = [this] { setFavouritesOnly(!favOnly_); };
     box_.onStar = [this](int i) { toggleFavourite(i); };
+    box_.onLoops = [this](int i, const gemui::Box& cell) { loopsMenu(i, cell); };
     box_.onDragOut = [this] { dragOut(); };
     repeatBtn_.setIcon(&kRepeat);
     repeatBtn_.setPadding(3, kIconPadX);
@@ -1415,7 +1519,27 @@ PlayerView::PlayerView(PlayerHost& main) : m_(main), panel_(main, true) {
         };
         add("Off", Sleep::Off, 0, false);
         for (int m : kSleepMinutes) add(std::to_string(m) + " min", Sleep::Minutes, m, true);
+        // Custom... (Indus, 26/12/2026 11:45): minutes typed.
+        gemui::MenuItem custom;
+        custom.label = "Custom...";
+        custom.pick = [this] { customSleep(false); };
+        items.push_back(std::move(custom));
+        items.push_back(gemui::MenuItem::separatorItem());
         add("End of the title", Sleep::Title, 0, false);
+        // After N titles (Indus, 26/12/2026 11:46): the one playing the first.
+        gemui::MenuItem titles;
+        titles.label = "After N titles";
+        for (const int n : {2, 3, 5, 10}) {
+            gemui::MenuItem e;
+            e.label = std::to_string(n) + " titles";
+            e.pick = [this, n] { setSleep(Sleep::Titles, n); };
+            titles.sub.push_back(std::move(e));
+        }
+        gemui::MenuItem more;
+        more.label = "Custom...";
+        more.pick = [this] { customSleep(true); };
+        titles.sub.push_back(std::move(more));
+        items.push_back(std::move(titles));
         add("End of the playlist", Sleep::List, 0, false);
         m_.popup(sleepBtn_, std::move(items), gemui::kNoMarks);
     };
@@ -1454,7 +1578,14 @@ void PlayerView::toggleTrack(int track, bool solo) {
 
 void PlayerView::showPsg(int k) {
     meters_.setPsg(k);
+    syncPsgButtons();
     sendVoices();  // the M and S of the PSG shown
+}
+
+// < and > greyed out at the first and at the last PSG (Indus, 24/12/2026 08:57).
+void PlayerView::syncPsgButtons() {
+    psgPrev_.setEnabled(meters_.psg() > 0);
+    psgNext_.setEnabled(meters_.psg() + 1 < meters_.psgCount());
 }
 
 uint8_t PlayerView::voiceMask() const noexcept {
@@ -1505,9 +1636,14 @@ void PlayerView::sendStereo() {
     stereoBtn_.setText(kStereoNames[size_t(stereo_)]);
     widthSl_.setValue(width_);
     widthv_.setText(std::to_string(width_) + " %");
-    widthSl_.setEnabled(stereo_ != Stereo::Mono);
-    widthv_.setEnabled(stereo_ != Stereo::Mono);
-    widthv_.setDim(stereo_ == Stereo::Mono);  // the value greyed in Mono too (Indus, 27/11/2026)
+    // Whatever Settings > Speaker (Indus, 26/12/2026 12:00, in the place): each channel through its
+    // own monitor's speaker.
+    const bool spread = stereo_ != Stereo::Mono;
+    stereoBtn_.setTip("Stereo of the voices A, B and C: Mono, as an ST, or spread from left to right, ABC (B in the "
+                      "middle) or ACB (C in the middle); never in the exports");
+    widthSl_.setEnabled(spread);
+    widthv_.setEnabled(spread);
+    widthv_.setDim(!spread);  // the value greyed in Mono too (Indus, 27/11/2026)
     if (active()) m_.host_.ymStereo(stereoOut().first, stereoOut().second);  // the Studio's: MainWindow::tick
 }
 
@@ -1532,6 +1668,113 @@ void PlayerView::toggleFavourite(int line) {
     std::vector<std::string> all(favourites_.begin(), favourites_.end());
     m_.host_.setPreference(kFavouritesPref, joined(all));
     refreshList();
+}
+
+// ------------------------------------------------------------------------------------------- Loops
+
+// Indus, 23/12/2026 07:34 (« une colonne supplémentaire avec la possibilité de choisir un nombre de loop différent de
+// celui défini dans l'interface »), 👍 on the proposal and on the mock-up.
+int PlayerView::perTitleOf(int entry, int subsong) const {
+    if (entry >= 0 && entry < int(list_.size())) {
+        const TuneInfo* i = infoOf(list_[size_t(entry)]);
+        const int k = i && i->subsongs > 1 ? std::max(1, subsong) : 0;  // a file of one title: its line's key
+        if (const auto it = loops_.find(favKey(entry, k)); it != loops_.end()) return it->second;
+    }
+    return panel_.perTitle();
+}
+
+int PlayerView::loopsOf(int line) const {
+    if (line < 0 || line >= int(lines_.size())) return -1;
+    const Line l = lines_[size_t(line)];
+    const auto it = loops_.find(favKey(l.entry, l.subsong));
+    return it == loops_.end() ? -1 : it->second;
+}
+
+void PlayerView::setLoops(const std::vector<int>& lines, int passes) {
+    ListState before = state();
+    for (const int line : lines) {
+        if (line < 0 || line >= int(lines_.size())) continue;
+        const Line l = lines_[size_t(line)];
+        const TuneInfo* i = infoOf(list_[size_t(l.entry)]);
+        if (l.subsong <= 0 && i && i->subsongs > 1) continue;  // a file's line of several: its subsongs have theirs
+        const std::string k = favKey(l.entry, l.subsong);
+        if (k.empty()) continue;
+        if (passes < 0) loops_.erase(k);
+        else loops_[k] = std::clamp(passes, 0, 8);
+    }
+    if (loops_ == before.loops) return;
+    remember(std::move(before));
+    save();
+    showLoops();
+}
+
+// The lines selected when the line clicked is one of them, else that line: As Per title, then the passes.
+void PlayerView::loopsMenu(int line, const gemui::Box& cell) {
+    if (line < 0 || line >= int(lines_.size())) return;
+    std::vector<int> lines = box_.isSelected(line) ? box_.selection() : std::vector<int>{line};
+    const int now = loopsOf(line);
+    std::vector<gemui::MenuItem> items;
+    gemui::MenuItem m;
+    m.label = "As Per title";
+    m.tip = "The number of Per title, in the PLAYER frame";
+    m.marked = now < 0;
+    m.pick = [this, lines] { setLoops(lines, -1); };
+    items.push_back(std::move(m));
+    items.push_back(gemui::MenuItem::separatorItem());
+    for (const int n : PlayerPanel::kPerTitleChoices) {
+        gemui::MenuItem c;
+        c.label = n <= 0 ? std::string("\u221e") : std::to_string(n);
+        c.raw = true;
+        c.marked = now == n;
+        c.pick = [this, lines, n] { setLoops(lines, n); };
+        items.push_back(std::move(c));
+    }
+    gemui::MenuList::open(m_.playerDesk(), std::move(items), -1, cell, false);
+}
+
+// What the Loops column and the list's length are drawn with: Loop, Per title, Loop from Start.
+int PlayerView::loopsKey() const {
+    return (panel_.looping() ? 100 : 0) + (panel_.exportSettings().fromStart ? 1000 : 0) + panel_.perTitle();
+}
+
+// A line each: "x" and its passes, its own or Per title's; none on a file's line of several subsongs.
+void PlayerView::showLoops() {
+    loopsShown_ = loopsKey();
+    const auto name = [](int n) { return "x" + (n <= 0 ? std::string("\u221e") : std::to_string(n)); };
+    std::vector<std::string> text;
+    std::vector<bool> own;
+    text.reserve(lines_.size());
+    own.reserve(lines_.size());
+    for (const Line& l : lines_) {
+        const TuneInfo* i = infoOf(list_[size_t(l.entry)]);
+        if (l.subsong <= 0 && i && i->subsongs > 1) {
+            text.emplace_back();
+            own.push_back(false);
+            continue;
+        }
+        const auto it = loops_.find(favKey(l.entry, l.subsong));
+        own.push_back(it != loops_.end());
+        text.push_back(name(it != loops_.end() ? it->second : panel_.perTitle()));
+    }
+    box_.setLoops(std::move(text), std::move(own), panel_.looping());
+    // The length of the whole list after its legend (Indus, 05/11/2026 09:15); with Loop, the titles' Loops in it.
+    // Before it the counter, "(2/6 - 3:00)": the lengths known only, no "+", the tooltip saying how
+    // many are not counted.
+    int unknown = 0;
+    const std::string total = totalText(&unknown);
+    const std::string counter = counterText();
+    listFs_.setHint(counter.empty() ? std::string() : "(" + counter + (total.empty() ? "" : " - " + total) + ")");
+    std::string tip;
+    if (!counter.empty()) {
+        const size_t slash = counter.find('/');
+        tip = counter[0] == '-' ? "No title of the playlist playing, " + counter.substr(slash + 1) + " titles"
+              : random_         ? "Title " + counter.substr(0, slash) + " of " + counter.substr(slash + 1) + " drawn"
+                                : "Title " + counter.substr(0, slash) + " of " + counter.substr(slash + 1) + " in the playlist";
+        if (!total.empty()) tip += "\nThe playlist lasts " + total;
+        if (unknown == 1) tip += "\n1 title of unknown length not counted";
+        else if (unknown > 1) tip += "\n" + std::to_string(unknown) + " titles of unknown length not counted";
+    }
+    if (tip != listFs_.tip()) listFs_.setTip(tip);
 }
 
 std::string PlayerView::lowerText(int entry, int subsong) const {
@@ -1621,6 +1864,8 @@ std::vector<gemui::MenuItem> PlayerView::recentMenu() {
 
 std::vector<gemui::MenuItem> PlayerView::historyMenu() {
     std::vector<gemui::MenuItem> items;
+    // Each title after its rank, 1 the latest, right-aligned (Indus, 25/12/2026 16:57).
+    const size_t digits = std::to_string(history_.size()).size();
     for (const std::string& key : history_) {
         const size_t tab = key.rfind('\t');
         const std::string path = key.substr(0, tab);
@@ -1632,7 +1877,8 @@ std::vector<gemui::MenuItem> PlayerView::historyMenu() {
             label += " - " + (named ? i->names[size_t(k - 1)] : "#" + std::to_string(k));
         }
         gemui::MenuItem e;
-        e.label = std::move(label);
+        const std::string rank = std::to_string(items.size() + 1);
+        e.label = std::string(digits - rank.size(), ' ') + rank + "  " + label;
         e.raw = true;
         e.pick = [this, path, k] { playRecent(path, k); };
         items.push_back(std::move(e));
@@ -1672,10 +1918,15 @@ void PlayerView::playRecent(const std::string& path, int subsong) {
     if (e >= 0) playEntry(e, std::max(0, subsong));
 }
 
-void PlayerView::setSleep(Sleep mode, int minutes) {
+void PlayerView::setSleep(Sleep mode, int count) {
     sleep_ = mode;
     sleepStop_ = -1;
-    sleepAt_ = mode == Sleep::Minutes ? now() + 60.0 * std::max(1, minutes) : 0;
+    sleepAt_ = mode == Sleep::Minutes ? now() + 60.0 * std::max(1, count) : 0;
+    // Nothing playing: the next title started is the first of the N (it takes one off as it starts).
+    // A title paused is the first too (review of 26/12/2026).
+    const Host::YmPlayer& y = m_.host_.ymPlayer();
+    const bool current = y.loaded && (y.playing || panel_.paused());
+    sleepTitles_ = mode == Sleep::Titles ? std::clamp(count, 1, kSleepTitlesMax) + (current ? 0 : 1) : 0;
     sleepBtn_.setText(sleepText());
     sleepBtn_.setOn(mode != Sleep::Off);
     refreshList();
@@ -1684,11 +1935,37 @@ void PlayerView::setSleep(Sleep mode, int minutes) {
 double PlayerView::sleepLeft() const { return sleep_ == Sleep::Minutes ? std::max(0.0, sleepAt_ - now()) : 0; }
 
 std::string PlayerView::sleepText() const {
+    if (sleep_ == Sleep::Titles) return "Sleep " + std::to_string(std::max(1, sleepTitles_)) + " left";
     if (sleep_ != Sleep::Minutes) return "Sleep";
     const int left = int(std::ceil(sleepLeft()));
     char buf[32];
     std::snprintf(buf, sizeof buf, "%d:%02d", left / 60, left % 60);
     return std::string("Sleep ") + buf;
+}
+
+// Sleep > Custom... (Indus, 26/12/2026 11:45) and After N titles > Custom..., as History size's:
+// nothing typed changes nothing, out of range is clamped; the value typed is the next one offered.
+void PlayerView::customSleep(bool titles) {
+    const char* pref = titles ? "playerSleepTitles" : "playerSleepMinutes";
+    const int most = titles ? kSleepTitlesMax : kSleepMinutesMax;
+    gemui::Alert::Spec spec;
+    spec.lines = {{titles ? "Stop after how many titles" : "Stop after how many minutes"},
+                  {"(1 to " + std::to_string(most) + "):"}};
+    spec.promptButtons();
+    spec.inputText = m_.host_.preference(pref, titles ? "4" : "180");
+    spec.inputChars = 6;
+    spec.inputMax = 4;
+    gemui::Alert::open(m_.playerDesk(), std::move(spec), [this, titles, pref, most](int button, const std::string& text) {
+        if (button != gemui::Alert::kPromptOk) return;
+        std::string digits;
+        for (const char c : text)
+            if (c >= '0' && c <= '9') digits += c;
+            else if (c != ' ') return;
+        if (digits.empty()) return;
+        const int n = digits.size() > 4 ? most : std::clamp(std::stoi(digits), 1, most);
+        m_.host_.setPreference(pref, std::to_string(n));
+        setSleep(titles ? Sleep::Titles : Sleep::Minutes, n);
+    });
 }
 
 // The timer's end: the playback fades out, then stops.
@@ -1712,12 +1989,13 @@ void PlayerView::dragOut() {
 
 bool PlayerView::mediaKey(int code) {
     switch (code) {
-    case gemui::KeyEvent::kMediaPlay:
+    case gemui::KeyEvent::kMediaPlay:  // Play/Pause: what plays held, what Pause held taken up
+        if (panel_.pause()) return true;
         if (!list_.empty()) playList();
         else panel_.press("Play");
         return true;
     case gemui::KeyEvent::kMediaStop:
-        if (m_.host_.ymPlayer().playing) m_.host_.ymPlay(false);
+        if (m_.host_.ymPlayer().playing || panel_.paused()) panel_.stop();  // back to its start
         return true;
     case gemui::KeyEvent::kMediaNext: step(1); return true;
     case gemui::KeyEvent::kMediaPrevious: step(-1); return true;
@@ -1760,7 +2038,33 @@ void PlayerView::addTo(gemui::Widget& parent) {
         parent.add(*w);
 }
 
+gemui::MenuItem PlayerView::onTopItem() {
+    gemui::MenuItem m;
+    m.label = "Always on top";
+    m.checkable = true;
+    m.marked = m_.host_.prefOn(kOnTopPref, false);
+    m.tip = "Mini view: the window kept over the other windows";
+    if (!m_.host_.canStayOnTop()) {
+        m.disabled = true;
+        m.why = "The host's window: its own settings keep it on top or not";
+    }
+    m.pick = [this] {
+        m_.host_.setPreference(kOnTopPref, m_.host_.prefOn(kOnTopPref, false) ? "0" : "1");
+        sendOnTop(onTopWanted());
+    };
+    return m;
+}
+
+bool PlayerView::onTopWanted() const { return active_ && panel_.mini() && m_.host_.prefOn(kOnTopPref, false); }
+
+void PlayerView::sendOnTop(bool on) {
+    if (int(on) == onTopSent_ || !m_.host_.canStayOnTop()) return;  // no window yet: at a later poll
+    onTopSent_ = int(on);
+    m_.host_.setOnTop(on);
+}
+
 void PlayerView::setActive(bool on) {
+    sendOnTop(on && panel_.mini() && m_.host_.prefOn(kOnTopPref, false));  // in Mini only
     if (on == active_) return;
     for (gemui::Widget* w : widgets()) w->setVisible(on);
     if (on) load();
@@ -1772,6 +2076,11 @@ void PlayerView::setActive(bool on) {
     if (!on) {
         mute_ = solo_ = 0;
         psgMute_ = psgSolo_ = trackMute_ = trackSolo_ = 0;
+        // Normalize is the view's (review): the YM Player window of the Studio and the Information box
+        // play at 0 dB, as Volume at 100 %; the gain is sent again when the view comes back.
+        normGain_ = 1.0f;
+        normSig_.reset();
+        m_.host_.ymNormalize(1.0f);
     }
     sendVoices();
     if (on) refreshList();
@@ -1782,6 +2091,9 @@ void PlayerView::setActive(bool on) {
 // malformed lines are skipped.
 void PlayerView::load() {
     list_ = splitLines(m_.host_.preference(kListPref, ""));
+    added_ = splitLines(m_.host_.preference(kAddedPref, ""));
+    lastSort_ = std::clamp(std::atoi(m_.host_.preference(kSortPref, "-1").c_str()), -2, 5);  // -2: none
+    keepAdded();
     folded_.clear();
     for (std::string& p : splitLines(m_.host_.preference(kFoldedPref, ""))) folded_.insert(std::move(p));
     removed_.clear();
@@ -1798,19 +2110,46 @@ void PlayerView::load() {
         }
         if (!subs.empty()) removed_[line.substr(0, tab)] = std::move(subs);
     }
+    // The titles' Loops: "path<TAB>subsong<TAB>passes", subsong 0 for a file of one title.
+    loops_.clear();
+    for (const std::string& line : splitLines(m_.host_.preference(kLoopsPref, ""))) {
+        const size_t t2 = line.rfind('\t');
+        if (t2 == std::string::npos || t2 == 0) continue;
+        const size_t t1 = line.rfind('\t', t2 - 1);
+        if (t1 == std::string::npos || t1 == 0) continue;
+        const int k = std::atoi(line.substr(t1 + 1, t2 - t1 - 1).c_str()), n = std::atoi(line.substr(t2 + 1).c_str());
+        if (k < 0 || k > 256 || n < 0 || n > 8) continue;
+        const std::string path = line.substr(0, t1);
+        loops_[k == 0 ? path : path + '\t' + std::to_string(k)] = n;
+    }
     random_ = m_.host_.prefOn(kRandomPref, false);
     regChannel_ = std::clamp(std::atoi(m_.host_.preference(kRegVoicePref, "0").c_str()), 0, 2);
     meters_.setChosen(regChannel_);
     scopeDma_ = m_.host_.prefOn(kScopeDmaPref, false);
     meters_.setDmaChosen(scopeDma_);
     played_.clear();
+    roundFirst_.clear();
     for (std::string& p : splitLines(m_.host_.preference(kPlayedPref, "")))
         if (hasFile(filePath(p))) played_.push_back(std::move(p));
+    if (std::string r = m_.host_.preference(kRoundPref, "");
+        std::find(played_.begin(), played_.end(), r) != played_.end())
+        roundFirst_ = std::move(r);
     const std::optional<double> at = gemui::typedNumber(m_.host_.preference(kListAtPref, "-1"));
     at_ = at ? int(std::lround(*at)) : -1;
     if (at_ < 0 || at_ >= int(list_.size())) at_ = -1;
-    xfade_ = std::clamp(std::atoi(m_.host_.preference(kXfadePref, "0").c_str()), 0, kMaxCrossfade);
+    // No fade: the slider from 1 s; a 0 s kept from before is No fade, the slider at its default.
+    const int savedFade = std::atoi(m_.host_.preference(kXfadePref, "0").c_str());
+    xfade_ = savedFade < 1 ? kDefaultFade : std::min(savedFade, kMaxCrossfade);
     xfadeSl_.setValue(xfade_);
+    // Normalize's measures: "<path>[\t<subsong>]\t<LUFS>\t<peak>", the two numbers last.
+    for (const std::string& line : splitLines(m_.host_.preference(kLoudnessCachePref, ""))) {
+        const size_t b = line.rfind('\t');
+        const size_t a = b == std::string::npos || b == 0 ? std::string::npos : line.rfind('\t', b - 1);
+        if (a == std::string::npos || a == 0) continue;
+        const std::optional<double> lufs = gemui::typedNumber(line.substr(a + 1, b - a - 1));
+        const std::optional<double> peak = gemui::typedNumber(line.substr(b + 1));
+        if (lufs && peak) loud_[line.substr(0, a)] = {float(*lufs), float(*peak)};
+    }
     // What is known of the files, read again only when it is not there: a line per file, its
     // fields separated by tabs (path, subsongs, default subsong, lengths separated by spaces, title, author, the name
     // of each subsong).
@@ -1829,8 +2168,14 @@ void PlayerView::load() {
         for (size_t from = 0; from < f[3].size();) {
             const size_t sp = f[3].find(' ', from);
             const std::string n = f[3].substr(from, sp == std::string::npos ? sp : sp - from);
-            const std::optional<double> v = gemui::typedNumber(n);
+            const size_t at = n.find('@');  // "length@again", what a loop plays again
+            const std::optional<double> v = gemui::typedNumber(n.substr(0, at));
             i.seconds.push_back(v && *v > 0 ? *v : 0);
+            if (at != std::string::npos)
+                if (const std::optional<double> a = gemui::typedNumber(n.substr(at + 1)); a && *a != 0) {
+                    i.again.resize(i.seconds.size());
+                    i.again.back() = *a > 0 ? *a : -1;  // -1: read, no loop (O1)
+                }
             if (sp == std::string::npos) break;
             from = sp + 1;
         }
@@ -1842,11 +2187,17 @@ void PlayerView::load() {
             i.names.resize(size_t(i.subsongs));
         }
         if (std::none_of(i.seconds.begin(), i.seconds.end(), [](double s) { return s > 0; })) recheck_.insert(f[0]);
+        // A YM dump kept without its loop: read again, for the playlist's length with Loop.
+        if (std::string e = f[0].size() > 3 ? f[0].substr(f[0].size() - 3) : std::string(); i.again.empty()) {
+            for (char& c : e) c = char(std::tolower(uint8_t(c)));
+            if (e == ".ym") recheck_.insert(f[0]);
+        }
         info_[f[0]] = std::move(i);
     }
     xfadev_.setText(std::to_string(xfade_) + " s");
-    fadeMode_ = m_.host_.prefOn(kFadeModePref, false) ? FadeMode::OutIn : FadeMode::Crossfade;
-    fadeBtn_.setText(kFadeModes[size_t(fadeMode_)]);
+    // Without a choice kept, Cross-fade when the seconds were kept (as earlier), else No fade.
+    const int mode = std::atoi(m_.host_.preference(kFadeModePref, savedFade < 1 ? "0" : "1").c_str());
+    setFadeMode(savedFade < 1 || mode < 0 || mode >= int(kFadeModes.size()) ? FadeMode::None : FadeMode(mode));
     // Stereo, favourites, Recent and History, Repeat
     stereo_ = Stereo(std::clamp(std::atoi(m_.host_.preference(kStereoPref, "0").c_str()), 0, 2));
     width_ = std::clamp(std::atoi(m_.host_.preference(kWidthPref, "100").c_str()), 0, 100);
@@ -1864,14 +2215,36 @@ void PlayerView::load() {
 void PlayerView::setFadeMode(FadeMode mode) {
     fadeMode_ = mode;
     fadeBtn_.setText(kFadeModes[size_t(mode)]);
-    m_.host_.setPreference(kFadeModePref, mode == FadeMode::OutIn ? "1" : "0");
+    m_.host_.setPreference(kFadeModePref, std::to_string(int(mode)));
+    // No fade: the slider and its value greyed, a clean cut from one title to the next.
+    xfadeSl_.setEnabled(mode != FadeMode::None);
+    xfadev_.setEnabled(mode != FadeMode::None);
+    // The value and its "s" greyed too (Indus, 24/12/2026 17:29: only the slider was): a dim field, 30 %, no input.
+    xfadev_.setDim(mode == FadeMode::None);
+}
+
+// The order added: the files gone left out, those new at the end in the list's order.
+void PlayerView::keepAdded() {
+    std::set<std::string> files;
+    for (const std::string& p : list_) files.insert(filePath(p));
+    std::vector<std::string> a;
+    std::set<std::string> in;
+    for (const std::string& f : added_)
+        if (files.count(f) && in.insert(f).second) a.push_back(f);
+    for (const std::string& p : list_)
+        if (in.insert(filePath(p)).second) a.push_back(filePath(p));
+    added_ = std::move(a);
 }
 
 void PlayerView::save() {
+    keepAdded();
     m_.host_.setPreference(kListPref, joined(list_));
+    m_.host_.setPreference(kAddedPref, joined(added_));
+    m_.host_.setPreference(kSortPref, std::to_string(lastSort_));
     m_.host_.setPreference(kListAtPref, std::to_string(at_));
     m_.host_.setPreference(kRandomPref, random_ ? "1" : "0");
     m_.host_.setPreference(kPlayedPref, joined(played_));
+    m_.host_.setPreference(kRoundPref, roundFirst_);
     std::vector<std::string> folded;
     for (const std::string& p : list_)
         if (folded_.count(p)) folded.push_back(p);
@@ -1889,6 +2262,25 @@ void PlayerView::save() {
         ++it;
     }
     m_.host_.setPreference(kRemovedPref, joined(removed));
+    // The Loops of the files still there; those of a file gone are forgotten.
+    std::set<std::string> paths;  // built only when a title has Loops of its own (review of 23/12/2026, O1)
+    if (!loops_.empty())
+        for (const std::string& e : list_) paths.insert(filePath(e));
+    std::vector<std::string> loops;
+    for (auto it = loops_.begin(); it != loops_.end();) {
+        const size_t tab = it->first.rfind('\t');
+        const bool sub = tab != std::string::npos && tab > 0 && it->first.find_first_not_of("0123456789", tab + 1) ==
+                                                                    std::string::npos;
+        const std::string path = sub ? it->first.substr(0, tab) : it->first;
+        if (!paths.count(path)) {
+            it = loops_.erase(it);
+            continue;
+        }
+        loops.push_back(path + '\t' + (sub ? it->first.substr(tab + 1) : std::string("0")) + '\t' +
+                        std::to_string(it->second));
+        ++it;
+    }
+    m_.host_.setPreference(kLoopsPref, joined(loops));
 }
 
 void PlayerView::saveInfo() {
@@ -1909,6 +2301,10 @@ void PlayerView::saveInfo() {
             // The decimal point whatever the locale.
             std::snprintf(num, sizeof num, "%s", gemui::formatDecimal("%.3f", i.seconds[k]).c_str());
             all += (k ? " " : "") + std::string(num);
+            if (k < i.again.size() && i.again[k] > 0)  // what a loop plays again
+                all += "@" + gemui::formatDecimal("%.3f", i.again[k]);
+            else if (k < i.again.size() && i.again[k] < 0)  // read, no loop: not read again (O1)
+                all += "@-1";
         }
         all += "\t" + i.title + "\t" + i.author;  // without tab nor line break (TuneInfo.h)
         for (const std::string& n : i.names) all += "\t" + n;
@@ -2055,6 +2451,7 @@ void PlayerView::selectAll() {
 }
 
 void PlayerView::refreshList(const Picked* keep) {
+    ++listGen_;
     // The selection, on the same files and subsongs after the change.
     const Picked before = keep ? *keep : picked();
     // A line per file, then one per subsong when it has several, with their lengths, the author and
@@ -2106,9 +2503,7 @@ void PlayerView::refreshList(const Picked* keep) {
     box_.setItems(std::move(names), std::move(times), std::move(shifted), std::move(translated));
     box_.setFolds(std::move(folds));
     box_.setStars(std::move(stars));
-    // The length of the whole list after its legend (Indus, 05/11/2026 09:15), "+" when some are not known.
-    const std::string total = totalText();
-    listFs_.setHint(total.empty() ? std::string() : "(" + total + ")");
+    showLoops();  // with the length of the whole list
     const auto lineAt = [this](const std::pair<std::string, int>& k) {
         // The entry itself, else the entry of the subsong, else the file's (a list sorted by Duration (subsongs) or
         // again by another key).
@@ -2134,13 +2529,14 @@ void PlayerView::refreshList(const Picked* keep) {
         const auto it = at_ >= 0 ? std::find(played_.begin(), played_.end(), titleOf(at_, atSub_))
                                  : played_.end();
         back = it != played_.end() && it != played_.begin();
-        ahead = !titlesLeft().empty();
+        ahead = !titlesLeft().empty() || drawnAfter().entry >= 0;
     }
     // Repeat goes on past the last title.
     ahead = ahead || !queued_.empty() || (repeat_ && any && sleep_ != Sleep::List);
     prev_.setEnabled(back);
     next_.setEnabled(ahead);
     panel_.setNextFile(ahead);
+    panel_.setPrevFile(back);  // Mini's
     randomBtn_.setOn(random_);
     randomBtn_.setEnabled(any);
     repeatBtn_.setOn(repeat_);
@@ -2153,7 +2549,7 @@ void PlayerView::showListPlay() {
     if (now == listPlayShown_) return;
     listPlayShown_ = now;
     listPlay_.setEnabled(now != 2);
-    listPlay_.setOn(now == 1);
+    listPlay_.setOn(false);  // Stop while the list plays, never pressed
     listPlay_.setIcon(now == 1 ? &icons::kBigStop.bitmap() : &icons::kBigPlay.bitmap());
     listPlay_.setTip(now == 1 ? "Stop the playlist"
                               : "Play the playlist: the file where it stopped, else the line selected, then the next "
@@ -2193,8 +2589,9 @@ void PlayerView::feedScope(Scope& scope, const plugin::EngineStatus& t) {
 
 void PlayerView::playList() {
     const Host::YmPlayer y = m_.host_.ymPlayer();
-    if (listMode_ && y.playing) {  // Stop
+    if (listMode_ && y.playing) {  // Stop: the title back to its start, as the Song's
         m_.host_.ymPlay(false);
+        m_.host_.ymSeek(0);
         showListPlay();
         return;
     }
@@ -2223,6 +2620,8 @@ void PlayerView::playList() {
 void PlayerView::setRandom(bool on) {
     random_ = on;
     played_.clear();
+    roundFirst_.clear();
+    drawn_ = {-1, 0};
     if (on) {
         // The file playing counts as played; none playing, one plays at once.
         if (m_.host_.ymPlayer().playing && at_ >= 0) {
@@ -2240,7 +2639,12 @@ PlayerView::Title PlayerView::nextEntry() {
     if (!queued_.empty())
         if (const auto it = std::find(list_.begin(), list_.end(), queued_); it != list_.end())
             return {int(it - list_.begin()), 0};
-    if (random_) return nextRandom();
+    if (random_) {
+        // Back through the titles played with Previous (Indus, 24/12/2026 11:10): forward again in the order
+        // they were drawn, then new draws after the last.
+        if (const Title t = drawnAfter(); t.entry >= 0) return t;
+        return nextRandom();
+    }
     if (list_.empty()) return {};
     // The next entry shown; after the last, the first with Repeat (not when the sleep timer waits for the end
     // of the playlist).
@@ -2261,8 +2665,14 @@ std::string PlayerView::titleKey(const std::string& path, int subsong) {
 }
 
 // Every subsong kept of a file of several is a title of its own (Indus, 05/11/2026 12:59), drawn as a file is.
+// Those of the round alone: the title before it, kept for Previous, is drawn again in it.
 std::vector<PlayerView::Title> PlayerView::titlesLeft() const {
-    const std::set<std::string> done(played_.begin(), played_.end());
+    auto first = roundFirst_.empty() ? played_.begin() : std::find(played_.begin(), played_.end(), roundFirst_);
+    if (first == played_.end()) first = played_.begin();
+    return titlesBut(std::set<std::string>(first, played_.end()));
+}
+
+std::vector<PlayerView::Title> PlayerView::titlesBut(const std::set<std::string>& done) const {
     std::vector<Title> left;
     for (int i = 0; i < int(list_.size()); ++i) {
         const int n = subsongsOf(i);
@@ -2273,28 +2683,139 @@ std::vector<PlayerView::Title> PlayerView::titlesLeft() const {
     return left;
 }
 
-PlayerView::Title PlayerView::nextRandom() {
-    std::vector<Title> left = titlesLeft();
-    // Repeat: every title drawn again, the one playing last.
-    if (left.empty() && repeat_ && sleep_ != Sleep::List && !list_.empty()) {
-        const std::string playing = at_ >= 0 ? titleOf(at_, atSub_) : std::string();
-        played_.clear();
-        if (!playing.empty()) played_.push_back(playing);
-        left = titlesLeft();
-        if (left.empty()) {
-            played_.clear();
-            left = titlesLeft();
-        }
+PlayerView::Title PlayerView::drawnAfter() const {
+    if (at_ < 0) return {-1, 0};
+    auto it = std::find(played_.begin(), played_.end(), titleOf(at_, atSub_));
+    if (it == played_.end()) return {-1, 0};
+    for (++it; it != played_.end(); ++it) {
+        const size_t tab = it->rfind('\t');
+        const int k = tab == std::string::npos ? 1 : std::atoi(it->c_str() + tab + 1);
+        const int e = entryOf(it->substr(0, tab), k);
+        if (e >= 0 && (subsongsOf(e) > 1 ? titleShown(e, k) : entryShown(e))) return {e, k};
     }
-    if (left.empty()) return {};
+    return {-1, 0};
+}
+
+// Repeat: every title drawn again, the one playing last; the new round starts once its first title plays
+// (markPlayed), no longer as it is drawn: the next title is drawn ahead for the Next line and a gapless start,
+// which started the round a title early (Indus, 26/12/2026 18:46-18:47).
+PlayerView::Title PlayerView::nextRandom() { return drawnNext(); }
+
+PlayerView::Title PlayerView::drawnNext() {
+    std::vector<Title> left = titlesLeft();
+    const bool round = left.empty() && repeat_ && sleep_ != Sleep::List && !list_.empty();
+    if (round) {
+        // A new round: every title kept again, the one playing last (alone, it plays again).
+        if (at_ >= 0) left = titlesBut({titleOf(at_, atSub_)});
+        if (left.empty()) left = titlesBut({});
+    }
+    drawnRound_ = round;
+    const auto same = [](const Title& a, const Title& b) { return a.entry == b.entry && a.subsong == b.subsong; };
+    if (drawn_.entry >= 0 && std::any_of(left.begin(), left.end(), [&](const Title& c) { return same(c, drawn_); }))
+        return drawn_;
+    if (left.empty()) return drawn_ = {-1, 0};
     std::uniform_int_distribution<size_t> pick(0, left.size() - 1);
-    return left[pick(rng_)];
+    return drawn_ = left[pick(rng_)];
+}
+
+PlayerView::Title PlayerView::peekNext() {
+    if (!queued_.empty())
+        if (const auto it = std::find(list_.begin(), list_.end(), queued_); it != list_.end())
+            return {int(it - list_.begin()), 0};
+    if (random_) {
+        if (const Title t = drawnAfter(); t.entry >= 0) return t;
+        return drawnNext();
+    }
+    return nextEntry();
+}
+
+std::string PlayerView::titleText(int entry, int subsong) const {
+    const std::string path = filePath(list_[size_t(entry)]);
+    const TuneInfo* i = infoOf(path);
+    const int n = subsongsOf(entry);
+    const int k = subsong > 0 ? subsong : firstSubsong(entry);
+    std::string number;
+    if (n > 1) {
+        const bool named = i && k >= 1 && size_t(k) <= i->names.size() && !i->names[size_t(k - 1)].empty();
+        number = named ? " - " + i->names[size_t(k - 1)] : " #" + std::to_string(k);
+    }
+    const std::string title = i ? i->title : std::string(), author = i ? i->author : std::string();
+    const std::string head = (title.empty() ? baseName(path) : title) + number;
+    return author.empty() ? head : head + " - " + author;
+}
+
+void PlayerView::showNextLine(bool inList, int after) {
+    // In every view of the Player (Indus, 25/12/2026 18:44), the place in the playlist in Mini alone (the
+    // PLAYLIST legend shows it in the others).
+    if (!inList || list_.empty()) {
+        nextKey_.clear();
+        panel_.setListPos({});
+        return panel_.setNextLine({});
+    }
+    // Made again only when what it depends on changes (review of 25/12/2026, O1: every title left, at each tick).
+    const auto key = [&] {
+        return std::to_string(at_) + ',' + std::to_string(atSub_) + ',' + std::to_string(after) + ',' +
+               std::to_string(int(random_)) + std::to_string(int(repeat_)) + std::to_string(int(sleep_)) +
+               std::to_string(int(sleepLast())) + ',' +  // the last of N titles (review of 26/12/2026)
+               std::to_string(played_.size()) + ',' + std::to_string(drawn_.entry) + ',' + std::to_string(drawn_.subsong) +
+               ',' + std::to_string(listGen_) + ',' + std::to_string(info_.size()) + ',' + queued_ +
+               (panel_.mini() ? "m" : "");
+    };
+    if (key() == nextKey_) return;
+    // The place of the title in the playlist (Indus, 25/12/2026 16:05-16:13), as the PLAYLIST legend counts.
+    const std::string counter = counterText();
+    panel_.setListPos(!panel_.mini() || counter.empty() || counter[0] == '-' ? std::string() : "(" + counter + ")");
+    // The sleep timer at the end of this title (review of 25/12/2026): nothing plays after it.
+    if (sleepLast()) {
+        nextKey_ = key();
+        return panel_.setNextLine(gemui::uiString("Next: end of playlist"));
+    }
+    const Title t = after > 0 && queued_.empty() ? Title{at_, after} : peekNext();
+    nextKey_ = key();  // drawn_ as peekNext left it
+    if (t.entry < 0 || t.entry >= int(list_.size()))
+        return panel_.setNextLine(gemui::uiString("Next: end of playlist"));
+    panel_.setNextLine(gemui::uiString("Next:") + " " + titleText(t.entry, t.subsong));
+}
+
+std::pair<uint64_t, uint32_t> PlayerView::passShape() const {
+    const bool whole = panel_.exportSettings().fromStart || lastLoopFrame_ == 0 || lastLoopFrame_ >= lastFrames_;
+    return {std::max<uint64_t>(1, whole ? lastFrames_ : lastFrames_ - lastLoopFrame_), whole ? 0u : lastLoopFrame_};
+}
+
+void PlayerView::goToPass(int pass) {
+    if (lastFrames_ == 0 || pass < 1) return;
+    const auto [again, from] = passShape();  // (where a pass after the first begins in the tune)
+    uint32_t frame = std::min(lastPos_, lastFrames_ - 1);
+    if (pass == 1) {
+        passBase_ = passFloor_ = 0;
+    } else {
+        frame = std::max(frame, from);  // the intro is played by the first pass only
+        passFloor_ = lastFrames_ + uint64_t(pass - 2) * again;
+        passBase_ = passFloor_ - from;
+    }
+    seekTo_ = frame;
+    m_.host_.ymSeek(frame);
 }
 
 void PlayerView::markPlayed(int index, int subsong) {
     if (!random_ || index < 0 || index >= int(list_.size())) return;
     const std::string k = titleOf(index, subsong > 0 ? subsong : firstSubsong(index));
-    if (std::find(played_.begin(), played_.end(), k) == played_.end()) played_.push_back(k);
+    const auto first = roundFirst_.empty() ? played_.begin() : std::find(played_.begin(), played_.end(), roundFirst_);
+    const auto was = std::find(played_.begin(), played_.end(), k);
+    if (was == played_.end()) return played_.push_back(k);
+    if (first != played_.end() && was < first) {  // the title before the round, drawn in it: of this round now
+        played_.erase(was);
+        return played_.push_back(k);
+    }
+    // The title drawn for a new round (Repeat) played: the round starts with it, after the title before it (Previous
+    // goes back to it); any other title played again is one gone back to (Previous).
+    if (!drawnRound_ || drawn_.entry != index || titleOf(drawn_.entry, drawn_.subsong) != k || !titlesLeft().empty()) return;
+    drawnRound_ = false;
+    const std::string before = played_.empty() || played_.back() == k ? std::string() : played_.back();
+    played_.clear();
+    if (!before.empty()) played_.push_back(before);
+    played_.push_back(k);
+    roundFirst_ = k;
 }
 
 bool PlayerView::playable(std::string_view path) {
@@ -2305,7 +2826,8 @@ bool PlayerView::playable(std::string_view path) {
     return std::find(kPlayable.begin(), kPlayable.end(), ext) != kPlayable.end();
 }
 
-void PlayerView::addFiles(const std::vector<std::string>& paths, bool play, const Removed* removed) {
+void PlayerView::addFiles(const std::vector<std::string>& paths, bool play, const Removed* removed,
+                          const Loops* loops) {
     int first = -1;
     ListState before = state();
     for (const std::string& p : paths) {
@@ -2320,7 +2842,11 @@ void PlayerView::addFiles(const std::vector<std::string>& paths, bool play, cons
         }
         if (first < 0) first = index;
     }
-    if (list_ != before.list) remember(std::move(before));
+    if (loops)  // a playlist file's Loops, over those the files had
+        for (const auto& [k, n] : *loops) loops_[k] = n;
+    // Added at the end of a sorted list: no sort ticked (review of 23/12/2026, N1); None stays true.
+    if (lastSort_ >= 0 && list_.size() != before.list.size()) lastSort_ = -2;
+    if (list_ != before.list || loops_ != before.loops) remember(std::move(before));
     save();
     refreshList();
     // The first one plays, unless a tune plays (adding does not cut it).
@@ -2337,6 +2863,14 @@ bool PlayerView::folderFiles(const std::string& folder, std::vector<std::string>
         todo.pop_back();
         for (const std::string& file : m_.host_.filesInFolder(f)) {
             if (!playable(file)) continue;
+            // A.bin of a folder: kept only if it is a Replay BIN, the extension of many other files (review, E2).
+            std::string e = file.size() >= 4 ? file.substr(file.size() - 4) : std::string();
+            for (char& c : e) c = char(std::tolower(uint8_t(c)));
+            if (e == ".bin") {
+                const std::optional<std::string> d = m_.host_.readFile(file, kReplayBinMaxBytes);
+                if (!d || plugin::replayBinModule({reinterpret_cast<const uint8_t*>(d->data()), d->size()}).empty())
+                    continue;
+            }
             if (out.size() - start == kFolderMaxFiles) return false;
             out.push_back(file);
         }
@@ -2346,15 +2880,15 @@ bool PlayerView::folderFiles(const std::string& folder, std::vector<std::string>
     return true;
 }
 
-std::vector<std::string> PlayerView::expand(const std::vector<std::string>& paths, Removed* removed,
-                                            bool* capped) const {
+std::vector<std::string> PlayerView::expand(const std::vector<std::string>& paths, Removed* removed, bool* capped,
+                                            Loops* loops) const {
     std::vector<std::string> out;
     for (const std::string& p : paths) {
         if (playable(p)) {
             out.push_back(p);
         } else if (isPlaylist(p)) {  // its entries
             if (const std::optional<std::string> text = m_.host_.readFile(p, kM3uMaxBytes))
-                for (const std::string& f : readM3u(*text, folderOf(p), removed))
+                for (const std::string& f : readM3u(*text, folderOf(p), removed, loops))
                     if (playable(f)) out.push_back(f);
         } else if (!folderFiles(p, out) && capped) {
             *capped = true;
@@ -2430,6 +2964,13 @@ gemui::MenuItem PlayerView::playlistMenu() {
     list.pick = [this] { choosePlaylist(true); };
     add.sub.push_back(std::move(list));
     std::vector<gemui::MenuItem> rest = listMenu();
+    // Mini (Indus, 25/12/2026 10:40): the list unseen, nothing added nor saved; Load..., Recent files, History.
+    if (panel_.mini()) {  // by their names (review of 25/12/2026, S1)
+        for (gemui::MenuItem& it : rest)
+            if (it.separator || it.label == "Load..." || it.label == "Recent files" || it.label == "History")
+                m.sub.push_back(std::move(it));
+        return m;
+    }
     m.sub.push_back(std::move(add));
     m.sub.push_back(std::move(rest[0]));  // Load...
     m.sub.push_back(std::move(rest[2]));  // Save
@@ -2509,11 +3050,13 @@ bool PlayerView::onlyPlaylists(const std::vector<std::string>& paths) {
     return !paths.empty() && std::all_of(paths.begin(), paths.end(), [](const std::string& p) { return isPlaylist(p); });
 }
 
-std::vector<std::string> PlayerView::readM3u(std::string_view text, const std::string& folder, Removed* removed) {
+std::vector<std::string> PlayerView::readM3u(std::string_view text, const std::string& folder, Removed* removed,
+                                             Loops* loops) {
     if (text.substr(0, 3) == "\xEF\xBB\xBF") text.remove_prefix(3);  // UTF-8 byte order mark
     std::vector<std::string> out;
     std::set<int> pending;  // the subsongs removed of the next file
     std::string only;       // the subsongs of the next entry, when it has some of them
+    std::map<int, int> loopsNext;  // the Loops of the next file, subsong = passes
     while (!text.empty()) {
         const size_t end = text.find_first_of("\r\n");
         std::string line(text.substr(0, end));
@@ -2522,7 +3065,19 @@ std::vector<std::string> PlayerView::readM3u(std::string_view text, const std::s
         const size_t start = line.find_first_not_of(" \t");
         if (start == std::string::npos) continue;
         if (line[start] == '#') {
-            if (line.compare(start, std::strlen(kM3uSubsong), kM3uSubsong) == 0) {
+            if (line.compare(start, std::strlen(kM3uLoops), kM3uLoops) == 0) {
+                loopsNext.clear();
+                for (size_t from = start + std::strlen(kM3uLoops); from < line.size();) {
+                    const size_t comma = line.find(',', from);
+                    const std::string kv = line.substr(from, comma == std::string::npos ? comma : comma - from);
+                    if (const size_t eq = kv.find('='); eq != std::string::npos) {
+                        const int k = std::atoi(kv.substr(0, eq).c_str()), n = std::atoi(kv.substr(eq + 1).c_str());
+                        if (k >= 0 && k <= 256 && n >= 0 && n <= 8) loopsNext[k] = n;
+                    }
+                    if (comma == std::string::npos) break;
+                    from = comma + 1;
+                }
+            } else if (line.compare(start, std::strlen(kM3uSubsong), kM3uSubsong) == 0) {
                 only = entryText("", entrySubsongs("\t" + line.substr(start + std::strlen(kM3uSubsong))));
             } else if (line.compare(start, std::strlen(kM3uRemoved), kM3uRemoved) == 0) {
                 pending.clear();
@@ -2559,6 +3114,9 @@ std::vector<std::string> PlayerView::readM3u(std::string_view text, const std::s
             const char sep = folder.find('\\') != std::string::npos && folder.find('/') == std::string::npos ? '\\' : '/';
             line = folder + sep + line;
         }
+        if (loops)
+            for (const auto& [k, n] : loopsNext) (*loops)[k == 0 ? line : line + '\t' + std::to_string(k)] = n;
+        loopsNext.clear();
         line += only;
         if (removed && !pending.empty()) (*removed)[line] = pending;
         pending.clear();
@@ -2568,13 +3126,30 @@ std::vector<std::string> PlayerView::readM3u(std::string_view text, const std::s
     return out;
 }
 
-std::string PlayerView::m3uText() const {
+std::string PlayerView::m3uText() const { return m3uOf(list_, removed_, loops_); }
+
+// Also the command line's --playlist-out: the same file as the Player's Save playlist.
+std::string PlayerView::m3uOf(const std::vector<std::string>& list, const Removed& removed, const Loops& loops) {
     std::string text = "#EXTM3U\n";
-    for (const std::string& p : list_) {
-        if (const std::set<int>* r = removedSubsongs(p)) {  // its removed subsongs kept in the file
+    std::set<std::string> looped;  // a file listed several times: its Loops line once (review of 23/12/2026, B4)
+    for (const std::string& p : list) {
+        const auto gone = removed.find(p);
+        if (gone != removed.end() && !gone->second.empty()) {  // its removed subsongs kept in the file
+            const std::set<int>* r = &gone->second;
             text += kM3uRemoved;
             for (auto it = r->begin(); it != r->end(); ++it) text += (it == r->begin() ? "" : ",") + std::to_string(*it);
             text += "\n";
+        }
+        // Its Loops: subsong=passes, 0 for a file of one title.
+        {
+            const std::string path = filePath(p);
+            std::string l;
+            if (const auto it = loops.find(path); it != loops.end()) l = "0=" + std::to_string(it->second);
+            for (auto it = loops.lower_bound(path + '\t'); it != loops.end() && it->first.compare(0, path.size() + 1,
+                                                                                              path + '\t') == 0;
+                 ++it)
+                l += (l.empty() ? "" : ",") + it->first.substr(path.size() + 1) + "=" + std::to_string(it->second);
+            if (!l.empty() && looped.insert(path).second) text += kM3uLoops + l + "\n";
         }
         // An entry of some subsongs: their line, then the file (other players play it whole).
         if (const std::vector<int> l = entrySubsongs(p); !l.empty())
@@ -2590,20 +3165,22 @@ bool PlayerView::openPlaylist(const std::string& path, bool add) {
     m_.host_.setPreference("playerM3u", path);
     std::vector<std::string> files;
     Removed removed;  // the subsongs the playlist file removes
-    for (const std::string& f : readM3u(*text, folderOf(path), &removed))
+    Loops loops;      // its Loops
+    for (const std::string& f : readM3u(*text, folderOf(path), &removed, &loops))
         if (playable(filePath(f)) && std::find(files.begin(), files.end(), f) == files.end()) files.push_back(f);
     // A playlist read never starts the player (Indus, 11/11/2026 04:17): Play, a double click or a drop of tunes
     // does.
     if (add) {
-        addFiles(files, false, &removed);
+        addFiles(files, false, &removed, &loops);
         return true;
     }
     m_.host_.setPreference(kListFilePref, path);  // Save writes it again
     // In the place of the list: the tune playing goes on (its entry kept if the playlist holds it), Random starts
     // again; nothing starts when no tune plays.
     played_.clear();
+    roundFirst_.clear();
     queued_.clear();
-    replaceList(std::move(files), {}, &removed);  // a new list: the subsongs it removes alone
+    replaceList(std::move(files), {}, &removed, &loops);  // a new list: the subsongs it removes alone
     m_.host_.setPreference(kListSavedPref, m3uText());  // as the file holds it
     return true;
 }
@@ -2619,11 +3196,19 @@ bool PlayerView::savePlaylist(const std::string& path) {
 
 void PlayerView::playEntry(int index, int subsong) {
     if (index < 0 || index >= int(list_.size())) return;
+    gap_ = {};  // the load drops what was queued
+    // The end of the fade out of the title before no longer ends this one (Indus, 24/12/2026 18:37, a title
+    // started during that fade, by a click, was cut a few seconds later).
+    fadedOut_ = false;
+    fadeOutEnds_ = -1;
     at_ = index;
     if (list_[size_t(index)] == queued_) queued_.clear();
     listMode_ = true;  // the playlist goes on after it
     wasPlaying_ = false;
     atSub_ = subsong > 0 ? subsong : firstSubsong(index);
+    // Another subsong of the same file is a new title too (Indus, 24/12/2026 11:29): its end not taken from
+    // the last one's position, or its fade out came at once and Fade out/in left it silent.
+    sawStart_ = false;
     markPlayed(index, atSub_);
     save();
     refreshList();
@@ -2665,11 +3250,133 @@ void PlayerView::fold(int line) {
     box_.setSelected(lineOf(l.entry, 0));
 }
 
+// Normalize. The title played: its measure kept (or asked for, once per load), its gain sent.
+void PlayerView::updateNormalize(const Host::YmPlayer& y) {
+    const int mode = panel_.normalize();
+    const std::string& path = m_.host_.session().playFile;
+    const std::string key = y.loaded && !path.empty() ? titleKey(path, y.project ? 1 : y.subsong) : std::string();
+    if (!key.empty() && y.loudness == 2) {
+        const TitleLoudness l{y.lufs, y.peak};
+        auto it = loud_.find(key);
+        if (it == loud_.end() || it->second.lufs != l.lufs || it->second.peak != l.peak) {
+            loud_[key] = l;
+            if (hasFile(path)) saveLoudness();
+        }
+    }
+    const auto it = key.empty() ? loud_.end() : loud_.find(key);
+    if (mode != 0 && !key.empty() && it == loud_.end() && y.loudness == 0 &&
+        (y.loads != loudAsked_ || y.subsong != loudAskedSub_)) {
+        loudAsked_ = y.loads;
+        loudAskedSub_ = y.subsong;
+        m_.host_.ymMeasureLoudness();
+    }
+    // Worked out again only when the title, its measure, the mode or the target change (review, O4).
+    const int target = std::clamp(std::atoi(m_.host_.preference("playerLoudness", "-16").c_str()), -23, -11);
+    const int peakTarget = std::clamp(std::atoi(m_.host_.preference("playerPeakTarget", "-1").c_str()), -6, 6);
+    const TitleLoudness seen = it != loud_.end() ? it->second : TitleLoudness{};
+    auto sig = std::make_tuple(key, mode, target * 16 + peakTarget, y.loudness, seen.lufs, seen.peak);
+    if (normSig_ && *normSig_ == sig) return;
+    normSig_ = std::move(sig);
+    double db = 0;
+    std::string tip;
+    if (it != loud_.end()) {
+        const plugin::Loudness l{it->second.lufs, it->second.peak};
+        db = mode == 1 ? plugin::peakGain(l, peakTarget) : mode == 2 ? plugin::loudnessGain(l, target) : 0;
+        char b[160];
+        if (l.silent()) {
+            std::snprintf(b, sizeof b, "This title: silent, played as it is");
+        } else {
+            const double peakDb = 20.0 * std::log10(double(l.peak));
+            const bool capped = mode == 2 && db < target - double(l.lufs) - 0.05;
+            std::snprintf(b, sizeof b, "This title: level %s dB (LUFS), peak %s dB, gain %s dB%s",
+                          gemui::formatDecimal("%.1f", double(l.lufs)).c_str(),
+                          gemui::formatDecimal("%.1f", peakDb).c_str(), gemui::formatDecimal("%+.1f", db).c_str(),
+                          capped ? " (held by its peak or by +12 dB)" : "");
+        }
+        tip = b;
+    } else if (!key.empty() && mode != 0) {
+        tip = y.loudness == 1 ? "This title: measuring..." : "This title: not measured yet";
+    }
+    if (tip != normTip_) {
+        normTip_ = tip;
+        panel_.setNormalizeTip(tip);
+    }
+    const auto g = float(std::pow(10.0, db / 20.0));
+    if (g != normGain_) {
+        normGain_ = g;
+        m_.host_.ymNormalize(g);
+    }
+}
+
+void PlayerView::saveLoudness() {
+    std::string all;
+    for (const auto& [key, l] : loud_) {
+        const size_t tab = key.find('\t');
+        if (!hasFile(tab == std::string::npos ? key : key.substr(0, tab))) continue;  // the playlist's files only
+        all += (all.empty() ? "" : "\n") + key + "\t" + gemui::formatDecimal("%.2f", double(l.lufs)) + "\t" +
+               gemui::formatDecimal("%.6f", double(l.peak));
+    }
+    m_.host_.setPreference(kLoudnessCachePref, all);
+}
+
+// the playlist playing with a fade: Previous, Next and Begin fade as the end of a title does.
+bool PlayerView::fades() const {
+    return fadeSeconds() > 0 && listMode_ && at_ >= 0 && m_.host_.ymPlayer().playing;
+}
+
+void PlayerView::withFade(std::function<void()> jump) {
+    const double t = now();
+    rewinding_ = false;
+    // Pressed again during the fade: at once, the one heard cut (a fade out going on, full again by the load).
+    if (fadeEnds_ >= 0 && t < fadeEnds_) {
+        fadeEnds_ = -1;
+        pending_ = nullptr;
+        fadedOut_ = false;
+        jump();
+        return;
+    }
+    fadeEnds_ = -1;
+    pending_ = nullptr;
+    if (!fades()) {
+        jump();
+        return;
+    }
+    fadeEnds_ = t + double(xfade_);
+    if (fadeMode_ != FadeMode::Crossfade) {
+        // The one heard fades out; at the end of the fade (tick), the jump, the next one fading in (Fade out/in) or at
+        // full volume (Fade out).
+        m_.host_.ymFadeOut(double(xfade_));
+        pending_ = std::move(jump);
+        return;
+    }
+    m_.host_.ymCrossfade(double(xfade_));  // the next load over the one heard
+    jump();
+}
+
+void PlayerView::runPending() {
+    auto jump = std::exchange(pending_, nullptr);
+    fadedOut_ = false;
+    if (!jump) return;
+    if (fadeMode_ == FadeMode::OutIn) m_.host_.ymFadeIn(double(xfade_));
+    jump();
+}
+
+bool PlayerView::fadedRewind() {
+    if (!fades() && !(fadeEnds_ >= 0 && now() < fadeEnds_)) return false;
+    // Cross-fade: asked for, the panel's rewind takes it; pressed again during the fade: the panel rewinds at once.
+    withFade([] {});
+    rewinding_ = fadeEnds_ >= 0;  // a fade begun by it: a double click on Rewind fades to the previous file instead
+    if (!pending_) return false;
+    pending_ = [this] { m_.host_.ymRewind(); };  // Fade out/in: at the end of the fade, the title from silence
+    return true;
+}
+
 void PlayerView::step(int d) {
     if (list_.empty()) return;
     if (d > 0) {
         const Title t = nextEntry();
-        playEntry(t.entry, t.subsong);
+        if (t.entry < 0) return;
+        withFade([this, t] { playEntry(t.entry, t.subsong); });
         return;
     }
     if (random_) {
@@ -2680,14 +3387,15 @@ void PlayerView::step(int d) {
                 const size_t tab = key.rfind('\t');
                 const int k = tab == std::string::npos ? 1 : std::atoi(key.c_str() + tab + 1);
                 // The entry of the file holding that subsong.
-                if (const int back = entryOf(key.substr(0, tab), k); back >= 0) playEntry(back, k);
+                if (const int back = entryOf(key.substr(0, tab), k); back >= 0)
+                    withFade([this, back, k] { playEntry(back, k); });
             }
         }
         return;
     }
     int i = at_ < 0 ? 0 : std::clamp(at_ + d, 0, int(list_.size()) - 1);
     while (i > 0 && i != at_ && !entryShown(i)) --i;  // the previous entry shown
-    if (i != at_ && entryShown(i)) playEntry(i);
+    if (i != at_ && entryShown(i)) withFade([this, i] { playEntry(i); });
 }
 
 void PlayerView::askClear() {
@@ -2701,15 +3409,111 @@ void PlayerView::askClear() {
     });
 }
 
+// The rows of a title's Information: the English labels, each value translated where it is ours, the tags and
+// names as they are; a row the file says nothing of left out.
+std::vector<std::pair<std::string, std::string>> PlayerView::infoRows(int entry, int subsong) const {
+    std::vector<std::pair<std::string, std::string>> rows;
+    if (entry < 0 || entry >= int(list_.size())) return rows;
+    const std::string path = filePath(list_[size_t(entry)]);
+    const TuneInfo* info = infoOf(list_[size_t(entry)]);
+    const std::string name = path.substr(path.find_last_of("/\\") == std::string::npos ? 0 : path.find_last_of("/\\") + 1);
+    const std::optional<std::string> bytes = m_.host_.readFile(path, kProbeMaxBytes);
+    const TuneSheet sheet = bytes ? readTuneSheet(*bytes, name) : TuneSheet{};
+    const auto ui = [](const std::string& english) { return gemui::uiString(english); };
+    const auto add = [&rows](const char* label, std::string value) {
+        if (!value.empty()) rows.emplace_back(label, std::move(value));
+    };
+    add("Title:", info && !info->title.empty() ? info->title : name);
+    if (info) add("Author:", info->author);
+    add("Year:", sheet.year);
+    add("Ripper:", sheet.ripper);
+    add("Converter:", sheet.converter);
+    std::string format;
+    for (const std::string& part : sheet.format) format += (format.empty() ? "" : ", ") + ui(part);
+    add("Format:", format);
+    if (!sheet.replay.empty()) add("Replay:", ui(sheet.replay));
+    if (!sheet.machine.empty()) add("Machine:", ui(sheet.machine));
+    const int subsongs = info ? std::max(1, info->subsongs) : 1;
+    const bool minutes = lengthInMinutes(m_.host_);
+    const auto length = [minutes](double seconds) {
+        const std::string t = lengthText(seconds, minutes);
+        return t.empty() || minutes ? t : t + " s";
+    };
+    if (subsongs > 1 && subsong <= 0) {  // a file's line: its subsongs
+        add("Subsongs:", std::to_string(subsongs) + " (" + ui("default: " + std::to_string(info->defaultSubsong)) + ")");
+    } else {
+        const int k = subsongs > 1 ? subsong : 1;
+        if (subsongs > 1) {
+            std::string s = std::to_string(k) + "/" + std::to_string(subsongs);
+            if (size_t(k - 1) < info->names.size() && !info->names[size_t(k - 1)].empty())
+                s += ": " + info->names[size_t(k - 1)];
+            add("Subsong:", s);
+        }
+        const double seconds = info && size_t(k - 1) < info->seconds.size() ? info->seconds[size_t(k - 1)] : 0;
+        if (seconds > 0) {
+            std::string s = length(seconds);
+            const bool tagged = size_t(k - 1) < sheet.tagged.size() && sheet.tagged[size_t(k - 1)];
+            if (!tagged) s += " (" + ui("measured") + ")";
+            const double again = info && size_t(k - 1) < info->again.size() ? info->again[size_t(k - 1)] : 0;
+            if (again > 0 && again < seconds) s += ", " + ui("loop from " + length(seconds - again));
+            add("Length:", s);
+        } else {
+            add("Length:", ui("unknown"));
+        }
+        // Loops: the title's own, else Per title's; with Loop off, one pass.
+        const int key = subsongs > 1 ? k : 0;
+        const auto own = loops_.find(favKey(entry, key));
+        const int passes = own != loops_.end() ? own->second : panel_.perTitle();
+        std::string s = passes == 0 ? "x\u221e" : "x" + std::to_string(passes);
+        if (own == loops_.end()) s += " (" + ui("Per title") + ")";
+        if (!panel_.looping()) s = ui("1 pass (Loop off)");
+        add("Loops:", s);
+    }
+    add("File:", path);
+    return rows;
+}
+
+void PlayerView::showInfo(int entry, int subsong) {
+    const std::vector<std::pair<std::string, std::string>> rows = infoRows(entry, subsong);
+    if (rows.empty()) return;
+    gemui::Alert::Spec spec;
+    spec.lines = {{"Information"}};
+    for (const auto& [label, value] : rows) spec.pairs.push_back({label, value});
+    // Copy text (an action: the box stays open), then OK at the bottom right, as on the mock-up.
+    spec.buttons = {"Copy text", "OK"};
+    spec.actionButton = 0;
+    spec.cornerButton = 1;
+    spec.defaultButton = spec.escapeButton = 1;
+    spec.maxWidth = 760;
+    std::string text;
+    for (const auto& [label, value] : rows) text += gemui::uiString(label) + " " + value + "\n";
+    spec.action = [this, text](const std::string&) {
+        m_.host_.copyText(text);
+        return false;
+    };
+    gemui::Alert::open(m_.playerDesk(), std::move(spec));
+}
+
 void PlayerView::clear() {
     if (!list_.empty()) remember(state());
     m_.host_.setPreference(kListFilePref, "");  // a new list: Save asks for its file
     list_.clear();
     played_.clear();
+    roundFirst_.clear();
     queued_.clear();
     at_ = -1;
     save();
     refreshList();
+}
+
+// A tune with a subsong whose length is not known yet, and not known to have no loop.
+bool PlayerView::unknownLength(const TuneInfo& i) {
+    for (int k = 0; k < std::max(i.subsongs, 1); ++k) {
+        const double s = size_t(k) < i.seconds.size() ? i.seconds[size_t(k)] : 0;
+        const double a = size_t(k) < i.again.size() ? i.again[size_t(k)] : 0;
+        if (!(s > 0) && !(a < 0)) return true;
+    }
+    return false;
 }
 
 void PlayerView::probe() {
@@ -2736,6 +3540,7 @@ void PlayerView::probe() {
         if (!bytes) {
             noInfo_.insert(p);
         } else if (std::optional<TuneInfo> i = readTuneInfo(*bytes, baseName(p))) {
+            if (unknownLength(*i)) toMeasureSndh_.push_back(p);
             info_[p] = std::move(*i);
             changed = true;
         } else if (measurable(*bytes)) {
@@ -2775,6 +3580,54 @@ void PlayerView::probe() {
                            refreshList();
                        });
     }
+    // Then an SNDH's subsongs of unknown length, the same thread, one file at a time.
+    while (!measure_.running() && toMeasure_.empty() && !toMeasureSndh_.empty()) {
+        const std::string p = toMeasureSndh_.front();
+        toMeasureSndh_.erase(toMeasureSndh_.begin());
+        const auto known = info_.find(p);
+        if (!hasFile(p) || known == info_.end() || !unknownLength(known->second)) continue;
+        const std::optional<std::string> bytes = m_.host_.readFile(p, kProbeMaxBytes);
+        if (!bytes) continue;
+        const auto* data = reinterpret_cast<const uint8_t*>(bytes->data());
+        std::shared_ptr<const plugin::YmTune> tune = plugin::loadYmTune({data, bytes->size()}, baseName(p)).tune;
+        if (!tune || !tune->sndh) continue;
+        const TuneInfo before = known->second;
+        auto out = std::make_shared<TuneInfo>(before);
+        measured_ = p;
+        measure_.start(
+            [tune, out](const std::atomic<bool>& cancel) {
+                const int n = tune->subsongs();
+                out->seconds.resize(size_t(n), 0.0);
+                out->again.resize(size_t(n), 0.0);
+                for (int k = 1; k <= n && !cancel.load(std::memory_order_relaxed); ++k) {
+                    if (out->seconds[size_t(k - 1)] > 0 || out->again[size_t(k - 1)] < 0) continue;
+                    const uint32_t frames = plugin::measureTuneLength(*tune, k, &cancel);
+                    if (cancel.load(std::memory_order_relaxed)) return;
+                    const double rate = double(std::max(1, tune->frameRate(k)));
+                    if (frames == 0) {
+                        out->again[size_t(k - 1)] = -1;  // no loop in its first 10 minutes: not measured again
+                        continue;
+                    }
+                    const uint32_t loop = tune->measuredLoop(k);
+                    out->seconds[size_t(k - 1)] = double(frames) / rate;
+                    out->again[size_t(k - 1)] = loop > 0 && loop < frames ? double(frames - loop) / rate : 0.0;
+                }
+            },
+            [this, p, out] {
+                measured_.clear();
+                // A length the player learnt meanwhile (the title played) stays.
+                if (const TuneInfo* now = infoOf(p)) {
+                    for (size_t k = 0; k < now->seconds.size() && k < out->seconds.size(); ++k)
+                        if (now->seconds[k] > 0) {
+                            out->seconds[k] = now->seconds[k];
+                            if (k < now->again.size() && k < out->again.size()) out->again[k] = now->again[k];
+                        }
+                }
+                info_[p] = std::move(*out);
+                infoDirty_ = true;
+                refreshList();
+            });
+    }
     if (changed) {
         infoDirty_ = true;
         refreshList();
@@ -2787,7 +3640,14 @@ void PlayerView::poll() {
     recordTick();  // Record all's box, even with the view hidden
     if (!active_) return;
     panel_.poll();
+    sendOnTop(onTopWanted());  // Settings, Mini entered or left, or the window come
+    // History size made smaller in Settings: the oldest titles dropped.
+    if (const size_t most = size_t(historySize(m_.host_)); history_.size() > most) {
+        history_.resize(most);
+        m_.host_.setPreference(kHistoryPref, joined(history_));
+    }
     measure_.poll();
+    gapRead_.poll();  // review of 24/12/2026, O1
     probe();
     if (lengthInMinutes(m_.host_) != minutes_) refreshList();  // Settings > Duration
     panel_.setMinutes(minutes_);                                // and PLAYER's position
@@ -2799,6 +3659,7 @@ void PlayerView::poll() {
     for (const Host::YmPlayer::Psg& g : y.psgs) psgDma_.push_back(g.dmaTracks);
     meters_.setNow(std::move(y.now));
     meters_.setPsgs(std::move(y.psgs));
+    syncPsgButtons();
     // Every mute and solo cleared with a new title (Indus, 27/11/2026 16:52) or another voice mode; the title
     // compared field by field, kept only when it changes.
     // Any load counts, the same file loaded again too (Indus, 27/11/2026 18:19).
@@ -2817,6 +3678,7 @@ void PlayerView::poll() {
         sendVoices();
     }
     meters_.setState(y.regs, y.clock, y.loaded, y.playing, y.channels, y.digi);
+    updateNormalize(y);
     // the tooltip of the layout shown; Multi-PSG, the oscilloscope's DMA alone that of the PSG shown. Each
     // set again only when it changes.
     const char* tip = meters_.psgMode() ? kPsgTip : meters_.studio() ? kStudioTip : voicesTip_.c_str();
@@ -2832,7 +3694,7 @@ void PlayerView::poll() {
     }
     meters_.setChosenShown(m_.regsShown());  // the letter in reverse video only with the register monitor
     meters_.setTracks(y.dma);  // a module on the STE: its DMA tracks
-    meters_.setDma(m_.ste(), y.dmaLevel);  // the DMA row on the STE, VOICES taller
+    meters_.setDma(m_.playerSte(), y.dmaLevel);  // the DMA row on the STE, VOICES taller
     const bool many = meters_.psgMode() || meters_.studio();
     if (active() && (int(std::lround(meters_.box().h)) != meters_.height() || psgPrev_.visible() != meters_.psgMode() ||
                      stereoBtn_.visible() == many))
@@ -2887,6 +3749,18 @@ void PlayerView::poll() {
                     known = secs;
                     changed = true;
                 }
+                // What its loop plays again, as Per title counts it below: from the loop frame found.
+                const double again = y.loopFrame > 0 && y.loopFrame < y.frames
+                                         ? double(y.frames - y.loopFrame) / double(std::max(y.rate, 1))
+                                         : 0;
+                const size_t k = size_t(std::clamp(y.subsong, 1, subs) - 1);
+                // Without a loop, -1: known, the whole pass played again (O1).
+                const double known2 = again > 0 ? again : y.frames > 0 ? -1 : 0;
+                if (known2 != 0 && (k >= i.again.size() || std::abs(i.again[k] - known2) > 0.5)) {
+                    i.again.resize(size_t(subs));
+                    i.again[k] = known2;
+                    changed = true;
+                }
             }
             if (changed) {
                 saveInfo();
@@ -2895,22 +3769,43 @@ void PlayerView::poll() {
         }
     }
     // Recent files and History, the A-B loop, the sleep timer.
+    // A file of several subsongs: the subsong played alone, with its number, its first one too (Indus, 24/12/2026
+    // 18:50, the file's own title came before it); a title seen at two ticks in a row, not the file's default
+    // subsong the player holds for a tick after the load, before the one the playlist asked for.
     if (y.loaded && y.playing && !played.empty()) {
-        const std::string title = titleKey(played, y.subsongs > 1 ? y.subsong : 1);
-        if (title != lastTitle_) {
+        const std::string title = y.subsongs > 1 ? played + '\t' + std::to_string(std::max(1, y.subsong)) : played;
+        const bool seen = std::exchange(seenTitle_, title) == title;
+        // After N titles: one less as each title starts, the same one played again too (Repeat of one title:
+        // a new load; review of 26/12/2026).
+        if (std::string k = title + '\n' + std::to_string(y.loads); seen && k != startedKey_) {
+            startedKey_ = std::move(k);
+            if (sleep_ == Sleep::Titles && sleepTitles_ > 1) {
+                --sleepTitles_;
+                sleepBtn_.setText(sleepText());
+                refreshList();
+            }
+        }
+        if (seen && title != lastTitle_) {
             lastTitle_ = title;
             const auto front = [](std::vector<std::string>& v, const std::string& k, size_t most) {
                 v.erase(std::remove(v.begin(), v.end(), k), v.end());
                 v.insert(v.begin(), k);
                 if (v.size() > most) v.resize(most);
             };
-            front(history_, title, kHistoryMax);
+            front(history_, title, size_t(historySize(m_.host_)));
             front(recent_, played, kRecentMax);
             m_.host_.setPreference(kHistoryPref, joined(history_));
             m_.host_.setPreference(kRecentPref, joined(recent_));
         }
     }
-    if (sleep_ == Sleep::Minutes) {
+    // Pause: the minutes of Sleep held with the title.
+    if (sleep_ == Sleep::Minutes && panel_.paused()) {
+        if (sleepHeld_ < 0) sleepHeld_ = now();
+    } else if (sleepHeld_ >= 0) {
+        if (sleep_ == Sleep::Minutes) sleepAt_ += now() - sleepHeld_;
+        sleepHeld_ = -1;
+    }
+    if (sleep_ == Sleep::Minutes && sleepHeld_ < 0) {
         if (now() >= sleepAt_) sleepEnds();
         else if (const std::string t = sleepText(); t != sleepBtn_.text()) sleepBtn_.setText(t);
     }
@@ -2921,6 +3816,18 @@ void PlayerView::poll() {
         wasPlaying_ = false;
         return;
     }
+    // the jump of Previous, Next or Begin at the end of its fade out (or at the end of the title, sooner);
+    // Stop drops it.
+    if (pending_) {
+        if (!y.playing && !y.ended) {
+            pending_ = nullptr;
+            fadeEnds_ = -1;
+        } else if (now() >= fadeEnds_ || !y.playing) {
+            fadeEnds_ = -1;
+            runPending();
+            return;
+        }
+    }
     // Settings > Default length: a title of the playlist whose length is not known ends after it.
     const double rate = double(std::max(y.rate, 1));
     double length = double(y.frames) / rate;
@@ -2930,16 +3837,87 @@ void PlayerView::poll() {
         if (it != info_.end() && sub < it->second.seconds.size()) length = it->second.seconds[sub];
     }
     bool timedOut = false;
-    if (const int dl = defaultLength(m_.host_); dl > 0 && length <= 0 && listMode_ && holds && !y.loop) {
+    // Per title (Indus, 18/12/2026 13:32): with Loop, a title of the playlist plays its first pass then its
+    // loop until it has played through that many times, then the next one; ∞ (0) loops it as before. The A-B loop
+    // keeps it looping. A title of unknown length ends after Settings > Default length, as without Loop.
+    // A title's own Loops in its place.
+    if (loopsKey() != loopsShown_) showLoops();
+    const int perTitle = holds ? perTitleOf(at_, y.subsong) : panel_.perTitle();
+    const bool ends = !y.loop || perTitle > 0;
+    const bool counted = y.loop && perTitle > 0 && listMode_ && holds && y.frames > 0 && panel_.loopA() < 0;
+    double heard = double(y.position) / rate;
+    // The frames played, the passes before the slider's frame counted.
+    if (y.loads != passLoads_ || (seekTo_ < 0 && y.played + uint64_t(rate) < lastRaw_)) {
+        passLoads_ = y.loads;
+        passBase_ = passFloor_ = 0;
+        seekTo_ = -1;
+    }
+    if (seekTo_ >= 0 && std::abs(int64_t(y.played) - seekTo_) <= int64_t(2 * rate)) seekTo_ = -1;  // there
+    lastRaw_ = y.played;
+    const uint64_t frames = passBase_ ? std::max(y.played + passBase_, passFloor_) : y.played;
+    heardFrames_ = frames;
+    lastPos_ = y.position;
+    lastFrames_ = y.frames;
+    lastLoopFrame_ = y.loopFrame;
+    // The pass played, after the time (Indus, 19/12/2026 08:39, « Pass 2 / 3 »): counted as Per title counts
+    // it; "?" while the tune's length is measured; none when it cannot be (no loop found) or Per title does not count.
+    {
+        int pass = 0, of = 0;
+        if (y.loop && perTitle > 0 && listMode_ && holds && panel_.loopA() < 0) {
+            if (counted) {
+                const bool whole = panel_.exportSettings().fromStart || y.loopFrame == 0 || y.loopFrame >= y.frames;
+                const uint64_t again = std::max<uint64_t>(1, whole ? y.frames : y.frames - y.loopFrame);
+                const uint64_t n = frames < y.frames ? 1 : 2 + (frames - y.frames) / again;
+                pass = int(std::min<uint64_t>(n, uint64_t(perTitle)));
+                of = perTitle;
+            } else if (y.measure == 1) {
+                pass = -1;
+                of = perTitle;
+            }
+        }
+        panel_.setPass(pass, of);
+        // The length with its passes after the length (Indus, 24/12/2026 10:50 and 10:52): with Loop, 2 to 8
+        // passes; "..." while the tune is measured.
+        int64_t total = 0;
+        if (of >= 2 && counted) {
+            const bool whole = panel_.exportSettings().fromStart || y.loopFrame == 0 || y.loopFrame >= y.frames;
+            const uint64_t again = whole ? y.frames : y.frames - y.loopFrame;
+            total = int64_t(y.frames + uint64_t(of - 1) * again);
+        } else if (of >= 2 && pass < 0) {
+            total = -1;
+        }
+        panel_.setTotal(total, of);
+    }
+    if (counted) {
+        const bool whole = panel_.exportSettings().fromStart || y.loopFrame == 0 || y.loopFrame >= y.frames;
+        const uint64_t again = whole ? y.frames : y.frames - y.loopFrame;
+        const uint64_t limit = y.frames + uint64_t(perTitle - 1) * again;
+        if (y.loads != countLoads_) {
+            countLoads_ = y.loads;
+            countSawLow_ = false;
+        }
+        if (frames + uint64_t(rate) < limit) countSawLow_ = true;
+        length = double(limit) / rate;
+        heard = double(frames) / rate;
+        timedOut = y.playing && countSawLow_ && frames >= limit;
+    }
+    if (const int dl = defaultLength(m_.host_); dl > 0 && length <= 0 && listMode_ && holds && ends) {
         length = dl;
         timedOut = y.playing && double(y.position) / rate >= dl;
     }
+    // No fade without a gap: the title queued now plays, from the sample after the last one's end.
+    if (tookGap(y)) return;
+    // Fade out/in and Fade out (Indus, 24/12/2026 11:29-11:32): the fade out starts at the length the playlist
+    // knows of the title, which the player may not (an SNDH measured in the background, a module, a project); a title
+    // still playing once its fade out is over, silent, ends there, as at its end.
+    if (!fadedOut_) fadeOutEnds_ = -1;
+    if (fadeOutEnds_ >= 0 && y.playing && now() >= fadeOutEnds_) timedOut = true;
     // A tune or a project that stops at its end without Loop: the next entry plays, with Random one not played
     // yet; a file of several subsongs, its next subsong first. Stop leaves it there.
     const bool ended = (wasPlaying_ && !y.playing && y.loaded && y.ended) || timedOut;
     wasPlaying_ = y.playing;
-    // The sleep timer at the end of the title: it stops there.
-    if (ended && sleep_ == Sleep::Title) {
+    // The sleep timer at the end of the title, or of the last of N titles: it stops there.
+    if (ended && sleepLast()) {
         setSleep(Sleep::Off);
         if (y.playing) m_.host_.ymPlay(false);
         wasPlaying_ = false;
@@ -2953,8 +3931,16 @@ void PlayerView::poll() {
                           ? (filtered() ? shownSubsong(at_, y.subsong, y.subsongs) : nextSubsong(at_, y.subsong, y.subsongs))
                           : -1;
     const bool nextSub = after > 0 && queued_.empty();
+    // A tune played alone (PLAYER's Play) ended: nothing after it, After N titles is over (review of 26/12/2026, B4).
+    if (ended && !inList && !nextSub && sleep_ == Sleep::Titles) setSleep(Sleep::Off);
     if (ended && nextSub) {
+        // The next subsong after a fade out (Indus, 24/12/2026 18:37): the end of that fade no longer cuts it
+        // a few seconds in (the title before ended on its own before it, and the subsong after was taken for it);
+        // with Fade out/in, from silence, as the next file.
+        if (std::exchange(fadedOut_, false) && fadeMode_ == FadeMode::OutIn) m_.host_.ymFadeIn(double(xfade_));
+        fadeOutEnds_ = -1;
         atSub_ = after;
+        sawStart_ = false;
         m_.host_.ymSubsong(atSub_);
         m_.host_.ymPlay(true);
         wasPlaying_ = true;
@@ -2964,28 +3950,39 @@ void PlayerView::poll() {
     if (ended && inList) {
         const Title t = nextEntry();
         // Fade out/in: the next one from silence, after the tune faded out.
-        if (std::exchange(fadedOut_, false) && t.entry >= 0) m_.host_.ymFadeIn(double(xfade_));
-        if (t.entry < 0 && sleep_ == Sleep::List) setSleep(Sleep::Off);  // the end of the playlist
+        // Fade out: the next one at full volume, the load bringing the gain back.
+        if (std::exchange(fadedOut_, false) && t.entry >= 0 && fadeMode_ == FadeMode::OutIn)
+            m_.host_.ymFadeIn(double(xfade_));
+        if (t.entry < 0 && (sleep_ == Sleep::List || sleep_ == Sleep::Titles)) setSleep(Sleep::Off);
         if (t.entry < 0 && timedOut) m_.host_.ymPlay(false);  // the last title, at its default length
         playEntry(t.entry, t.subsong);
+        // The rest at the next tick, on the title loaded (Indus, 25/12/2026 11:46, with Fade out, Loop and Per
+        // title, the fade out below started again on the next title with the last one's length and time, faded it out
+        // from its start and ended it 3.5 seconds later).
+        if (t.entry >= 0) return;
     }
     if (!y.playing) fadedOut_ = false;
+    showNextLine(inList && y.loaded, after);
+    queueGap(y, nextSub, after);
     // Cross-fade: xfade_ seconds before the end of a tune of known length, the next entry over it. The
     // position must first be seen far from the end: right after a load it can still be the last tune's.
     // A length the player does not tell (an SNDH without TIME nor FRMS, a project or a module still measured): the one
     // the playlist knows of the file; without either, no cross-fade.
     // (The length, with Settings > Default length, computed above.)
-    if (xfade_ > 0 && y.playing && !y.loop && length > 0 && inList && !nextSub && sleep_ != Sleep::Title) {
-        // In seconds heard: the tune's at its speed.
-        const double left = std::max(0.0, length - double(y.position) / rate) * 100.0 / double(std::max(y.speed, 1));
+    if (fadeSeconds() > 0 && y.playing && ends && length > 0 && inList && !nextSub && !sleepLast() && !pending_ &&
+        (!y.loop || counted || y.frames == 0)) {
+        // In seconds heard: the tune's at its speed; with Per title, its passes.
+        const double left = std::max(0.0, length - heard) * 100.0 / double(std::max(y.speed, 1));
         if (left > xfade_ + 0.5) {
             sawStart_ = true;
         } else if (sawStart_ && left <= xfade_) {
             sawStart_ = false;
-            if (fadeMode_ == FadeMode::OutIn) {
-                // Fade out/in: the tune fades out over its last seconds; its end plays the next one.
+            if (fadeMode_ != FadeMode::Crossfade) {
+                // Fade out/in and Fade out: the tune fades out over its last seconds; its end plays
+                // the next one.
                 m_.host_.ymFadeOut(double(xfade_));
                 fadedOut_ = true;
+                fadeOutEnds_ = now() + double(xfade_) + 0.5;
             } else if (const Title next = nextEntry(); next.entry >= 0) {
                 m_.host_.ymCrossfade(double(xfade_));
                 playEntry(next.entry, next.subsong);
@@ -2994,8 +3991,133 @@ void PlayerView::poll() {
     }
 }
 
-void PlayerView::replaceList(std::vector<std::string> list, const std::string& select, const Removed* removed) {
-    if (list != list_ || (removed && *removed != removed_)) remember(state());
+// No fade without a gap (Indus, 24/12/2026 09:26, point 1). What the next title is drawn from: the list and
+// its order, the subsongs removed, the title queued by Play next, Random, Repeat, the sleep timer and the search.
+size_t PlayerView::gapToken() const {
+    size_t h = std::hash<std::string>{}(queued_) ^ (size_t(random_) << 1) ^ (size_t(repeat_) << 2) ^
+               (size_t(sleep_) << 3) ^ (size_t(favOnly_) << 6) ^ (std::hash<std::string>{}(search_) << 7) ^
+               (removed_.size() << 9);
+    for (const std::string& p : list_) h = h * 1000003u ^ std::hash<std::string>{}(p);
+    return sleepLast() ? ~h : h;  // the last title Sleep lets play: nothing queued after it (review of 26/12/2026, N2)
+}
+
+void PlayerView::dropGap() {
+    if (gap_.entry >= 0) m_.host_.ymUnqueue();
+    gap_ = {};
+}
+
+// A few seconds before the end of the title heard (No fade, without Loop, a tune whose end the player knows), the next
+// one is read and queued; another list, order or setting drops it (queued again at the next tick).
+void PlayerView::queueGap(const Host::YmPlayer& y, bool nextSub, int after) {
+    const bool apt = fadeMode_ == FadeMode::None && listMode_ && y.playing && !y.loop && !y.project && y.frames > 0 &&
+                     at_ >= 0 && holds(y, at_) && !pending_ && !sleepLast() && panel_.loopA() < 0 &&
+                     !panel_.paused();
+    if (!apt) {
+        dropGap();
+        return;
+    }
+    if (gap_.entry >= 0) {
+        if (gap_.token != gapToken() || gap_.loads != y.loads) dropGap();
+        return;
+    }
+    const double rate = double(std::max(y.rate, 1));
+    const double left = (double(y.frames) - double(y.position)) / rate * 100.0 / double(std::max(y.speed, 1));
+    if (left < 0.25) return;
+    const size_t token = gapToken();
+    // The next title's file read ahead, off the message thread (a file on a network drive froze the interface for a
+    // moment, review of 24/12/2026, O1): once per title heard and order.
+    if (read_.loads != y.loads || read_.token != token) {
+        if (gapRead_.running()) return;  // the read of the title before finishing first
+        const Title next = nextSub ? Title{at_, after} : nextEntry();
+        read_ = {};
+        read_.loads = y.loads;
+        read_.token = token;
+        if (next.entry < 0) return;
+        read_.entry = next.entry;
+        read_.subsong = next.subsong > 0 ? next.subsong : firstSubsong(next.entry);
+        read_.path = filePath(list_[size_t(next.entry)]);
+        auto out = std::make_shared<std::optional<std::string>>();
+        read_.bytes = out;
+        const Host* host = &m_.host_;
+        gapRead_.start(
+            [host, path = read_.path, out](const std::atomic<bool>&) { *out = host->readFile(path, kProbeMaxBytes); },
+            [this] { read_.done = true; });
+        return;
+    }
+    if (left > kGapAhead || read_.entry < 0 || !read_.done || !read_.bytes || read_.entry >= int(list_.size())) return;
+    if (gap_.loads == y.loads && gap_.token == token) return;  // tried for this title already
+    gap_.loads = y.loads;  // once per title, queued or not
+    gap_.token = token;
+    const std::optional<std::string>& bytes = *read_.bytes;
+    const TuneInfo* info = infoOf(list_[size_t(read_.entry)]);
+    if (!bytes || (info && info->subsongs > 1 && read_.subsong < 1) ||
+        !m_.host_.ymQueue(*bytes, baseName(read_.path), read_.subsong))
+        return;
+    gap_.entry = read_.entry;
+    gap_.subsong = read_.subsong;
+    gap_.file = baseName(read_.path);
+}
+
+// The title queued plays (the player's loads counted it, its file and subsong the ones queued): the playlist follows
+// it as playEntry would, without loading it again.
+bool PlayerView::tookGap(const Host::YmPlayer& y) {
+    if (gap_.entry < 0 || y.loads == gap_.loads) return false;
+    const Gap g = std::exchange(gap_, {});
+    if (y.file != g.file || g.entry >= int(list_.size()) || (y.subsongs > 1 && y.subsong != g.subsong)) return false;
+    gap_.loads = y.loads;
+    gap_.token = gapToken();  // not queued again before this title's own end
+    if (g.entry != at_) {
+        at_ = g.entry;
+        if (list_[size_t(at_)] == queued_) queued_.clear();
+        m_.host_.session().playFile = filePath(list_[size_t(at_)]);
+    }
+    atSub_ = g.subsong;
+    sawStart_ = false;
+    wasPlaying_ = true;
+    markPlayed(at_, atSub_);
+    save();
+    refreshList();
+    return true;
+}
+
+void PlayerView::replaceList(std::vector<std::string> list, const std::string& select, const Removed* removed,
+                             const Loops* loops) {
+    if (list != list_ || (removed && *removed != removed_) || (loops && *loops != loops_) ||
+        (sortingTo_ && *sortingTo_ != lastSort_))
+        remember(state());
+    if (loops) loops_ = *loops;  // a playlist file's
+    // The sort given; else the same files in another order, moved by hand: that order the one added, the
+    // sort None.
+    if (sortingTo_) {
+        lastSort_ = *sortingTo_;
+    } else {
+        // (a set: a list of thousands of files, review of 23/12/2026, O2)
+        const auto files = [this](const std::vector<std::string>& l) {
+            std::vector<std::string> f;
+            std::set<std::string> in;
+            for (const std::string& p : l)
+                if (std::string fp = filePath(p); in.insert(fp).second) f.push_back(std::move(fp));
+            return f;
+        };
+        std::vector<std::string> now = files(list_), then = files(list);
+        const auto same = [](std::vector<std::string> a, std::vector<std::string> b) {
+            std::sort(a.begin(), a.end());
+            std::sort(b.begin(), b.end());
+            return a == b;
+        };
+        if (now != then && same(now, then)) {
+            // With Reverse order, None shows the newest first: the order shown read from its end.
+            if (m_.host_.prefOn("playerSortReverse", false)) std::reverse(then.begin(), then.end());
+            added_ = std::move(then);
+            lastSort_ = -1;
+        } else if (lastSort_ >= 0) {
+            // Files added at the end of a sorted list: no sort ticked, the list no longer in its order (review of
+            // 23/12/2026, N1); None (the order added) stays true with them.
+            std::set<std::string> was(now.begin(), now.end());
+            if (std::any_of(then.begin(), then.end(), [&](const std::string& f) { return !was.count(f); }))
+                lastSort_ = -2;
+        }
+    }
     const Picked before = picked();
     const std::string playing = at_ >= 0 ? list_[size_t(at_)] : std::string();
     list_ = std::move(list);
@@ -3026,6 +4148,9 @@ void PlayerView::restore(ListState s) {
     const std::string playing = at_ >= 0 ? list_[size_t(at_)] : std::string();
     list_ = std::move(s.list);
     removed_ = std::move(s.removed);
+    loops_ = std::move(s.loops);
+    added_ = std::move(s.added);
+    lastSort_ = s.sort;
     at_ = entryOf(playing, atSub_);
     played_.erase(std::remove_if(played_.begin(), played_.end(),
                                  [&](const std::string& p) { return !hasFile(filePath(p)); }),
@@ -3036,7 +4161,12 @@ void PlayerView::restore(ListState s) {
 }
 
 void PlayerView::sortList(int key, const std::string& select) {
-    lastSort_ = key;
+    sortingTo_ = key;
+    sortListBy(key, select);
+    sortingTo_.reset();
+}
+
+void PlayerView::sortListBy(int key, const std::string& select) {
     const bool reverse = m_.host_.prefOn("playerSortReverse", false);
     const auto lower = [](std::string t) {
         for (char& c : t) c = char(std::tolower(uint8_t(c)));
@@ -3164,7 +4294,16 @@ void PlayerView::sortList(int key, const std::string& select) {
         if (key == 1) x.none = x.text.empty();
         k.push_back(std::move(x));
     }
+    if (key < 0) {  // None: the order added, the newest first with Reverse order
+        std::map<std::string, size_t> at;
+        for (size_t n = 0; n < added_.size(); ++n) at.emplace(added_[n], n);
+        for (Keyed& x : k) {
+            const auto it = at.find(filePath(x.path));
+            x.seconds = double(it == at.end() ? added_.size() : it->second);
+        }
+    }
     std::stable_sort(k.begin(), k.end(), [key, reverse](const Keyed& a, const Keyed& b) {
+        if (key < 0) return reverse ? b.seconds < a.seconds : a.seconds < b.seconds;
         if (key == 0) return reverse ? b.name < a.name : a.name < b.name;
         if (a.none != b.none) return b.none;
         if (a.none) return false;
@@ -3193,21 +4332,77 @@ double PlayerView::lengthOf(int entry, bool& unknown) const {
     return total;
 }
 
-std::string PlayerView::totalText() const {
+// With Loop (Indus, 23/12/2026 16:05): each title its first pass and its Loops' passes again, as Per title
+// plays them (poll): a loop plays its part again, the whole pass with Loop from Start or no loop known; ∞ not counted.
+double PlayerView::loopedLengthOf(int entry, bool& unknown) const {
+    if (!panel_.looping()) return lengthOf(entry, unknown);
+    unknown = true;
+    if (entry < 0 || entry >= int(list_.size())) return 0;
+    const TuneInfo* i = infoOf(list_[size_t(entry)]);
+    if (!i || i->seconds.empty()) return 0;
+    unknown = false;
+    const bool whole = panel_.exportSettings().fromStart;
     double total = 0;
-    bool some = false;
+    const int n = std::max(i->subsongs, 1);
+    for (int k = 1; k <= n; ++k) {
+        if (n > 1 && !kept(list_[size_t(entry)], k)) continue;  // removed
+        const double s = size_t(k) <= i->seconds.size() ? i->seconds[size_t(k - 1)] : 0;
+        const int passes = perTitleOf(entry, k);
+        if (!(s > 0) || passes <= 0) {
+            unknown = true;
+            continue;
+        }
+        const double a = size_t(k) <= i->again.size() ? i->again[size_t(k - 1)] : 0;
+        total += s + double(passes - 1) * (whole || !(a > 0) ? s : a);
+    }
+    return total;
+}
+
+std::string PlayerView::counterText() const {
+    // The titles shown, each subsong kept a title, as Random draws them.
+    int n = 0, at = 0;
+    const std::string playing = at_ >= 0 ? titleOf(at_, atSub_) : std::string();
+    std::set<std::string> counted;  // Random: the titles counted, as titleOf names them
+    for (int i = 0; i < int(list_.size()); ++i) {
+        const int subs = subsongsOf(i);
+        for (int k = 1; k <= subs; ++k)
+            if (kept(list_[size_t(i)], k) && (subs > 1 ? titleShown(i, k) : entryShown(i))) {
+                ++n;
+                if (!random_ && at == 0 && i == at_ && (subs == 1 || k == atSub_)) at = n;
+                if (random_) counted.insert(titleOf(i, k));
+            }
+    }
+    if (n == 0) return {};
+    // Random: its place in the round, counting the titles counted alone (Indus, 26/12/2026 18:46, « 128/127 »,
+    // the titles played but no longer counted, hidden or measured since, were counted); the title before the round, its
+    // last.
+    if (random_ && !playing.empty()) {
+        const auto it = std::find(played_.begin(), played_.end(), playing);
+        auto first = roundFirst_.empty() ? played_.begin() : std::find(played_.begin(), played_.end(), roundFirst_);
+        if (first == played_.end()) first = played_.begin();
+        if (it != played_.end())
+            at = it < first ? n : int(std::count_if(first, it + 1, [&](const std::string& t) { return counted.count(t) > 0; }));
+        if (at > n) at = n;
+    }
+    return (at > 0 ? std::to_string(at) : std::string("-")) + "/" + std::to_string(n);
+}
+
+std::string PlayerView::totalText(int* unknownTitles) const {
+    double total = 0;
+    int some = 0;
     for (int e = 0; e < int(list_.size()); ++e) {
         bool unknown = false;
-        total += lengthOf(e, unknown);
-        some = some || unknown;
+        total += loopedLengthOf(e, unknown);
+        if (unknown) ++some;
     }
+    if (unknownTitles) *unknownTitles = some;
     if (!(total > 0)) return {};
     const long t = long(std::floor(total));
     char buf[48];
     if (!lengthInMinutes(m_.host_)) std::snprintf(buf, sizeof buf, "%ld s", t);
     else if (t >= 3600) std::snprintf(buf, sizeof buf, "%ld:%02ld:%02ld", t / 3600, t / 60 % 60, t % 60);
     else std::snprintf(buf, sizeof buf, "%ld:%02ld", t / 60, t % 60);
-    return std::string(buf) + (some ? "+" : "");
+    return std::string(buf);
 }
 
 void PlayerView::moveEntries(int d) {
@@ -3527,8 +4722,18 @@ std::vector<gemui::MenuItem> PlayerView::fileMenu(int index, int subsong) {
     gemui::MenuItem sortBy;
     sortBy.label = "Sort by";
     sortBy.disabled = last <= 0;
-    for (int key = 0; key < 6; ++key) {
+    for (int key = -1; key < 6; ++key) {
         gemui::MenuItem m;
+        m.checkable = true;  // the sort of the list ticked
+        m.marked = key == lastSort_;
+        if (key < 0) {  // None (Indus, 23/12/2026 16:12-16:15): the order added, a line after it
+            m.label = "None";
+            m.tip = "The files in the order they were added (with Reverse order: the newest first)";
+            m.pick = [this, keepMany] { sortList(-1, keepMany); };
+            sortBy.sub.push_back(std::move(m));
+            sortBy.sub.push_back(gemui::MenuItem::separatorItem());
+            continue;
+        }
         m.label = key == 0   ? "File name"
                   : key == 1 ? "Author"
                   : key == 2 ? "Title"
@@ -3548,7 +4753,7 @@ std::vector<gemui::MenuItem> PlayerView::fileMenu(int index, int subsong) {
         m.marked = reverse;
         m.pick = [this, keepMany, reverse] {
             m_.host_.setPreference("playerSortReverse", reverse ? "0" : "1");
-            if (lastSort_ >= 0) sortList(lastSort_, keepMany);
+            if (lastSort_ >= -1) sortList(lastSort_, keepMany);  // None too; not a list sorted by none
         };
         sortBy.sub.push_back(std::move(m));
     }
@@ -3560,13 +4765,15 @@ std::vector<gemui::MenuItem> PlayerView::fileMenu(int index, int subsong) {
         replaceList(std::move(l), keepMany);
     });
     add("Show in folder", true, [this, path] { m_.host_.revealFile(filePath(path)); });
+    add("Information...", true, [this, index, subsong] { showInfo(index, subsong); });
     return items;
 }
 
 bool PlayerView::spectrumShown(const Host& host) { return host.prefOn("playerSpectrum", false); }
 
 double PlayerView::placeScope(Scope& scope, bool shown, double x, double y, double w) {
-    const bool spec = active_ && spectrumShown(m_.host_);
+    if (panel_.mini()) shown = false;  // Mini: neither
+    const bool spec = active_ && spectrumShown(m_.host_) && !panel_.mini();
     scope.setVisible(shown);
     spectrum_.setVisible(spec);
     if (!shown && !spec) return y;
@@ -3588,7 +4795,43 @@ double PlayerView::placeScope(Scope& scope, bool shown, double x, double y, doub
 
 // Two columns: PLAYER then EXPORT at the left, VOICES then PLAYLIST at the right, the playlist's frame stretched to
 // the bottom of EXPORT; the rows of the listening tools inside them.
+// Options > View (Indus, 24/12/2026 09:46, mock-up E): Normal, Compact, Mini, the one shown checked; ^1 to ^3
+// in STYM2149 Player.
+gemui::MenuItem PlayerView::viewMenu(const char* label, bool keys) {
+    gemui::MenuItem view;
+    view.label = label;
+    const char* names[] = {"Normal", "Compact", "Mini"};
+    for (int k = 0; k < 3; ++k) {
+        gemui::MenuItem m;
+        m.label = names[k];
+        if (keys) m.key = "^" + std::to_string(k + 1);
+        m.pick = [this, k] { setViewOf(k); };
+        view.sub.push_back(std::move(m));
+    }
+    view.subMarks = true;
+    view.subCur = PlayerPanel::viewOf(m_.host_);
+    return view;
+}
+
 double PlayerView::layout(double x, double y, double w) {
+    // Mini (Indus, 24/12/2026 09:46-09:52, mock-up E): the panel's two lines alone; the rest shown again when
+    // it ends, then placed below.
+    const bool mini = active_ && PlayerPanel::viewOf(m_.host_) == 2;
+    if (mini != panel_.mini()) {
+        if (!mini && active_)
+            for (gemui::Widget* v : widgets()) v->setVisible(true);
+        panel_.setMini(mini);
+    }
+    if (mini) {
+        for (gemui::Widget* v : widgets()) v->setVisible(false);
+        panel_.setContentWidth(w);
+        const double bottom = panel_.layoutMini(x, y, w);
+        // The small Random of PLAYLIST after the subsong row (Indus, 25/12/2026 10:43).
+        const gemui::Rect r = panel_.miniRandomBox();
+        randomBtn_.setBox({double(r.x), double(r.y), double(r.w), double(r.h)});
+        randomBtn_.setVisible(true);
+        return bottom;
+    }
     const double lw = std::floor((w - kGapY) / 2), rw = w - kGapY - lw, rx = x + lw + kGapY;
     // PLAYER: the panel's rows; EXPORT under it.
     panel_.setContentWidth(lw - 2 * kFramePad);
@@ -3636,7 +4879,7 @@ double PlayerView::layout(double x, double y, double w) {
     const double xy = buttonsY - 8 - fh, vw = gemui::Label("10 s").naturalWidth();
     double labW = 0;
     for (const char* t : kFadeModes) labW = std::max(labW, fadeBtn_.widthFor(t));
-    const double sw = sleepBtn_.widthFor("Sleep 120:00");
+    const double sw = std::max(sleepBtn_.widthFor("Sleep 720:00"), sleepBtn_.widthFor("Sleep 99 left"));
     const double sy = xy + std::floor((fh - 16) / 2);
     fadeBtn_.setBox({lx, xy, labW, fh});
     sleepBtn_.setBox({right - sw, xy, sw, fh});
@@ -3687,6 +4930,13 @@ double PlayerView::layout(double x, double y, double w) {
 
 std::optional<Rect> PlayerView::rectOf(std::string_view id) const {
     if (!active_) return std::nullopt;
+    // Mini: its parts alone.
+    if (panel_.mini()) {
+        static constexpr std::string_view kMini[] = {"pvName",   "pvPause",  "pvPrevFile",  "pvBegin",  "pvNextFile",
+                                                     "pvLoop",   "pvPos",    "pvSeek",      "pvSubPrev", "pvSubNext",
+                                                     "pvVolume", "pvVolumeValue", "pvNextLine", "pvListRandom", "pvListPos"};
+        if (std::find(std::begin(kMini), std::end(kMini), id) == std::end(kMini)) return std::nullopt;
+    }
     // The stereo row, hidden in Multi-PSG and 16 to 64 channels.
     if ((id == "pvStereo" || id == "pvWidth" || id == "pvWidthValue") && !stereoBtn_.visible()) return std::nullopt;
     if (id == "pvPlayer") return playerFs_.bounds();
@@ -3726,6 +4976,10 @@ std::optional<Rect> PlayerView::rectOf(std::string_view id) const {
     if (id.substr(0, 6) == "pvStar") {
         const std::optional<double> n = gemui::typedNumber(std::string(id.substr(6)));
         return n ? box_.starRect(int(*n)) : std::nullopt;
+    }
+    if (id.substr(0, 7) == "pvLoops" && id.size() > 7) {  // "pvLoops" alone, the export's
+        const std::optional<double> n = gemui::typedNumber(std::string(id.substr(7)));
+        return n ? box_.loopsRect(int(*n)) : std::nullopt;
     }
     if (id.substr(0, 5) == "pvRow") {
         const std::optional<double> n = gemui::typedNumber(std::string(id.substr(5)));

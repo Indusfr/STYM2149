@@ -17,6 +17,7 @@
 #include <juce_audio_processors/juce_audio_processors.h>
 
 #include <array>
+#include <deque>
 #include <bit>
 #include <cstdint>
 #include <map>
@@ -62,11 +63,14 @@ class StymEditor final : public juce::AudioProcessorEditor,
                          public juce::FileDragAndDropTarget,
                          private juce::Timer,
                          private juce::ChangeListener,
+                         private juce::MidiInputCallback,
                          public pluginui::Host {
 public:
     explicit StymEditor(StymProcessor& owner);  // preferences from the user's file
+    // The editor that runs the controllers with the window closed: never shown, never drawn.
+    StymEditor(StymProcessor& owner, bool background);
     // Preferences read from and written to `preferences` (tests) instead of the user's file.
-    StymEditor(StymProcessor& owner, std::unique_ptr<juce::PropertiesFile> preferences);
+    StymEditor(StymProcessor& owner, std::unique_ptr<juce::PropertiesFile> preferences, bool background = false);
     ~StymEditor() override;
 
     // The user's preferences file, specific to the interface (Preferences.settings).
@@ -174,22 +178,45 @@ private:
     bool followPattern(int idx) override;
     void programLoaded(int program) override;
     void screenMidi(uint8_t status, uint8_t data1, uint8_t data2) override;
+    void controllerMidi(uint8_t status, uint8_t data1, uint8_t data2) override;
     bool hostNote(std::array<uint8_t, 3>& message) override;
-    bool monitorMidi(plugin::MonitorMessage& message) override;
+    bool monitorMidi(plugin::MonitorMessage& message, std::vector<uint8_t>& sysEx) override;
     void setMidiCapture(const MidiKeys& keys, bool armed) override;
     bool learnMidi(std::array<uint8_t, 3>& message) override;
+    bool portMidi(std::string& port, std::array<uint8_t, 3>& message) override;
+    bool portsTagged() const override;
     void seqCommand(SeqCommand command, int a, int b, int c) override;
     std::vector<std::string> gridPorts() override;  // grid controller of the Session view
+    std::vector<std::string> allGridPorts() override { return GridPort::ports(); }
     bool openGridPort(const std::string& port) override;
     bool gridMessage(std::vector<uint8_t>& message) override;
     void sendGrid(const std::vector<uint8_t>& message) override;
+    void setGridDirect(const std::array<int16_t, 128>& table) override { selGrid().setDirect(table); }
+    int gridPlayed() override { return selGrid().played(); }
+    void setGridRepeat(double periodMs, double phase, double beatMs) override {
+        selGrid().setRepeat(periodMs, phase, beatMs);
+    }
+    void selectGrid(int id) override { gridSel_ = id; }
     bool shiftHeld() override { return juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown(); }
     void copyText(const std::string& text) override;  // the MIDI monitor's Copy
     std::vector<std::string> surfacePorts() override;  // Mackie Control surface of the Mixer
     std::vector<std::string> enabledPorts(const GridPort& port) const;
+    // The standalone's inputs the grid, the controllers, the surfaces and the scouts turned off while they hold them
+    // (Indus, 13/12/2026 23:47, « un port défini dans Audio/MIDI settings n'est pas conservé »): still on for
+    // the user, in Audio/MIDI settings, in the ports offered and in the preference "midiTaken" that turns them on
+    // again at the next start (the device manager's own state keeps them off).
+    std::vector<GridPort*> heldPorts();
+    bool takenInput(const juce::String& id) const;
+    void rememberTaken();
+    void restoreTaken();
     bool openSurfacePort(const std::string& port) override;
     bool surfaceMessage(std::vector<uint8_t>& message) override;
     void sendSurface(const std::vector<uint8_t>& message) override;
+    void selectSurface(int unit) override { surfaceSel_ = unit; }
+    void openScout(const std::vector<std::string>& ports) override;
+    bool scoutMessage(std::string& port, std::vector<uint8_t>& message) override;
+    void sendScout(const std::string& port, const std::vector<uint8_t>& message) override;
+    void closeScout() override;
     std::vector<std::string> feedbackPorts() override;  // MIDI learn feedback
     bool openFeedbackPort(const std::string& port) override;
     void sendFeedback(const std::vector<uint8_t>& message) override;
@@ -206,7 +233,12 @@ private:
     bool canFullScreen() const override;
     bool fullScreen() const override { return fullScreen_; }
     void setFullScreen(bool on) override;
+    bool canStayOnTop() const override;
+    void setOnTop(bool on) override;
+    std::string windowPlace() const override;
+    void setWindowPlace(const std::string& place) override;
     std::array<int, 2> fullScreenDesk() const override { return fullDesk_; }
+    std::array<int, 2> fullScreenDeskAt(int percent) const override;
     int zoom() const override { return fullScreen_ ? fullPick_ : zoom_; }  // Options > Zoom
     void setZoom(int percent) override;
     bool hasAudioSettings() const override;
@@ -232,8 +264,11 @@ private:
     void clearRecording() override;
     RegisterTake recordedTake() const override;
     std::string loadYm(std::string_view bytes, const std::string& fileName) override;
+    bool ymQueue(std::string_view bytes, const std::string& fileName, int subsong) override;
+    void ymUnqueue() override;
     std::string playProject(const plugin::ParamValues& values, const plugin::NonParamState& extras, bool song,
-                            const std::string& name, const plugin::PlayerFileTags& tags) override;
+                            const std::string& name, const plugin::PlayerFileTags& tags,
+                            const plugin::ProjectLength* length = nullptr) override;
     YmPlayer ymPlayer() const override;
     void ymPlay(bool on) override;
     void ymApart(bool on) override;
@@ -246,7 +281,10 @@ private:
     void ymFadeOut(double seconds) override;  // Player's Fade out/in
     void ymFadeIn(double seconds) override;
     void ymVolume(float gain) override;
+    void ymNormalize(float gain) override;
+    void ymMeasureLoudness() override;
     void ymMonitor(int model) override;
+    void ymComputer(int computer) override;
     void ymVoiceMute(uint8_t mask) override;
     void ymTrackMutes(uint64_t tracks, uint64_t channels) override;
     void ymDmaScopeTracks(uint64_t tracks) override;
@@ -292,10 +330,14 @@ private:
                      std::function<void(const std::vector<std::string>& paths)> done) override;
     std::optional<std::string> readFile(const std::string& path, size_t maxBytes) const override;
     bool writeFile(const std::string& path, std::string_view bytes) override;
+    std::optional<std::string> readFileHead(const std::string& path, size_t maxBytes) const override;
+    bool patchFile(const std::string& path, uint64_t offset, std::string_view bytes) override;
     std::vector<std::string> filesInFolder(const std::string& folder) const override;
     std::vector<std::string> foldersInFolder(const std::string& folder) const override;
     bool fileExists(const std::string& path) const override;
     void revealFile(const std::string& path) override;
+    bool hasDocument(const std::string& name) const override;
+    bool openDocument(const std::string& name) override;
     bool dragFilesOut(const std::vector<std::string>& paths) override;
     std::unique_ptr<ymio::ByteSink> createFile(const std::string& path) override;
     uint32_t hostSampleRate() const override;
@@ -315,6 +357,7 @@ private:
     mutable std::array<float, kParamCount> paramPlain_{};
     // The user's preferences (Preferences.settings), shared by every instance.
     std::unique_ptr<juce::PropertiesFile> prefs_;
+    bool background_ = false;  // runs the controllers with the window closed, never drawn
     juce::StringPairArray unsavedPrefs_{false};  // preferences changed and not written yet
     juce::StringArray removedPrefs_;             // and taken out
     // preference(): the values read, by key (none: the key is not in the file), until the next store, removal or
@@ -342,7 +385,15 @@ private:
     // Full screen: on, the zoom it shows at (a whole multiple of 160, or less on a screen smaller than the
     // smallest desktop), the desktop that fills the screen at that zoom, and the zoom of the window to come back to.
     bool fullScreen_ = false, fullScreenAsked_ = false;
+    bool keepPlace_ = false;  // full screen left by the system (restore button, a drag): the window left there
     int fullZoom_ = kFullZoom, windowZoom_ = 100;
+    // The MIDI inputs of the standalone application with their port: filled on the MIDI thread
+    // (handleIncomingMidiMessage), read on the message thread (portMidi).
+    void handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) override;
+    juce::CriticalSection portMidiLock_;
+    std::deque<std::pair<juce::String, std::array<uint8_t, 3>>> portMidi_;
+    int fullBase_ = kFullZoom;            // the automatic zoom of full screen, before Options > Zoom
+    std::array<int, 2> fullArea_{0, 0};  // the screen's area that full screen fills, in screen pixels
     int fullPick_ = 100;  // Options > Zoom in full screen: percent of the automatic zoom, "fullZoom"
     std::array<int, 2> fullDesk_{0, 0};
     static constexpr int kFullZoom = 160;
@@ -381,7 +432,15 @@ private:
     static constexpr double kDragDrawMs = 8;  // at most 125 drawings a second while dragging
     void frameIfDue();      // a frame now if the timer is late
     GridPort grid_;  // the grid controller of the Session view
+    // The other controllers' ports, by their id (Host::selectGrid), and the one selected (0: grid_).
+    std::map<int, std::unique_ptr<GridPort>> extraGrids_;
+    int gridSel_ = 0;
+    GridPort& selGrid();
+    std::vector<std::unique_ptr<GridPort>> scouts_;  // the ports scouted for a moment
     GridPort surface_{100};  // the Mixer's Mackie Control surface: echoes dropped within 100 ms
+    GridPort surfaceXt_{100};  // its extender
+    int surfaceSel_ = 0;
+    GridPort& selSurface() noexcept { return surfaceSel_ == 1 ? surfaceXt_ : surface_; }
     std::unique_ptr<juce::MidiOutput> feedbackOut_;  // the values of the learned controls sent back
     std::unique_ptr<StymWindow> window_;  // last: destroyed first
 

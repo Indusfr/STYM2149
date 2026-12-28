@@ -49,6 +49,7 @@ public:
     void setEmptyText(std::string t) { empty_ = std::move(t); }
     size_t rows() const noexcept { return rows_.size(); }
     bool rowOn(size_t i) const noexcept { return i < rows_.size() && rows_[i]->on; }
+    std::string rowName(size_t i) const { return i < rows_.size() ? rows_[i]->name : std::string(); }
     // Height for `visible` rows, frame included.
     static int heightFor(int visible) noexcept { return visible * kRowH + 4; }
     // Places the rows in the box (called after setBox and setRows).

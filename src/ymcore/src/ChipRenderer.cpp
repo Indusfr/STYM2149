@@ -32,6 +32,8 @@ void ChipRenderer::prepare(const RenderConfig& config) {
     // C10 filters each internal step; the other board filters run on the host-rate output.
     const BoardConfig& b = config.board;
     c10_.prepare(clk.hz() / 8, b.pullUpOhm, b.pullDownOhm, b.c10Farad);
+    sideC10L_.prepare(clk.hz() / 8, b.pullUpOhm, b.pullDownOhm, b.c10Farad);
+    sideC10R_.prepare(clk.hz() / 8, b.pullUpOhm, b.pullDownOhm, b.c10Farad);
     highPass_ = FirstOrder::highPass(b.highPassHz, config.hostRate);
     mixPole_ = FirstOrder::lowPass(b.mixPoleHz, config.hostRate);
     bass_ = FirstOrder::lowShelf(lmc1992Step(b.bassDb), b.bassHz, config.hostRate);
@@ -208,6 +210,9 @@ void ChipRenderer::restartSide() noexcept {
     sideMix_.reset();
     sideBass_.reset();
     sideTreble_.reset();
+    // From the mix's own C10, so that both sides start where the output is.
+    sideC10L_.setState(c10_.state());
+    sideC10R_.setState(c10_.state());
     holdSide_ = 0;
 }
 
@@ -291,7 +296,7 @@ void ChipRenderer::render(float* out, uint32_t n, uint16_t* levels) noexcept {
                 applyDue();
                 const int level = chip_.tick();
                 resampler_.push(c10 ? float(c10_.process(level)) : float(level));
-                if (side) sideRs_.push(sideOf(level));
+                if (side) sideRs_.push(float(sideIn(level)));
                 else if (skipSide) sideRs_.skip(1);
                 if (focus) focusRs_.push(focusOf());
                 ++ticks_;
@@ -332,7 +337,7 @@ void ChipRenderer::render(float* out, uint32_t n, uint16_t* levels) noexcept {
                     last = c10 ? c10_.process(level) : double(level);
                     acc += last;
                     if (side) {
-                        slast = sideOf(level);
+                        slast = sideIn(level);
                         sacc += slast;
                     }
                     if (focus) {

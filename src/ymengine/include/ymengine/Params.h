@@ -377,7 +377,9 @@ enum class BendTarget : uint8_t { Pitch, Volume, Envelope };
 // What the MPE slide (CC74) of a note drives (Indus 25/10/2026 20:42): its 4-bit volume (64 leaves it, raised
 // towards 15 above, lowered towards 0 below), its envelope frequency (up to an octave either way: Sync Buzzer and the
 // Env sources) or the depth of its vibrato (that of the wheel at the top, none from the middle down).
-enum class SlideTarget : uint8_t { Volume, Envelope, Vibrato };
+// Pitch (Indus, 14/12/2026 02:10, « Dans le MPE, il faudrait ajouter le pitch »): the note's pitch, the Bend
+// range either way.
+enum class SlideTarget : uint8_t { Volume, Envelope, Vibrato, Pitch };
 
 // Chip vibrato (Indus, 03/12/2026; step 2 of the import with fewer instruments): the vibrato of the replay
 // routines of the ST, a short cycle of tone period units added to the note's period at each frame (a triangle most
@@ -1261,11 +1263,11 @@ struct GlobalParams {
     uint16_t ymMix = 0;
     uint32_t ymMixHz = kYmMixHzDefault;  // kYmMixHzMin to kYmMixHzMax
     YmTable ymTable = YmTable::Computed;
-    double master = 0.7;                 // main output level (Master), 0 to 1
+    double master = 1.0;                 // main output level (Master), 0 to 1
     // Second Master (seventh DAW test), that of Master while they are linked: the right output where it is
     // stereo (16 to 64 channels, 3 channels with the STE), with the balance, -1 (left only) to +1 (right only); chip 2
     // in 2x3 channels (no balance there). The mono output of 3 channels with the ST and the YM Player take Master.
-    double master2 = 0.7, masterPan = 0;
+    double master2 = 1.0, masterPan = 0;
     // Master Mono: the stereo outputs carry the mean of their two sides, before the Masters and the balance.
     bool masterMono = false;
     // The YM voices in stereo (Indus, 05/12/2026 16:03-16:07), as the ST's stereo modification: in the

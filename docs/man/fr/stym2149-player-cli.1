@@ -14,7 +14,7 @@
 . ftr VB CB
 . ftr VBI CBI
 .\}
-.TH "STYM2149-PLAYER-CLI" "1" "2026-12-09" "STYM2149 0.9.0" "Manuel de STYM2149"
+.TH "STYM2149-PLAYER-CLI" "1" "2026-12-28" "STYM2149 0.9.0" "Manuel de STYM2149"
 .hy
 .SH NOM
 .PP
@@ -30,6 +30,10 @@ sans la fenêtre du STYM2149 Player
 [\f[I]options\f[R]]
 .PP
 \f[B]stym2149\-player\-cli\f[R] \f[B]\-\-list\f[R] \f[I]FICHIER\f[R]\&...
+.PP
+\f[B]stym2149\-player\-cli\f[R] \f[B]\-\-playlist\-out\f[R]
+\f[I]SORTIE.m3u\f[R] \f[I]FICHIER\f[R]\&...
+[\f[I]options\f[R]]
 .PP
 \f[B]\[lq]STYM2149 Player\[rq]\f[R] \f[B]\-\-play\f[R] |
 \f[B]\-\-export\f[R] \f[I]SORTIE\f[R] | \f[B]\-\-list\f[R]
@@ -50,10 +54,10 @@ Des fichiers donnés sans \f[B]\-\-play\f[R], \f[B]\-\-list\f[R] ni
 .PP
 \f[I]FICHIER\f[R] est tout fichier que joue le Player : un dump YM (YM2
 à YM6, YMT), un SNDH, un fichier SC68, un morceau maxYMiser, YM\-Tracker,
-TTrak ou Arkos Tracker, un module XM, MOD, S3M ou OKT, un projet
-STYM2149, ou une liste de lecture (\f[B].m3u\f[R], \f[B].m3u8\f[R] : un
-chemin par ligne, relatif au dossier de la liste, \f[B]#\f[R] pour les
-commentaires).
+TTrak ou Arkos Tracker, un module XM, MOD, S3M ou OKT, un Replay BIN ou
+un module .SYR de STYM2149, un projet STYM2149, ou une liste de lecture
+(\f[B].m3u\f[R], \f[B].m3u8\f[R] : un chemin par ligne, relatif au
+dossier de la liste, \f[B]#\f[R] pour les commentaires).
 .SH ACTIONS
 .TP
 \f[B]\-\-play\f[R]
@@ -69,6 +73,19 @@ nommé comme les nomme Record all du Player.
 \f[B]\-\-list\f[R]
 Affiche le format, le titre, l\[cq]auteur, les sous\-morceaux, les durées
 et la fréquence de replay de chaque fichier.
+Plusieurs titres (une liste de lecture) sont numérotés, puis comptés
+avec leur durée totale (une passe de chaque sous\-morceau joué ; la durée
+d\[cq]un projet celle que tient son fichier, sinon mesurée).
+.TP
+\f[B]\-\-no\-length\f[R]
+Avec \f[B]\-\-list\f[R], ne mesure aucun projet : un projet enregistré
+sans sa durée compte comme de durée inconnue.
+.TP
+\f[B]\-\-playlist\-out\f[R] \f[I]SORTIE\f[R]
+Écrit la liste (fichiers et listes donnés, \f[B]\-\-shuffle\f[R] et
+\f[B]\-\-start\f[R] appliqués) dans la liste de lecture \f[I]SORTIE\f[R],
+comme l\[cq]écrit Save playlist du Player, chaque titre par son chemin
+complet ; rien n\[cq]est joué.
 .TP
 \f[B]\-\-help\f[R], \f[B]\-h\f[R]
 Affiche les options.
@@ -86,6 +103,14 @@ Joue chaque fichier \f[I]N\f[R] fois (1 à 99 ; 1).
 .TP
 \f[B]\-\-forever\f[R]
 Rejoue la liste jusqu\[cq]à Ctrl+C (\f[B]\-\-play\f[R] seulement).
+.TP
+\f[B]\-\-shuffle\f[R]
+Les titres dans un ordre tiré au sort, chacun une fois par tour ; avec
+\f[B]\-\-forever\f[R], un nouveau tirage à chaque tour.
+.TP
+\f[B]\-\-start\f[R] \f[I]N\f[R]
+La liste à partir de son titre \f[I]N\f[R] (1 pour le premier, listes de
+lecture ouvertes) ; avec \f[B]\-\-shuffle\f[R], ce titre d\[cq]abord.
 .TP
 \f[B]\-\-speed\f[R] \f[I]P\f[R]
 La vitesse d\[cq]un morceau en pour cent, hauteur conservée (25 à 400 ;

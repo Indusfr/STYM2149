@@ -31,6 +31,21 @@ msgstr ""
 msgid "*: some tracks play another pattern or are silent here"
 msgstr ""
 
+msgid "+3 dB, +6 dB: into the red, the peaks above 0 dB clipped unless the Volume is lowered; the playback only, never an export"
+msgstr ""
+
+msgid "-1 dB: the default"
+msgstr ""
+
+msgid "-3 dB, -6 dB: headroom, as on a studio mixer's channel"
+msgstr ""
+
+msgid "0 dB: full scale"
+msgstr ""
+
+msgid "1 title of unknown length not counted"
+msgstr ""
+
 msgid "100 %: the note held to the next step"
 msgstr ""
 
@@ -88,6 +103,9 @@ msgstr ""
 msgid "A MIDI Program Change reaches instruments 1 to 127 only (Program Change 0 gives the track its own sound back); those above 127 are chosen in the Instruments window or the INS row"
 msgstr ""
 
+msgid "A Mackie Control extender (XT): its 8 strips the tracks after the surface's; Automatic finds it by its port's name"
+msgstr ""
+
 msgid "A Note-off entry cannot be consolidated: it releases the notes"
 msgstr ""
 
@@ -100,6 +118,9 @@ msgstr ""
 msgid "A VU meter under each track's volume slider in the Session"
 msgstr ""
 
+msgid "A WAV has no tags: FLAC or MP3"
+msgstr ""
+
 msgid "A click before the length makes the line a favourite (a star), or no longer; lines dragged out of the window copy their files there"
 msgstr ""
 
@@ -110,6 +131,18 @@ msgid "A click shows the other one, the bar or the needle (also Settings > Reduc
 msgstr ""
 
 msgid "A clip launched starts at the position of the clip it replaces, not from its beginning"
+msgstr ""
+
+msgid "A clip recorded from a pad of the controller into an empty pattern: its length, then Rec off at its end"
+msgstr ""
+
+msgid "A command: nothing to show"
+msgstr ""
+
+msgid "A copy of the scene into the first pattern not created after it, a new scene below"
+msgstr ""
+
+msgid "A copy of this line in the map shown, where you can change it; it then replaces this one"
 msgstr ""
 
 msgid "A drum hit plays its own sound: no source, no envelope"
@@ -250,6 +283,9 @@ msgstr ""
 msgid "Alt+click: open that track"
 msgstr ""
 
+msgid "Always on top: in the Mini view, the window kept over the other windows (standalone application), as Options > Always on top in Mini"
+msgstr ""
+
 msgid "Always shows the Tracker's Digidrum and DMA columns: without it, they are hidden while no sample of their kind is loaded"
 msgstr ""
 
@@ -265,7 +301,13 @@ msgstr ""
 msgid "An absolute knob, or a relative encoder: 64 +/- (63/65), two's complement (127/1), sign and value"
 msgstr ""
 
+msgid "An entry of this pattern after the Song entry selected, or at the end"
+msgstr ""
+
 msgid "Analog: random pitch offset drawn at each note, up to this many cents"
+msgstr ""
+
+msgid "Any controller: every controller not dedicated to a window follows the window in front"
 msgstr ""
 
 msgid "Append the current pattern to the song (again = one more repeat, Shift = new entry)"
@@ -307,7 +349,7 @@ msgstr ""
 msgid "Attack: time to reach full level after the note starts"
 msgstr ""
 
-msgid "Audition: what the cursor plays when it moves onto a line, stopped. Off; Track: the note of its track, with its instrument and VOL; Row: the notes of every track on the line. As Settings > Tracker > Audition"
+msgid "Audition: what the cursor plays when it moves onto a line, stopped. Off; Track: the note of its track, with its instrument and VOL; Row: the notes of every track on the line"
 msgstr ""
 
 msgid "Authentic 3 ch: one voice per channel, always monophonic"
@@ -323,6 +365,9 @@ msgid "Authentic 3ch and Multi-PSG only: in 16 to 64 channels a track's sampler 
 msgstr ""
 
 msgid "Authentic 3ch and Multi-PSG only: in 16 to 64 channels the Digidrum is a track of its own"
+msgstr ""
+
+msgid "Authentic 3ch and Multi-PSG only: the Digidrum track is a track of its own"
 msgstr ""
 
 msgid "Authentic 3ch and Multi-PSG; not the drum tracks nor the DMA"
@@ -409,6 +454,9 @@ msgstr ""
 msgid "Bits kept: the fewer, the rougher and noisier"
 msgstr ""
 
+msgid "Broadcast -23 dB: as radio and television"
+msgstr ""
+
 msgid "Buzzer Slide (Bxy): the envelope goes up or down this many 1/16 semitones per replay tick; 0 stops it"
 msgstr ""
 
@@ -419,6 +467,9 @@ msgid "Bypass: the sound goes around the inserts, every setting kept; the send b
 msgstr ""
 
 msgid "Bypass: the sound goes around the whole chain, every setting kept"
+msgstr ""
+
+msgid "CH: the YM channel this Digidrum hit plays on: the Hxx of this line, which wins over the sample's own channel; else the sample's own channel, or the track's (the Hxx of the lines above, of the patterns before it in the Song, or the settings). Type A, B or C: the line's Hxx; Delete takes it away"
 msgstr ""
 
 msgid "CMD: commands of this step, click to set them (sync mark, slides); MUL: several"
@@ -511,7 +562,7 @@ msgstr ""
 msgid "Checked: the control goes down when the knob goes up"
 msgstr ""
 
-msgid "Checked: the control's value goes back to the controller on the Feedback output"
+msgid "Checked: the control's value goes back to the controller on the LED feedback port (Settings > Controllers)"
 msgstr ""
 
 msgid "Checked: the learned controls keep their mark outside MIDI learn too"
@@ -535,7 +586,7 @@ msgstr ""
 msgid "Chipdrum sounds 1 to 8, notes 44 to 51 the Digidrum samples 1 to 8; Off: the channel plays as the others"
 msgstr ""
 
-msgid "Choose a folder and export every title of the playlist into it, in its order: a file for each subsong kept, with these options"
+msgid "Choke: a Closed Hat hit lets the Open Hat still ringing go, over the Open Hat's release (a short fade without one)"
 msgstr ""
 
 msgid "Choose a scale first"
@@ -619,6 +670,9 @@ msgstr ""
 msgid "Click: add a point. Drag a point: move it. Alt+drag: bend the line. Right click on a point: its shape"
 msgstr ""
 
+msgid "Click: another pass of the title, at the same place"
+msgstr ""
+
 msgid "Click: choose, add, rename or delete a song."
 msgstr ""
 
@@ -673,6 +727,9 @@ msgstr ""
 msgid "Click: store the focused channel here"
 msgstr ""
 
+msgid "Click: the control framed in green, its window opened"
+msgstr ""
+
 msgid "Click: the cursor, where Play starts (the Song playing: the play head goes there). Drag: the loop region. Right click: the menu"
 msgstr ""
 
@@ -704,6 +761,9 @@ msgid "Color mode: Monochrome, the black and white GEM of the ST on the black an
 msgstr ""
 
 msgid "Color: the grey GEM of the Falcon's TOS 4 on its cyan desktop"
+msgstr ""
+
+msgid "Columns of a grid whose file does not give them"
 msgstr ""
 
 msgid "Comb: a peak at each harmonic of the cutoff, Resonance its strength"
@@ -745,6 +805,9 @@ msgstr ""
 msgid "Constant bitrate of the MP3, in kbit/s"
 msgstr ""
 
+msgid "Copies the scene's clips, its length, its BPM row and its follow actions"
+msgstr ""
+
 msgid "Copy notes with a box first"
 msgstr ""
 
@@ -778,13 +841,22 @@ msgstr ""
 msgid "Count-in: Rec armed while stopped plays 1 or 2 bars of metronome beats before the playback and the recording start (internal clock)"
 msgstr ""
 
-msgid "Cross-fade: the next file of the playlist starts that many seconds before the end of the tune, over it; Fade out/in: the tune fades out over that many seconds, then the next one fades in over as many (0: none; a tune of known length, without Loop)"
+msgid "Creates the pattern and opens this track's clip in the Piano Roll"
+msgstr ""
+
+msgid "Creates the pattern and opens this track's clip in the Tracker"
+msgstr ""
+
+msgid "Creates this pattern, empty, and makes it the current one"
 msgstr ""
 
 msgid "Crossover between the low and the mid bands"
 msgstr ""
 
 msgid "Crossover between the mid and the high bands"
+msgstr ""
+
+msgid "Ctrl+C: copy it whole"
 msgstr ""
 
 msgid "Ctrl+click patches to select them"
@@ -800,6 +872,9 @@ msgid "Custom clock: 16 to 64 ch only"
 msgstr ""
 
 msgid "Custom: a number of lines typed, from 1 to 100000"
+msgstr ""
+
+msgid "Custom: a number of titles typed, from 1 to 2000"
 msgstr ""
 
 msgid "Cut the note under the cursor, or the selection (Ctrl+X)"
@@ -1007,6 +1082,9 @@ msgid "Double click: edit it, the cursor in its column"
 msgstr ""
 
 msgid "Double click: select every note of this pitch"
+msgstr ""
+
+msgid "Double click: the name of the clip edited, as in the Session"
 msgstr ""
 
 msgid "Double click: the note column alone, or all the columns back; Ctrl+double click: every track"
@@ -1276,6 +1354,24 @@ msgstr ""
 msgid "Euclidean rhythm generator"
 msgstr ""
 
+msgid "Every control of the list framed in green at once, its windows opened (the controllers' lines dotted)"
+msgstr ""
+
+msgid "Every line of the controller shown copied into your map (Global), where you can change them"
+msgstr ""
+
+msgid "Every pad and button lit for 2 seconds, a track colour a column"
+msgstr ""
+
+msgid "Every pad and button lit for 2 seconds, a track colour a column; the grid checked pad by pad (a report to send); a new grid learnt (a file written)"
+msgstr ""
+
+msgid "Every pattern after it is created"
+msgstr ""
+
+msgid "Every pattern is created already"
+msgstr ""
+
 msgid "Every project, the Player and the WAV exports; not the registers written"
 msgstr ""
 
@@ -1507,7 +1603,7 @@ msgstr ""
 msgid "Frequency of the second mid band"
 msgstr ""
 
-msgid "From a tune of the playlist to the next: Cross-fade, the next one over the end of the tune; Fade out/in, the tune fades out to silence, then the next one fades in"
+msgid "From a tune of the playlist to the next: No fade, the next one right after it; Cross-fade, the next one over the end of the tune; Fade out, the tune fades out to silence, then the next one at full volume; Fade out/in, the tune fades out, then the next one fades in"
 msgstr ""
 
 msgid "From the middle outwards"
@@ -1693,10 +1789,16 @@ msgstr ""
 msgid "Highest tone period offset of the vibrato table"
 msgstr ""
 
+msgid "History size: how many of the last titles played File > Playlist > History keeps"
+msgstr ""
+
 msgid "Host sync: the host transport starts and stops the sequencer"
 msgstr ""
 
 msgid "How far ahead the limiter looks: it lowers the level before a peak comes"
+msgstr ""
+
+msgid "How far the controller's file was tried on the device: Tested, Partly tested, To test, or From the documentation (written from the maker's guide, not tried)"
 msgstr ""
 
 msgid "How far the level falls while the gate is closed (80 dB: silence)"
@@ -1753,13 +1855,16 @@ msgstr ""
 msgid "INS: play this note with a project instrument (Instruments window, Ctrl+T)"
 msgstr ""
 
-msgid "Import the title played into the Studio's project, as File > Import does (its subsong first), then show the Studio; a project with changes can be saved first"
+msgid "Import the title played into the Studio's project, as File > Import does (the subsong played), without stopping it nor leaving the Player view; a project with changes can be saved first or kept in its tab"
 msgstr ""
 
 msgid "In 3 ch mode, the DMA tracks play the DMA sound"
 msgstr ""
 
 msgid "In Authentic 3ch and Multi-PSG, that of each PSG's machine; in 16 to 64 ch and the Player, Raw or the machine's"
+msgstr ""
+
+msgid "In a host, the controllers keep running while the plugin's window is closed: their pads, maps, lights and scripts, the Mackie surface"
 msgstr ""
 
 msgid "In mono, as the monitor has one speaker; the louder the volume, the more it saturates. Estimated, not measured"
@@ -1772,6 +1877,9 @@ msgid "In the order the keys were pressed"
 msgstr ""
 
 msgid "Information demo: the animation of the Fuji > Information box; Off shows its icon instead"
+msgstr ""
+
+msgid "Information on this title"
 msgstr ""
 
 msgid "Init: the sound of a new track"
@@ -1822,7 +1930,13 @@ msgstr ""
 msgid "It plays with the table on or off; in a pattern, V00 holds it and Vxx starts the notes on step xx"
 msgstr ""
 
+msgid "It replaces no line of a controller here"
+msgstr ""
+
 msgid "Its first 6 pads: bank -, bank +, tracks -, tracks +, stop all, arrangement"
+msgstr ""
+
+msgid "Its menu also chooses the root"
 msgstr ""
 
 msgid "Join: click a note to merge it with the next one on the same row"
@@ -1855,7 +1969,13 @@ msgstr ""
 msgid "Key tracking: the cutoff follows the note played (100 %: an octave per octave, the cutoff set at C4)"
 msgstr ""
 
+msgid "Keys: hidden while the window has no room for them under the note rows (a high zoom or a low screen)"
+msgstr ""
+
 msgid "Keys: the keyboard, or the pads of a percussion track, under the window"
+msgstr ""
+
+msgid "Knobs: next page and previous page in the MIDI map step it"
 msgstr ""
 
 msgid "LFO 1 Depth: LFO 1 is Off"
@@ -1936,7 +2056,10 @@ msgstr ""
 msgid "Launch this clip on its track, at the Session's launch quantization"
 msgstr ""
 
-msgid "Launch: the MIDI keys and pads C2 to G2 pick the patterns 1 to 8, G#2 to B2 the banks A to D (Options > Launch keys: white and black keys), instead of playing"
+msgid "Launch: the MIDI keys and pads C2 to G2 pick the patterns 1 to 8, G#2 to B2 the banks A to D (Settings > Controllers > Launch keys: white and black keys), instead of playing"
+msgstr ""
+
+msgid "Launches the scene: this pattern's clips on every track"
 msgstr ""
 
 msgid "Layer 1 always plays"
@@ -1946,6 +2069,9 @@ msgid "Layer edited: up to four figures, each with its own note, played together
 msgstr ""
 
 msgid "Layout of the computer keyboard; Auto follows the system's"
+msgstr ""
+
+msgid "Layout of the grid: Vertical, a column a track and a row a pattern; Horizontal, a row a track and a column a pattern"
 msgstr ""
 
 msgid "Learn a command (Play/Stop, Record, next pattern...): pick it, then press a pad"
@@ -2146,7 +2272,22 @@ msgstr ""
 msgid "Loop: the table starts again after its last step; Hold: it plays once and holds its last step"
 msgstr ""
 
+msgid "Loops: how many times this title plays before the next one, as Per title (grey). Click: a number of its own"
+msgstr ""
+
+msgid "Loops: how many times this title plays before the next one, its own number. Click: choose, or As Per title"
+msgstr ""
+
+msgid "Loops: how many times this title plays before the next one, with Loop on (Loop is off)"
+msgstr ""
+
+msgid "Loud -11 dB: a loud master"
+msgstr ""
+
 msgid "Loudness of the output (EBU R128): momentary, short-term, integrated since a click on it"
+msgstr ""
+
+msgid "Loudness target: the level to which Normalize > Loudness brings each title, and the export's Audio (in dB of loudness, LUFS)"
 msgstr ""
 
 msgid "Low-pass: the treble above a cutoff taken out; listen before OK"
@@ -2236,6 +2377,9 @@ msgstr ""
 msgid "Makes what is below the frequency mono"
 msgstr ""
 
+msgid "Map by Controller: every line of the controller shown copied into your map (Global)"
+msgstr ""
+
 msgid "Marker: the name of the section that starts here"
 msgstr ""
 
@@ -2248,10 +2392,10 @@ msgstr ""
 msgid "Master FX: the effects of the main output (Ctrl+U)"
 msgstr ""
 
-msgid "Master output level"
+msgid "Master: level of the left output (both with Link)"
 msgstr ""
 
-msgid "Master: level of the left output (both with Link)"
+msgid "Master: level of the mix, before the Output of the main window"
 msgstr ""
 
 msgid "Master: level of the right output (both with Link)"
@@ -2266,7 +2410,10 @@ msgstr ""
 msgid "Memory the samples take out of what the Atari leaves them; red: some do not fit and are silent"
 msgstr ""
 
-msgid "Merge Digi (of the project): in Authentic 3ch and Multi-PSG, the Digidrum track shown in the Tracker column of the"
+msgid "Merge Digi (of the project): the Digidrum track in the column of the YM voice that plays it, a D on the cells with its hits, as in the Tracker"
+msgstr ""
+
+msgid "Merge Digi (of the project): the Digidrum track shown in the column of the YM voice that plays it, its hits as P1-P8 in place of the note (keypad 1-8: a hit, 0: none)"
 msgstr ""
 
 msgid "Merge Digi: the Digidrum hits shown as P1-P8; keypad 1-8 writes one, 0 clears it"
@@ -2278,6 +2425,9 @@ msgstr ""
 msgid "Merge: one trace of left and right (checked); unchecked, a stereo source in two halves, left and right"
 msgstr ""
 
+msgid "Merged with the other MIDI inputs: give it the Controller role in Settings > Controllers to tell it apart"
+msgstr ""
+
 msgid "Metallic content: high gives a ringing cymbal"
 msgstr ""
 
@@ -2285,6 +2435,9 @@ msgid "Metro"
 msgstr ""
 
 msgid "Metronome: click on every beat, bell on the first beat of the bar; right click: its volume"
+msgstr ""
+
+msgid "Mini view: the window kept over the other windows"
 msgstr ""
 
 msgid "Mirror: the figure read backwards"
@@ -2398,7 +2551,7 @@ msgstr ""
 msgid "Mute: the music of the box silent (lit: muted)"
 msgstr ""
 
-msgid "Mute: the playback silent, its volume kept (crossed: on; not the export)"
+msgid "Mute: the playback silent, its volume kept, the oscilloscope and the spectrum still shown (crossed: on; not the export)"
 msgstr ""
 
 msgid "N: the envelope plays the note x N / D"
@@ -2431,6 +2584,15 @@ msgstr ""
 msgid "Name of this slot, 16 characters (shown in its tip and kept in banks): type it, Enter keeps it"
 msgstr ""
 
+msgid "New pattern: an empty pattern after the selected Song entry (at the end without one), made the current one"
+msgstr ""
+
+msgid "New pattern: an empty pattern after the selected entry (at the end without one), made the current one"
+msgstr ""
+
+msgid "New pattern: its scene, and an entry after the selected Song entry (at the end without one); made the current one"
+msgstr ""
+
 msgid "Next 8 tracks"
 msgstr ""
 
@@ -2459,6 +2621,12 @@ msgid "No change of the playlist to redo"
 msgstr ""
 
 msgid "No change of the playlist to undo"
+msgstr ""
+
+msgid "No clip in this scene"
+msgstr ""
+
+msgid "No controller file in use"
 msgstr ""
 
 msgid "No entry of the Song here"
@@ -2515,6 +2683,9 @@ msgstr ""
 msgid "No room for another STE: its DMA track would go past track 64"
 msgstr ""
 
+msgid "No scene copied"
+msgstr ""
+
 msgid "No script and no error"
 msgstr ""
 
@@ -2524,6 +2695,9 @@ msgstr ""
 msgid "No snapshot yet"
 msgstr ""
 
+msgid "No sound of the library plays whole on a real YM (Real YM only)"
+msgstr ""
+
 msgid "No steps selected"
 msgstr ""
 
@@ -2531,6 +2705,9 @@ msgid "No steps selected: drag in the numbers under VOL"
 msgstr ""
 
 msgid "No such pitch table in the bank: the sound's own rows play"
+msgstr ""
+
+msgid "No title of the playlist playing, {1} titles"
 msgstr ""
 
 msgid "No title played yet"
@@ -2563,10 +2740,25 @@ msgstr ""
 msgid "Noise: the DMA sound has no noise"
 msgstr ""
 
+msgid "None of its clips plays"
+msgstr ""
+
+msgid "None: no controller on this window"
+msgstr ""
+
+msgid "Normalize the files written: Off, as they play; Tags, a FLAC or an MP3 tagged with its ReplayGain (the level players bring it to, -18 dB), the sound as it is, and Record all tags the album too; Audio, the sound brought to the loudness target of Settings (the title rendered twice, measured then written)"
+msgstr ""
+
+msgid "Normalize the titles played: Off, as they are; Peak, each title's loudest sample to the peak target of Settings (-1 dB by default); Loudness, each title to the loudness target of Settings (at most +12 dB, its loudest sample at -1 dB at most). A title is measured once, the first time it plays; until then it plays as it is"
+msgstr ""
+
 msgid "Normalize: the peak of the selection (or of everything) at full level"
 msgstr ""
 
 msgid "Not a DMA note: there is no sample to start further in"
+msgstr ""
+
+msgid "Not installed with this copy"
 msgstr ""
 
 msgid "Not on the drum and DMA tracks: their VOL always scales the sound"
@@ -2584,7 +2776,13 @@ msgstr ""
 msgid "Note names: English (C D E) or Latin (Do Re Mi)"
 msgstr ""
 
+msgid "Note of the bottom left pad of a grid whose file does not give it"
+msgstr ""
+
 msgid "Note of this cell: a folded corner and its tooltip"
+msgstr ""
+
+msgid "Note repeat in the MIDI map switches it on and off"
 msgstr ""
 
 msgid "Note table: Imported plays the table of note periods of the imported tune's replay routine; Equal plays equal temperament from Tuning A4, the table kept with the project"
@@ -2612,6 +2810,9 @@ msgid "Nothing copied"
 msgstr ""
 
 msgid "Nothing copied yet"
+msgstr ""
+
+msgid "Nothing is guaranteed: STYM2149 is free software without any warranty"
 msgstr ""
 
 msgid "Nothing learned in the map shown"
@@ -2672,9 +2873,6 @@ msgid "Octaves shown on the virtual keyboard"
 msgstr ""
 
 msgid "Octaves: how many the arpeggio spans, 1 to 4"
-msgstr ""
-
-msgid "Off: nothing"
 msgstr ""
 
 msgid "Off: only a SID Voice plays without square and noise (the volume wave of its timer)"
@@ -2746,6 +2944,12 @@ msgstr ""
 msgid "Opens the device's own control panel"
 msgstr ""
 
+msgid "Opens the pattern in the Piano Roll, on the current track"
+msgstr ""
+
+msgid "Opens the pattern in the Tracker"
+msgstr ""
+
 msgid "Order in which the notes are played"
 msgstr ""
 
@@ -2767,7 +2971,7 @@ msgstr ""
 msgid "Output chain: in Authentic 3ch and Multi-PSG, that of each PSG's machine, ST or STE (set Computer)"
 msgstr ""
 
-msgid "Output level of STYM2149: the Master of the Mixer"
+msgid "Output level of STYM2149: what goes to the sound card or the host, after everything (70: 0 dB)"
 msgstr ""
 
 msgid "Output of the PSG on the stereo Master: left, right or both"
@@ -2779,10 +2983,16 @@ msgstr ""
 msgid "Overdub: record the notes played into this clip while it loops (launched first if it does not play)"
 msgstr ""
 
+msgid "Overview strip: hidden while the window has no room for it under the note rows (a high zoom or a low screen)"
+msgstr ""
+
 msgid "Overview strip: one line per channel; in Song mode, the next patterns (right click: the whole Song)"
 msgstr ""
 
 msgid "Overview: the whole Song above the time line"
+msgstr ""
+
+msgid "Own loop of {1} steps"
 msgstr ""
 
 msgid "Own rate of the timer: that many interrupts a second whatever the note, the TMR row of the table moving it in cents; empty: the timer follows the note"
@@ -2887,7 +3097,16 @@ msgstr ""
 msgid "Pause: the notes cut, the position kept; Pause or Play goes on"
 msgstr ""
 
+msgid "Pause: the title held where it is; Pause or Play takes it up there"
+msgstr ""
+
+msgid "Pause: the title held where it is; Play takes it up there"
+msgstr ""
+
 msgid "Pause: with the internal clock only"
+msgstr ""
+
+msgid "Peak target: the level to which Normalize > Peak brings each title's loudest sample, at most +12 dB"
 msgstr ""
 
 msgid "Pencil: zoomed in until a frame takes two pixels, drag to redraw the frames"
@@ -2983,6 +3202,9 @@ msgstr ""
 msgid "Pitch written by the generator"
 msgstr ""
 
+msgid "Pitch, the Bend range either way, in semitones"
+msgstr ""
+
 msgid "Pixels: Sharp puts each pixel on whole screen pixels; Smooth draws the letters and icons with anti-aliasing"
 msgstr ""
 
@@ -3055,6 +3277,12 @@ msgstr ""
 msgid "Play: go on from the pause"
 msgstr ""
 
+msgid "Play: the title from its start"
+msgstr ""
+
+msgid "Play: the title taken up where Pause held it"
+msgstr ""
+
 msgid "Played again by the Loop before it (»2: the second time). Click: select the entry; what you change changes it everywhere"
 msgstr ""
 
@@ -3073,6 +3301,9 @@ msgstr ""
 msgid "Plays {1} one octave up"
 msgstr ""
 
+msgid "Podcast -16 dB: the default"
+msgstr ""
+
 msgid "Polymetry: the tracks' own lengths, step divisions, phases and restarts"
 msgstr ""
 
@@ -3083,6 +3314,9 @@ msgid "Polyphonic: chords in the grid and under your fingers, up to {1} voices"
 msgstr ""
 
 msgid "Polyphonic: hits ring on together, up to {1} at once"
+msgstr ""
+
+msgid "Position in the playlist"
 msgstr ""
 
 msgid "Position line: how the Tracker shows the line played in monochrome, white between two black rules (Framed) or white on black (Inverse); green in Color"
@@ -3187,6 +3421,9 @@ msgstr ""
 msgid "Ratio of the mid band"
 msgstr ""
 
+msgid "Raw: the export without Settings' Speaker nor the STE's Bass, Treble and Glide, the chip's output flat (Off: as the Player plays it)"
+msgstr ""
+
 msgid "Read a table from a file into this track"
 msgstr ""
 
@@ -3197,6 +3434,9 @@ msgid "Ready-made tables: arpeggios, vibrato, fall, tremolo, noise burst"
 msgstr ""
 
 msgid "Rec: the clips launched and stopped written into the Song at their step, while it plays (right click: add at the end of the Song or replace it)"
+msgstr ""
+
+msgid "Record the playlist with these options: Playlist, a file for each subsong kept, into a folder; Mix, the whole playlist in one file, as it plays; Folder, the files of a folder and of its subfolders"
 msgstr ""
 
 msgid "Record while playing"
@@ -3214,6 +3454,9 @@ msgstr ""
 msgid "Register stream played at the VBL rate. The register strip and scope follow."
 msgstr ""
 
+msgid "Release in ms: 0 plays the whole hit whatever the note; above 0, the hit rings while the note or the step holds it, then fades out over this time (0 to 999)"
+msgstr ""
+
 msgid "Release of the filter envelope once the track holds no note"
 msgstr ""
 
@@ -3221,6 +3464,9 @@ msgid "Release part: from this step to the end of the table, played once at note
 msgstr ""
 
 msgid "Release: time to fade out once the note ends"
+msgstr ""
+
+msgid "Reload the controller files, open their folder, copy the factory file in use to your folder, export or import a controller"
 msgstr ""
 
 msgid "Remove every binding of the map shown"
@@ -3394,7 +3640,7 @@ msgstr ""
 msgid "Rotate pattern right"
 msgstr ""
 
-msgid "Row: the notes of every track on that line"
+msgid "Rows of a grid whose file does not give them"
 msgstr ""
 
 msgid "Rows shown in the window"
@@ -3520,6 +3766,9 @@ msgstr ""
 msgid "Saturation: a soft, warm rounding of the peaks"
 msgstr ""
 
+msgid "Save a sound in the Patches window first"
+msgstr ""
+
 msgid "Save the current patch to the library"
 msgstr ""
 
@@ -3550,6 +3799,9 @@ msgstr ""
 msgid "Scene: this pattern on all the tracks (right click: its name, colour and follow action)"
 msgstr ""
 
+msgid "Scroll the Song's entries: an arrow by one entry, a click beside the thumb by the entries shown"
+msgstr ""
+
 msgid "Scroll the notes B0-C9: an arrow by 1 semitone, a click beside the thumb by 1 octave, the wheel by 1 semitone"
 msgstr ""
 
@@ -3572,6 +3824,9 @@ msgid "Select a block of steps first"
 msgstr ""
 
 msgid "Select a cell first"
+msgstr ""
+
+msgid "Select a scene first"
 msgstr ""
 
 msgid "Select every block of this pattern"
@@ -3667,9 +3922,6 @@ msgstr ""
 msgid "Show the control rows"
 msgstr ""
 
-msgid "Show the grid controller: the cells its pads cover framed, a held pad's cell pressed in, and the controller drawn small with its lights"
-msgstr ""
-
 msgid "Show the instrument numbers in hexadecimal, 001 to FFF as in the Tracker's INS column"
 msgstr ""
 
@@ -3697,13 +3949,13 @@ msgstr ""
 msgid "Shows the curve of the EQ over the spectrum; drag its points to set the EQ (wheel over a mid: its Q)"
 msgstr ""
 
+msgid "Shows the rows for those who write or test controller files: the file's status, its script and log, the files, the checks pad by pad"
+msgstr ""
+
 msgid "Silence: the selection set to zero"
 msgstr ""
 
 msgid "Size of the cells, whatever the window's: a wider window shows more tracks"
-msgstr ""
-
-msgid "Size of the controller drawn under the grid"
 msgstr ""
 
 msgid "Size of the room of Reverb B"
@@ -3778,7 +4030,10 @@ msgstr ""
 msgid "Snapshots: the clips of every track kept under a name, launched again, or written into the Song in order"
 msgstr ""
 
-msgid "Soft clip: a gentle saturation of the output instead of a hard clip"
+msgid "Soft clip: 16 to 64 ch only. Authentic 3ch and Multi-PSG play as a real ST or STE, without one"
+msgstr ""
+
+msgid "Soft clip: at the very end of the output, linear up to -1 dBFS, rounds off only what goes beyond instead of a hard clip"
 msgstr ""
 
 msgid "Solo (Ctrl+click: this track alone; Alt+click: every track; drag along the row)"
@@ -3967,7 +4222,16 @@ msgstr ""
 msgid "Stop this track in the Session"
 msgstr ""
 
+msgid "Stop: the title back to its start"
+msgstr ""
+
 msgid "Stops all the tracks at the next loop of the pattern"
+msgstr ""
+
+msgid "Stops the tracks that play or wait for this scene's clips"
+msgstr ""
+
+msgid "Streaming -14 dB: as Spotify and YouTube"
 msgstr ""
 
 msgid "Stretch x2: the notes twice as long and twice as far apart"
@@ -4025,6 +4289,12 @@ msgid "Switch the compact view on or off (Options > Compact view)"
 msgstr ""
 
 msgid "Switch the compact view on or off (the Compact button)"
+msgstr ""
+
+msgid "Switch the compact view on or off; from Mini, back to the view before (Options > Player view)"
+msgstr ""
+
+msgid "Switch the compact view on or off; from Mini, back to the view before (Options > View)"
 msgstr ""
 
 msgid "Switches this effect on or off, as the first row of its frame does"
@@ -4204,10 +4474,16 @@ msgstr ""
 msgid "The ARP, PER and FIX rows of the track's sound"
 msgstr ""
 
+msgid "The C the white keys start from"
+msgstr ""
+
 msgid "The DMA sample of this step starts this far in, in steps of 256 frames"
 msgstr ""
 
 msgid "The DMA sound needs the STE: set Computer to STE to use this sample"
+msgstr ""
+
+msgid "The Digidrum track in the column of the YM voice that plays it, a D on the cells with its hits, as in the Tracker"
 msgstr ""
 
 msgid "The Digidrum track plays samples only"
@@ -4222,7 +4498,16 @@ msgstr ""
 msgid "The MIDI output the values go back to (LEDs, rings, motorised faders)"
 msgstr ""
 
+msgid "The MIDI output the values of the MIDI map go back to (LEDs, rings, motorised faders): its Back boxes"
+msgstr ""
+
+msgid "The Mixer on a Mackie Control surface: Automatic finds it by its port's name"
+msgstr ""
+
 msgid "The PSG: the sum of its tracks, after its level"
+msgstr ""
+
+msgid "The Session on the pads: As the window, turned with the window's Layout; Vertical, a column a track and a row a pattern; Horizontal, a row a track and a column a pattern, the arrows and the scene buttons turned with them"
 msgstr ""
 
 msgid "The Session's scenes, a square per column: green a clip playing, framed a clip waiting, black the clip edited"
@@ -4243,10 +4528,13 @@ msgstr ""
 msgid "The Song's entries, the one played lit. Settings > Tracker order list shows or hides them"
 msgstr ""
 
-msgid "The Tracker's Audition button sets it too"
+msgid "The Tracker's lines on the pads: Vertical, a column a track and the lines going down, as in the window; Horizontal, a row a track and the lines going right"
 msgstr ""
 
 msgid "The YM voices: in the middle as on an ST, or from left to right (ABC, ACB) as the ST's stereo modification"
+msgstr ""
+
+msgid "The application keeps them while it runs"
 msgstr ""
 
 msgid "The audio device the application plays on"
@@ -4270,7 +4558,13 @@ msgstr ""
 msgid "The bindings before"
 msgstr ""
 
+msgid "The bindings heard on every port"
+msgstr ""
+
 msgid "The block reaches the end of the track"
+msgstr ""
+
+msgid "The bottom left 4 x 4 pads play the 8 Chipdrums then the 8 Digidrums; the 8 pads at their right choose the rate of note repeat"
 msgstr ""
 
 msgid "The channel heard: any, or one of 1 to 16"
@@ -4286,6 +4580,21 @@ msgid "The compact Player view has no desktop: switch Compact off"
 msgstr ""
 
 msgid "The compact view has no desktop: switch Options > Compact view off"
+msgstr ""
+
+msgid "The controller dedicated to this window: it works on it whichever window is in front, and a pad or a button of it brings the window in front"
+msgstr ""
+
+msgid "The controller whose settings the rows below show and change, among the ports given the role Controller in PORTS"
+msgstr ""
+
+msgid "The controller's brand: Automatic, the file whose ports match; None, no file"
+msgstr ""
+
+msgid "The controller's model among the files of its brand; your files are marked *"
+msgstr ""
+
+msgid "The controls of one window, with the port each one is heard on"
 msgstr ""
 
 msgid "The effects of Master FX and their chain"
@@ -4318,10 +4627,16 @@ msgstr ""
 msgid "The faders' values in dB"
 msgstr ""
 
+msgid "The files in the order they were added (with Reverse order: the newest first)"
+msgstr ""
+
 msgid "The frames shown"
 msgstr ""
 
 msgid "The grid puts the cut at the start or the end of the entry"
+msgstr ""
+
+msgid "The grid's MIDI port: its pads play the clips of the Session, the steps of the Piano Roll, the Song of the Sequencer, a keyboard"
 msgstr ""
 
 msgid "The host chooses the audio output and sends MIDI to the plugin"
@@ -4330,13 +4645,22 @@ msgstr ""
 msgid "The host closes the plugin"
 msgstr ""
 
+msgid "The host's window: its own settings keep it on top or not"
+msgstr ""
+
 msgid "The instruments after (Page Down; right click: the last page; the wheel)"
 msgstr ""
 
 msgid "The instruments before (Page Up; right click: the first page; the wheel)"
 msgstr ""
 
+msgid "The keys of a keyboard that launch the patterns and pick the banks"
+msgstr ""
+
 msgid "The lanes: the source and the machine on two lanes, overlaid, or one of them"
+msgstr ""
+
+msgid "The last column of pads launches the scenes"
 msgstr ""
 
 msgid "The length of the track's steps: the Song's resolution or one of its own"
@@ -4375,6 +4699,12 @@ msgstr ""
 msgid "The name of each chord above the step where it starts"
 msgstr ""
 
+msgid "The name of this clip, written in the cell from the Large size, in its tooltip and on its block in the Sequencer"
+msgstr ""
+
+msgid "The name of this pattern's clip on the current track, as in the Session: in this window's title, the Session's cell and the Sequencer's block"
+msgstr ""
+
 msgid "The next PSG"
 msgstr ""
 
@@ -4399,6 +4729,9 @@ msgstr ""
 msgid "The notes you write, move or pick sound"
 msgstr ""
 
+msgid "The number of Per title, in the PLAYER frame"
+msgstr ""
+
 msgid "The octaves above the notes held"
 msgstr ""
 
@@ -4418,6 +4751,9 @@ msgid "The output"
 msgstr ""
 
 msgid "The output channels the application plays on, two by two"
+msgstr ""
+
+msgid "The pads of the keyboard and the drums held play again at this rate, on the tempo"
 msgstr ""
 
 msgid "The pads play the eight Digidrums after"
@@ -4444,6 +4780,18 @@ msgstr ""
 msgid "The playlist is empty"
 msgstr ""
 
+msgid "The playlist lasts {1}"
+msgstr ""
+
+msgid "The plugin holds a single project"
+msgstr ""
+
+msgid "The port heard: any, or a controller's own port (Settings > Controllers)"
+msgstr ""
+
+msgid "The ports' roles and the file of each port saved with the project, given back to them at its opening"
+msgstr ""
+
 msgid "The previous PSG"
 msgstr ""
 
@@ -4457,6 +4805,15 @@ msgid "The ruler in milliseconds, frames or steps of the sequencer"
 msgstr ""
 
 msgid "The sample rate of the device"
+msgstr ""
+
+msgid "The scale of the grid's keyboard: Chromatic, a semitone a pad; a scale, only its notes, a degree a pad and three a row up; the root lit"
+msgstr ""
+
+msgid "The scene selected: launch, stop, copy, paste, clear, duplicate, open, add to the Song, name, colour, follow actions"
+msgstr ""
+
+msgid "The seconds of the fade: Cross-fade, the next file of the playlist starts that many seconds before the end of the tune, over it; Fade out, the tune fades out over that many seconds; Fade out/in, the next one fades in over as many after it (a tune of known length, without Loop)"
 msgstr ""
 
 msgid "The selected steps (drag in the numbers under VOL): copy, cut, paste, clear. Ctrl+C, Ctrl+X, Ctrl+V, Delete, Ctrl+A"
@@ -4474,7 +4831,13 @@ msgstr ""
 msgid "The song played and edited: other songs of the project share its patterns (the subsongs of its SNDH)"
 msgstr ""
 
+msgid "The sounds saved in the Patches window, by category"
+msgstr ""
+
 msgid "The stage this place plays: the one picked swaps with it (or drag onto another place); the main output goes through them in this order, then the Limiter"
+msgstr ""
+
+msgid "The state of the file's script; its menu shows its log and the files that do not read"
 msgstr ""
 
 msgid "The step volume of Settings > Engine > REPLAY"
@@ -4555,7 +4918,16 @@ msgstr ""
 msgid "The tracks: their level from -48 to 0 dB, under each T, N and E of what it plays now (D: a sample)"
 msgstr ""
 
+msgid "The tune has no loop in its first 10 minutes: its length is unknown, Time exports the slider's seconds."
+msgstr ""
+
+msgid "The tune lasts {1} (measured), its loop from {2}."
+msgstr ""
+
 msgid "The tune loaded plays the STE DMA sound"
+msgstr ""
+
+msgid "The tune's length is being measured."
 msgstr ""
 
 msgid "The voices of the PSG shown: level (hatched: the envelope, striped: a Digidrum), T tone, N noise, E envelope, D Digidrum, tone period and note; click a voice to show its registers in the register monitor. On an STE, the DMA row: click it to show that PSG's DMA sound alone in the oscilloscope"
@@ -4576,6 +4948,9 @@ msgstr ""
 msgid "The whole sample: drag the frame to move the view"
 msgstr ""
 
+msgid "The window or the controller shown"
+msgstr ""
+
 msgid "The zoom is chosen in full screen only"
 msgstr ""
 
@@ -4585,7 +4960,31 @@ msgstr ""
 msgid "This cell has no note"
 msgstr ""
 
+msgid "This cell plays nothing: no clip to name"
+msgstr ""
+
+msgid "This controller's file maps nothing"
+msgstr ""
+
+msgid "This pattern is not created yet"
+msgstr ""
+
 msgid "This pattern is not in the Song: its clips have no curve"
+msgstr ""
+
+msgid "This title: level {1} dB (LUFS), peak {2} dB, gain {3} dB"
+msgstr ""
+
+msgid "This title: level {1} dB (LUFS), peak {2} dB, gain {3} dB (held by its peak or by +12 dB)"
+msgstr ""
+
+msgid "This title: measuring..."
+msgstr ""
+
+msgid "This title: not measured yet"
+msgstr ""
+
+msgid "This title: silent, played as it is"
 msgstr ""
 
 msgid "This track has no curve in the Song"
@@ -4693,10 +5092,19 @@ msgstr ""
 msgid "Timer: the timer effects on the steps of the Atari MFP 68901, or Free, continuous"
 msgstr ""
 
+msgid "Title {1} of {2} drawn"
+msgstr ""
+
+msgid "Title {1} of {2} in the playlist"
+msgstr ""
+
 msgid "Toggle: a press acts once; Held: the press and the release both act, so a pad works while held"
 msgstr ""
 
 msgid "Tone: darker to the left, brighter to the right (a low-pass from 1 kHz to 18 kHz)"
+msgstr ""
+
+msgid "Too large for this screen"
 msgstr ""
 
 msgid "Toolbar: a row of buttons for the actions of the blocks' menu"
@@ -4744,9 +5152,6 @@ msgstr ""
 msgid "Track {1} - {2}"
 msgstr ""
 
-msgid "Track: the note of the cursor's track, with its instrument and VOL"
-msgstr ""
-
 msgid "Tracker: the pattern as lines and columns, typed from the keyboard (Ctrl+L)"
 msgstr ""
 
@@ -4781,6 +5186,12 @@ msgid "Tuning: the frequency of A4, from which every note is tuned (350 to 480 H
 msgstr ""
 
 msgid "Turn the whole curve upside down: the slide runs from the target note back to the start"
+msgstr ""
+
+msgid "Turned off in Audio/MIDI settings"
+msgstr ""
+
+msgid "Two controllers of the same file as one wide grid: the second's frame right of the first's, moving with it"
 msgstr ""
 
 msgid "Two octaves: the chord repeats an octave higher before looping"
@@ -4927,7 +5338,7 @@ msgstr ""
 msgid "Volume of the left side (both with Link)"
 msgstr ""
 
-msgid "Volume of the playback (not of the export)"
+msgid "Volume of the playback heard (not of the export, nor of the oscilloscope and the spectrum)"
 msgstr ""
 
 msgid "Volume of the right side (both with Link)"
@@ -4960,13 +5371,19 @@ msgstr ""
 msgid "What Load takes from a stereo file: its left channel, its right channel, or both mixed"
 msgstr ""
 
+msgid "What one controller does, with the window of each control"
+msgstr ""
+
+msgid "What the 8 knobs of the controllers turn: the sound, its envelope, the volumes or pans of the Mixer's bank, the Track FX, the modulation"
+msgstr ""
+
 msgid "What the LFO moves: volume, noise period, envelope period, SID ratio, pitch, or pan, the cutoff of the track's filter and a setting of its Track FX (16 to 64 channels)"
 msgstr ""
 
-msgid "What the Tracker plays when its cursor moves onto a line, stopped"
+msgid "What the steps show and edit: R13, their envelope shapes; EP, their envelope period in semitones above the track's (buzzer FM), a Hld step's too"
 msgstr ""
 
-msgid "What the steps show and edit: R13, their envelope shapes; EP, their envelope period in semitones above the track's (buzzer FM), a Hld step's too"
+msgid "What this MIDI port does: Keyboard plays the instrument and the MIDI map, Controller opens it with its file (several at once, each with its map, lights and script), Mackie surface takes it for the Mixer, Off leaves it unread"
 msgstr ""
 
 msgid "When a clip launched starts: at the next loop of the pattern played, bar, beat, or at the next step"
@@ -5023,10 +5440,13 @@ msgstr ""
 msgid "With Imported, Tuning A4 tunes only the pitches between two semitones"
 msgstr ""
 
+msgid "With Loop, in the playlist: how many times each title plays through before the next one (its first pass, then its loop); ∞: the title loops until you go on. A title's own number in the playlist's Loops column wins"
+msgstr ""
+
 msgid "With Loop, when listening and in the export: Start plays each pass again from the start of the tune; Loop point lets the tune play its own loop (a YM's loop frame, an SNDH's routine going on, a module's or a song's restart position)"
 msgstr ""
 
-msgid "With Loop: Time exports the seconds of the slider; Loops exports the tune as many times through as the slider (1 to 8), whole, then the fade out (a tune of unknown length: Time)"
+msgid "With Loop: Time exports the seconds of the slider; Loops exports the tune as many times through as the slider (1 to 8), whole, then the fade out; Playlist exports it as many times as the playlist plays it (its Loops in the list, else Per title; greyed when the title is not in the playlist or loops there without end) (a tune whose length cannot be measured: Time)"
 msgstr ""
 
 msgid "WizzCat: the Replay ST of Delta Force (1991), 1024 levels"
@@ -5068,9 +5488,6 @@ msgstr ""
 msgid "YM mixing: how the three voices of the YM add up into its output"
 msgstr ""
 
-msgid "YM voice that plays it, its hits as P1-P8 in place of the note (keypad 1-8: a hit, 0: none)"
-msgstr ""
-
 msgid "YM-Tracker plays the three channels of one chip: switch to Authentic 3ch"
 msgstr ""
 
@@ -5096,6 +5513,12 @@ msgid "maxYMiser plays the three channels of one chip: switch to Authentic 3ch"
 msgstr ""
 
 msgid "{1} dB"
+msgstr ""
+
+msgid "{1} one pass, {2} with its {3} passes"
+msgstr ""
+
+msgid "{1} titles of unknown length not counted"
 msgstr ""
 
 msgid "{1}, line {2}"
@@ -5431,6 +5854,10 @@ msgid "1 or the key left of 1"
 msgstr ""
 
 msgctxt "ui"
+msgid "1 pass (Loop off)"
+msgstr ""
+
+msgctxt "ui"
 msgid "1 step"
 msgstr ""
 
@@ -5515,6 +5942,10 @@ msgid "3xx without a note before it in the pattern: {1}."
 msgstr ""
 
 msgctxt "ui"
+msgid "4 bars"
+msgstr ""
+
+msgctxt "ui"
 msgid "4 loops"
 msgstr ""
 
@@ -5575,6 +6006,10 @@ msgid "71.2 Hz (Monochrome)"
 msgstr ""
 
 msgctxt "ui"
+msgid "8 bars"
+msgstr ""
+
+msgctxt "ui"
 msgid "8 loops"
 msgstr ""
 
@@ -5608,6 +6043,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "A click launches a cell or a scene (Alt: its curves the other way); double click: Piano Roll (Alt: Tracker); drag: copy."
+msgstr ""
+
+msgctxt "ui"
+msgid "A controller of this id is already there:"
 msgstr ""
 
 msgctxt "ui"
@@ -5731,6 +6170,10 @@ msgid "Add the patches of the file to the library,"
 msgstr ""
 
 msgctxt "ui"
+msgid "Add to Song"
+msgstr ""
+
+msgctxt "ui"
 msgid "Add to favourites"
 msgstr ""
 
@@ -5751,6 +6194,10 @@ msgid "Advised"
 msgstr ""
 
 msgctxt "ui"
+msgid "After N titles"
+msgstr ""
+
+msgctxt "ui"
 msgid "Aftertouch"
 msgstr ""
 
@@ -5760,6 +6207,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Aka pygmies"
+msgstr ""
+
+msgctxt "ui"
+msgid "Album: level {1} dB, gain {2} dB"
 msgstr ""
 
 msgctxt "ui"
@@ -5867,6 +6318,10 @@ msgid "Always"
 msgstr ""
 
 msgctxt "ui"
+msgid "Always on top"
+msgstr ""
+
+msgctxt "ui"
 msgid "Amber"
 msgstr ""
 
@@ -5904,6 +6359,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Any"
+msgstr ""
+
+msgctxt "ui"
+msgid "Any controller"
 msgstr ""
 
 msgctxt "ui"
@@ -5979,6 +6438,14 @@ msgid "Articulation"
 msgstr ""
 
 msgctxt "ui"
+msgid "As Per title"
+msgstr ""
+
+msgctxt "ui"
+msgid "As the window"
+msgstr ""
+
+msgctxt "ui"
 msgid "At each Song entry"
 msgstr ""
 
@@ -6000,6 +6467,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Attack noise"
+msgstr ""
+
+msgctxt "ui"
+msgid "Audio"
 msgstr ""
 
 msgctxt "ui"
@@ -6039,7 +6510,15 @@ msgid "Author"
 msgstr ""
 
 msgctxt "ui"
+msgid "Author (SCAN)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Author(s)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Author:"
 msgstr ""
 
 msgctxt "ui"
@@ -6052,6 +6531,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Automate"
+msgstr ""
+
+msgctxt "ui"
+msgid "Automatic"
+msgstr ""
+
+msgctxt "ui"
+msgid "Automatic (Extender)"
 msgstr ""
 
 msgctxt "ui"
@@ -6203,6 +6690,10 @@ msgid "Blue"
 msgstr ""
 
 msgctxt "ui"
+msgid "Blues"
+msgstr ""
+
+msgctxt "ui"
 msgid "Blues major"
 msgstr ""
 
@@ -6231,7 +6722,15 @@ msgid "Box (AtariAudio)"
 msgstr ""
 
 msgctxt "ui"
+msgid "Brand"
+msgstr ""
+
+msgctxt "ui"
 msgid "Brazilian samba"
+msgstr ""
+
+msgctxt "ui"
+msgid "Broadcast -23 dB"
 msgstr ""
 
 msgctxt "ui"
@@ -6339,6 +6838,10 @@ msgid "Capture"
 msgstr ""
 
 msgctxt "ui"
+msgid "Capture MIDI"
+msgstr ""
+
+msgctxt "ui"
 msgid "Capture host"
 msgstr ""
 
@@ -6387,6 +6890,18 @@ msgid "Channel (track mixer)"
 msgstr ""
 
 msgctxt "ui"
+msgid "Channel A"
+msgstr ""
+
+msgctxt "ui"
+msgid "Channel B"
+msgstr ""
+
+msgctxt "ui"
+msgid "Channel C"
+msgstr ""
+
+msgctxt "ui"
 msgid "Channel {1}"
 msgstr ""
 
@@ -6416,6 +6931,22 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Channels {1}-{2} already contain data."
+msgstr ""
+
+msgctxt "ui"
+msgid "Channels: {1}, bars: {2}, {3} BPM."
+msgstr ""
+
+msgctxt "ui"
+msgid "Check"
+msgstr ""
+
+msgctxt "ui"
+msgid "Check pad by pad"
+msgstr ""
+
+msgctxt "ui"
+msgid "Check pad by pad..."
 msgstr ""
 
 msgctxt "ui"
@@ -6468,6 +6999,18 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Chipdrum only: do not retrigger while it still rings"
+msgstr ""
+
+msgctxt "ui"
+msgid "Choke"
+msgstr ""
+
+msgctxt "ui"
+msgid "Choke: the Closed Hat cuts the Open Hat"
+msgstr ""
+
+msgctxt "ui"
+msgid "Choose a model"
 msgstr ""
 
 msgctxt "ui"
@@ -6671,7 +7214,15 @@ msgid "Clip"
 msgstr ""
 
 msgctxt "ui"
+msgid "Clip name..."
+msgstr ""
+
+msgctxt "ui"
 msgid "Clock"
+msgstr ""
+
+msgctxt "ui"
+msgid "Clone pattern"
 msgstr ""
 
 msgctxt "ui"
@@ -6711,11 +7262,19 @@ msgid "Column"
 msgstr ""
 
 msgctxt "ui"
+msgid "Columns"
+msgstr ""
+
+msgctxt "ui"
 msgid "Columns {1}"
 msgstr ""
 
 msgctxt "ui"
 msgid "Comb"
+msgstr ""
+
+msgctxt "ui"
+msgid "Comes in front on a pad or button"
 msgstr ""
 
 msgctxt "ui"
@@ -6755,6 +7314,10 @@ msgid "Composer (COMM)"
 msgstr ""
 
 msgctxt "ui"
+msgid "Composer (SCCN)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Compress"
 msgstr ""
 
@@ -6780,6 +7343,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Computer"
+msgstr ""
+
+msgctxt "ui"
+msgid "Computer Keyboard"
 msgstr ""
 
 msgctxt "ui"
@@ -6855,11 +7422,27 @@ msgid "Control surface"
 msgstr ""
 
 msgctxt "ui"
-msgid "Controller file"
+msgid "Controller"
+msgstr ""
+
+msgctxt "ui"
+msgid "Controller ({1})"
 msgstr ""
 
 msgctxt "ui"
 msgid "Controller scripts run by Lua (PUC-Rio, MIT)."
+msgstr ""
+
+msgctxt "ui"
+msgid "Controllers"
+msgstr ""
+
+msgctxt "ui"
+msgid "Controllers manual"
+msgstr ""
+
+msgctxt "ui"
+msgid "Controllers..."
 msgstr ""
 
 msgctxt "ui"
@@ -6872,6 +7455,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Converter (CONV)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Converter (SCTG)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Converter:"
 msgstr ""
 
 msgctxt "ui"
@@ -6911,11 +7502,19 @@ msgid "Copy settings"
 msgstr ""
 
 msgctxt "ui"
+msgid "Copy text"
+msgstr ""
+
+msgctxt "ui"
 msgid "Copy this file to my folder"
 msgstr ""
 
 msgctxt "ui"
 msgid "Copy to"
+msgstr ""
+
+msgctxt "ui"
+msgid "Copy to Global"
 msgstr ""
 
 msgctxt "ui"
@@ -6991,11 +7590,35 @@ msgid "Cursor"
 msgstr ""
 
 msgctxt "ui"
+msgid "Cursor down"
+msgstr ""
+
+msgctxt "ui"
+msgid "Cursor left"
+msgstr ""
+
+msgctxt "ui"
 msgid "Cursor moves with the play line"
 msgstr ""
 
 msgctxt "ui"
+msgid "Cursor page down"
+msgstr ""
+
+msgctxt "ui"
+msgid "Cursor page up"
+msgstr ""
+
+msgctxt "ui"
+msgid "Cursor right"
+msgstr ""
+
+msgctxt "ui"
 msgid "Cursor stays on its line"
+msgstr ""
+
+msgctxt "ui"
+msgid "Cursor up"
 msgstr ""
 
 msgctxt "ui"
@@ -7055,6 +7678,10 @@ msgid "Custom {1} lines..."
 msgstr ""
 
 msgctxt "ui"
+msgid "Custom {1} titles..."
+msgstr ""
+
+msgctxt "ui"
 msgid "Custom..."
 msgstr ""
 
@@ -7096,6 +7723,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "DELAY"
+msgstr ""
+
+msgctxt "ui"
+msgid "DEVELOPER"
 msgstr ""
 
 msgctxt "ui"
@@ -7171,7 +7802,11 @@ msgid "Default length"
 msgstr ""
 
 msgctxt "ui"
-msgid "Default subsong (!#)"
+msgid "Default subsong (#!)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Default subsong (SCDF)"
 msgstr ""
 
 msgctxt "ui"
@@ -7188,6 +7823,18 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Delay"
+msgstr ""
+
+msgctxt "ui"
+msgid "Delay feedback"
+msgstr ""
+
+msgctxt "ui"
+msgid "Delay mix"
+msgstr ""
+
+msgctxt "ui"
+msgid "Delay time"
 msgstr ""
 
 msgctxt "ui"
@@ -7247,11 +7894,31 @@ msgid "Desktop rows"
 msgstr ""
 
 msgctxt "ui"
+msgid "Detect: move a fader"
+msgstr ""
+
+msgctxt "ui"
+msgid "Detect: move a fader..."
+msgstr ""
+
+msgctxt "ui"
+msgid "Detect: press a pad"
+msgstr ""
+
+msgctxt "ui"
+msgid "Detect: press a pad..."
+msgstr ""
+
+msgctxt "ui"
 msgid "Detune"
 msgstr ""
 
 msgctxt "ui"
 msgid "Detune and Analog"
+msgstr ""
+
+msgctxt "ui"
+msgid "Developer options"
 msgstr ""
 
 msgctxt "ui"
@@ -7531,6 +8198,10 @@ msgid "Drum pads"
 msgstr ""
 
 msgctxt "ui"
+msgid "Drums played by"
+msgstr ""
+
+msgctxt "ui"
 msgid "Duck release"
 msgstr ""
 
@@ -7591,6 +8262,10 @@ msgid "EXPORT"
 msgstr ""
 
 msgctxt "ui"
+msgid "EXPRESSION"
+msgstr ""
+
+msgctxt "ui"
 msgid "Each VOL times this percentage, within 0 to F."
 msgstr ""
 
@@ -7604,6 +8279,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Edit"
+msgstr ""
+
+msgctxt "ui"
+msgid "Edit this control"
 msgstr ""
 
 msgctxt "ui"
@@ -7739,6 +8418,10 @@ msgid "Envelope"
 msgstr ""
 
 msgctxt "ui"
+msgid "Envelope freq"
+msgstr ""
+
+msgctxt "ui"
 msgid "Envelope restart"
 msgstr ""
 
@@ -7752,6 +8435,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Equal"
+msgstr ""
+
+msgctxt "ui"
+msgid "Error"
 msgstr ""
 
 msgctxt "ui"
@@ -7848,6 +8535,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Export as text..."
+msgstr ""
+
+msgctxt "ui"
+msgid "Export controller"
+msgstr ""
+
+msgctxt "ui"
+msgid "Export controller..."
 msgstr ""
 
 msgctxt "ui"
@@ -8115,6 +8810,14 @@ msgid "File name"
 msgstr ""
 
 msgctxt "ui"
+msgid "File:"
+msgstr ""
+
+msgctxt "ui"
+msgid "Files"
+msgstr ""
+
+msgctxt "ui"
 msgid "Files written: {1}"
 msgstr ""
 
@@ -8140,6 +8843,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Filter Resonance"
+msgstr ""
+
+msgctxt "ui"
+msgid "Filter env"
 msgstr ""
 
 msgctxt "ui"
@@ -8171,6 +8878,10 @@ msgid "First"
 msgstr ""
 
 msgctxt "ui"
+msgid "First note"
+msgstr ""
+
+msgctxt "ui"
 msgid "First note {1}..."
 msgstr ""
 
@@ -8195,7 +8906,27 @@ msgid "Fixed"
 msgstr ""
 
 msgctxt "ui"
+msgid "Fixed length"
+msgstr ""
+
+msgctxt "ui"
+msgid "Fixed length on/off"
+msgstr ""
+
+msgctxt "ui"
 msgid "Fixed length..."
+msgstr ""
+
+msgctxt "ui"
+msgid "Fixed length: next"
+msgstr ""
+
+msgctxt "ui"
+msgid "Flags (FLAG)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Flags (FLAG): {1}"
 msgstr ""
 
 msgctxt "ui"
@@ -8243,6 +8974,10 @@ msgid "Folder..."
 msgstr ""
 
 msgctxt "ui"
+msgid "Folder: the files of a folder and its subfolders."
+msgstr ""
+
+msgctxt "ui"
 msgid "Follow"
 msgstr ""
 
@@ -8259,7 +8994,15 @@ msgid "Follow on / off"
 msgstr ""
 
 msgctxt "ui"
+msgid "Follow the window"
+msgstr ""
+
+msgctxt "ui"
 msgid "Follows"
+msgstr ""
+
+msgctxt "ui"
+msgid "Follows the window in front"
 msgstr ""
 
 msgctxt "ui"
@@ -8275,6 +9018,10 @@ msgid "Format"
 msgstr ""
 
 msgctxt "ui"
+msgid "Format:"
+msgstr ""
+
+msgctxt "ui"
 msgid "Fourth"
 msgstr ""
 
@@ -8284,6 +9031,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Frames"
+msgstr ""
+
+msgctxt "ui"
+msgid "Frames (SCFR)"
 msgstr ""
 
 msgctxt "ui"
@@ -8379,11 +9130,23 @@ msgid "From cursor"
 msgstr ""
 
 msgctxt "ui"
+msgid "From pattern"
+msgstr ""
+
+msgctxt "ui"
 msgid "From the Play"
 msgstr ""
 
 msgctxt "ui"
 msgid "From the current pattern"
+msgstr ""
+
+msgctxt "ui"
+msgid "From the documentation"
+msgstr ""
+
+msgctxt "ui"
+msgid "From the project"
 msgstr ""
 
 msgctxt "ui"
@@ -8412,6 +9175,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "GENERATOR - {1} [{2}]"
+msgstr ""
+
+msgctxt "ui"
+msgid "GRID"
 msgstr ""
 
 msgctxt "ui"
@@ -8487,7 +9254,15 @@ msgid "Grey"
 msgstr ""
 
 msgctxt "ui"
+msgid "Grey: from a controller's file, read only (double-click to change it)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Greyed: needed by the Songs, or absent from them."
+msgstr ""
+
+msgctxt "ui"
+msgid "Grid controller"
 msgstr ""
 
 msgctxt "ui"
@@ -8496,6 +9271,34 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Grid keys"
+msgstr ""
+
+msgctxt "ui"
+msgid "Grid: Piano Roll / keyboard"
+msgstr ""
+
+msgctxt "ui"
+msgid "Grid: Sequencer"
+msgstr ""
+
+msgctxt "ui"
+msgid "Grid: Session"
+msgstr ""
+
+msgctxt "ui"
+msgid "Grid: Tracker"
+msgstr ""
+
+msgctxt "ui"
+msgid "Grid: chords"
+msgstr ""
+
+msgctxt "ui"
+msgid "Grid: drums 4 x 4"
+msgstr ""
+
+msgctxt "ui"
+msgid "Grid: note mode"
 msgstr ""
 
 msgctxt "ui"
@@ -8528,6 +9331,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Hard sync"
+msgstr ""
+
+msgctxt "ui"
+msgid "Hardware (SCTY)"
 msgstr ""
 
 msgctxt "ui"
@@ -8591,6 +9398,10 @@ msgid "History"
 msgstr ""
 
 msgctxt "ui"
+msgid "History size"
+msgstr ""
+
+msgctxt "ui"
 msgid "Hold"
 msgstr ""
 
@@ -8600,6 +9411,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Home / End"
+msgstr ""
+
+msgctxt "ui"
+msgid "Horizontal"
 msgstr ""
 
 msgctxt "ui"
@@ -8624,6 +9439,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Hungarian minor"
+msgstr ""
+
+msgctxt "ui"
+msgid "ICE packed"
 msgstr ""
 
 msgctxt "ui"
@@ -8687,6 +9506,18 @@ msgid "Import an SNDH, SC68, YM, PT3 or VGM file"
 msgstr ""
 
 msgctxt "ui"
+msgid "Import controller"
+msgstr ""
+
+msgctxt "ui"
+msgid "Import controller..."
+msgstr ""
+
+msgctxt "ui"
+msgid "Import the MIDI file"
+msgstr ""
+
+msgctxt "ui"
 msgid "Import the SC68 file as patterns"
 msgstr ""
 
@@ -8719,6 +9550,10 @@ msgid "In"
 msgstr ""
 
 msgctxt "ui"
+msgid "In a DAW, the keyboard plays on the track: give it a window in the standalone application"
+msgstr ""
+
+msgctxt "ui"
 msgid "Indigo"
 msgstr ""
 
@@ -8728,6 +9563,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Information demo"
+msgstr ""
+
+msgctxt "ui"
+msgid "Information..."
 msgstr ""
 
 msgctxt "ui"
@@ -8816,6 +9655,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Instruments beyond the {1} of a project: {2}, {3} notes left out."
+msgstr ""
+
+msgctxt "ui"
+msgid "Instruments window"
 msgstr ""
 
 msgctxt "ui"
@@ -8923,6 +9766,10 @@ msgid "Its song (.MYS) was not found."
 msgstr ""
 
 msgctxt "ui"
+msgid "Its stym.log() and print() lines and its errors show here;"
+msgstr ""
+
+msgctxt "ui"
 msgid "Its voices are on other tracks than the first subsong's."
 msgstr ""
 
@@ -8951,7 +9798,15 @@ msgid "Jump to it"
 msgstr ""
 
 msgctxt "ui"
+msgid "KEYBOARD"
+msgstr ""
+
+msgctxt "ui"
 msgid "Keep"
+msgstr ""
+
+msgctxt "ui"
+msgid "Keep both"
 msgstr ""
 
 msgctxt "ui"
@@ -8999,6 +9854,10 @@ msgid "Keyboard"
 msgstr ""
 
 msgctxt "ui"
+msgid "Keyboard ({1})"
+msgstr ""
+
+msgctxt "ui"
 msgid "Keyboard layout"
 msgstr ""
 
@@ -9023,7 +9882,23 @@ msgid "Kits"
 msgstr ""
 
 msgctxt "ui"
+msgid "Knobs"
+msgstr ""
+
+msgctxt "ui"
+msgid "Knobs: next page"
+msgstr ""
+
+msgctxt "ui"
+msgid "Knobs: previous page"
+msgstr ""
+
+msgctxt "ui"
 msgid "LANGUAGES AND EDITING"
+msgstr ""
+
+msgctxt "ui"
+msgid "LED feedback"
 msgstr ""
 
 msgctxt "ui"
@@ -9035,7 +9910,27 @@ msgid "LFO 1 Rate"
 msgstr ""
 
 msgctxt "ui"
+msgid "LFO 1 depth"
+msgstr ""
+
+msgctxt "ui"
+msgid "LFO 1 rate"
+msgstr ""
+
+msgctxt "ui"
+msgid "LFO 2 depth"
+msgstr ""
+
+msgctxt "ui"
+msgid "LFO 2 rate"
+msgstr ""
+
+msgctxt "ui"
 msgid "LHA decompression after pylzh by Hirofumi Ukawa"
+msgstr ""
+
+msgctxt "ui"
+msgid "LHA packed"
 msgstr ""
 
 msgctxt "ui"
@@ -9067,10 +9962,6 @@ msgid "Launch"
 msgstr ""
 
 msgctxt "ui"
-msgid "Launch clip"
-msgstr ""
-
-msgctxt "ui"
 msgid "Launch keys"
 msgstr ""
 
@@ -9088,6 +9979,26 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Layer"
+msgstr ""
+
+msgctxt "ui"
+msgid "Layout"
+msgstr ""
+
+msgctxt "ui"
+msgid "Learn a keyboard"
+msgstr ""
+
+msgctxt "ui"
+msgid "Learn a keyboard..."
+msgstr ""
+
+msgctxt "ui"
+msgid "Learn a new grid"
+msgstr ""
+
+msgctxt "ui"
+msgid "Learn a new grid..."
 msgstr ""
 
 msgctxt "ui"
@@ -9135,6 +10046,10 @@ msgid "Length"
 msgstr ""
 
 msgctxt "ui"
+msgid "Length (FRMS)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Length of every note, in steps:"
 msgstr ""
 
@@ -9152,6 +10067,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Length..."
+msgstr ""
+
+msgctxt "ui"
+msgid "Length:"
 msgstr ""
 
 msgctxt "ui"
@@ -9180,6 +10099,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "License v3: you may share and modify it under its"
+msgstr ""
+
+msgctxt "ui"
+msgid "Lights"
+msgstr ""
+
+msgctxt "ui"
+msgid "Lights, pad by pad..."
 msgstr ""
 
 msgctxt "ui"
@@ -9383,6 +10310,10 @@ msgid "Loops"
 msgstr ""
 
 msgctxt "ui"
+msgid "Loops (SCLP)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Loops as in the Song window: Back2x1"
 msgstr ""
 
@@ -9392,6 +10323,22 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Loops with arrows: ↑2 x2"
+msgstr ""
+
+msgctxt "ui"
+msgid "Loops:"
+msgstr ""
+
+msgctxt "ui"
+msgid "Loud -11 dB"
+msgstr ""
+
+msgctxt "ui"
+msgid "Loudness"
+msgstr ""
+
+msgctxt "ui"
+msgid "Loudness target"
 msgstr ""
 
 msgctxt "ui"
@@ -9591,7 +10538,19 @@ msgid "Machine"
 msgstr ""
 
 msgctxt "ui"
+msgid "Machine:"
+msgstr ""
+
+msgctxt "ui"
 msgid "Machine: 4-bit values"
+msgstr ""
+
+msgctxt "ui"
+msgid "Mackie extender"
+msgstr ""
+
+msgctxt "ui"
+msgid "Mackie surface"
 msgstr ""
 
 msgctxt "ui"
@@ -9604,6 +10563,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Main"
+msgstr ""
+
+msgctxt "ui"
+msgid "Main window"
 msgstr ""
 
 msgctxt "ui"
@@ -9627,6 +10590,10 @@ msgid "Major arpeggio"
 msgstr ""
 
 msgctxt "ui"
+msgid "Major pentatonic"
+msgstr ""
+
+msgctxt "ui"
 msgid "Major spread"
 msgstr ""
 
@@ -9639,7 +10606,15 @@ msgid "Makeup"
 msgstr ""
 
 msgctxt "ui"
+msgid "Manual"
+msgstr ""
+
+msgctxt "ui"
 msgid "Map"
+msgstr ""
+
+msgctxt "ui"
+msgid "Map by"
 msgstr ""
 
 msgctxt "ui"
@@ -9719,6 +10694,10 @@ msgid "Metro"
 msgstr ""
 
 msgctxt "ui"
+msgid "Metronome"
+msgstr ""
+
+msgctxt "ui"
 msgid "Microwire (LMC1992)"
 msgstr ""
 
@@ -9783,6 +10762,10 @@ msgid "Min"
 msgstr ""
 
 msgctxt "ui"
+msgid "Mini"
+msgstr ""
+
+msgctxt "ui"
 msgid "Minor"
 msgstr ""
 
@@ -9811,6 +10794,10 @@ msgid "Minor maj {1}"
 msgstr ""
 
 msgctxt "ui"
+msgid "Minor pentatonic"
+msgstr ""
+
+msgctxt "ui"
 msgid "Minor spread"
 msgstr ""
 
@@ -9827,7 +10814,27 @@ msgid "Mix"
 msgstr ""
 
 msgctxt "ui"
+msgid "Mix: the playlist in one file, as it plays."
+msgstr ""
+
+msgctxt "ui"
 msgid "Mixer"
+msgstr ""
+
+msgctxt "ui"
+msgid "Mixer bank left"
+msgstr ""
+
+msgctxt "ui"
+msgid "Mixer bank right"
+msgstr ""
+
+msgctxt "ui"
+msgid "Mixer bank: one track left"
+msgstr ""
+
+msgctxt "ui"
+msgid "Mixer bank: one track right"
 msgstr ""
 
 msgctxt "ui"
@@ -9836,6 +10843,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Mixer strips"
+msgstr ""
+
+msgctxt "ui"
+msgid "Mixer window"
 msgstr ""
 
 msgctxt "ui"
@@ -9896,6 +10907,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Mouse wheel over the grid"
+msgstr ""
+
+msgctxt "ui"
+msgid "Move a fader... {1} s"
 msgstr ""
 
 msgctxt "ui"
@@ -9991,6 +11006,10 @@ msgid "Name of the {1} preset:"
 msgstr ""
 
 msgctxt "ui"
+msgid "Name of this clip (blank = none):"
+msgstr ""
+
+msgctxt "ui"
 msgid "Name of this pattern (blank = none):"
 msgstr ""
 
@@ -10027,6 +11046,14 @@ msgid "New category..."
 msgstr ""
 
 msgctxt "ui"
+msgid "New clip in Piano Roll"
+msgstr ""
+
+msgctxt "ui"
+msgid "New clip in Tracker"
+msgstr ""
+
+msgctxt "ui"
 msgid "New from the sound's rows"
 msgstr ""
 
@@ -10055,6 +11082,14 @@ msgid "Next"
 msgstr ""
 
 msgctxt "ui"
+msgid "Next bank"
+msgstr ""
+
+msgctxt "ui"
+msgid "Next instrument"
+msgstr ""
+
+msgctxt "ui"
 msgid "Next pattern"
 msgstr ""
 
@@ -10064,6 +11099,18 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Next track"
+msgstr ""
+
+msgctxt "ui"
+msgid "Next window"
+msgstr ""
+
+msgctxt "ui"
+msgid "Next:"
+msgstr ""
+
+msgctxt "ui"
+msgid "Next: end of playlist"
 msgstr ""
 
 msgctxt "ui"
@@ -10111,11 +11158,31 @@ msgid "No controller"
 msgstr ""
 
 msgctxt "ui"
+msgid "No controller file in use"
+msgstr ""
+
+msgctxt "ui"
+msgid "No controller of its own"
+msgstr ""
+
+msgctxt "ui"
+msgid "No controller: give a port the role Controller in PORTS"
+msgstr ""
+
+msgctxt "ui"
 msgid "No curve on this track"
 msgstr ""
 
 msgctxt "ui"
 msgid "No empty slot after this one."
+msgstr ""
+
+msgctxt "ui"
+msgid "No fade"
+msgstr ""
+
+msgctxt "ui"
+msgid "No file to play in that folder."
 msgstr ""
 
 msgctxt "ui"
@@ -10363,6 +11430,10 @@ msgid "Note of the bottom left pad (0-127):"
 msgstr ""
 
 msgctxt "ui"
+msgid "Note of the bottom left pad..."
+msgstr ""
+
+msgctxt "ui"
 msgid "Note of this cell (blank = none):"
 msgstr ""
 
@@ -10372,6 +11443,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Note releases moved to the end of their row (the cell holds another effect): {1}."
+msgstr ""
+
+msgctxt "ui"
+msgid "Note repeat"
+msgstr ""
+
+msgctxt "ui"
+msgid "Note repeat: next rate"
 msgstr ""
 
 msgctxt "ui"
@@ -10428,6 +11507,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Notes beyond {1} instruments, played without their effects: {2}."
+msgstr ""
+
+msgctxt "ui"
+msgid "Notes in place"
 msgstr ""
 
 msgctxt "ui"
@@ -10783,6 +11866,10 @@ msgid "POLYMETRY"
 msgstr ""
 
 msgctxt "ui"
+msgid "PORTS"
+msgstr ""
+
+msgctxt "ui"
 msgid "PROCESS"
 msgstr ""
 
@@ -10815,6 +11902,10 @@ msgid "Pads: drums"
 msgstr ""
 
 msgctxt "ui"
+msgid "Pads: drums 4 x 4"
+msgstr ""
+
+msgctxt "ui"
 msgid "Pads: patterns"
 msgstr ""
 
@@ -10840,6 +11931,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Panic"
+msgstr ""
+
+msgctxt "ui"
+msgid "Partly tested"
+msgstr ""
+
+msgctxt "ui"
+msgid "Pass"
 msgstr ""
 
 msgctxt "ui"
@@ -10923,6 +12022,10 @@ msgid "Pattern breaks to a later row (played from row 0): {1}."
 msgstr ""
 
 msgctxt "ui"
+msgid "Pattern length from the file"
+msgstr ""
+
+msgctxt "ui"
 msgid "Pattern read error."
 msgstr ""
 
@@ -10959,6 +12062,10 @@ msgid "Peak"
 msgstr ""
 
 msgctxt "ui"
+msgid "Peak target"
+msgstr ""
+
+msgctxt "ui"
 msgid "Pencil"
 msgstr ""
 
@@ -10972,6 +12079,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Per channel"
+msgstr ""
+
+msgctxt "ui"
+msgid "Per title"
 msgstr ""
 
 msgctxt "ui"
@@ -11099,6 +12210,10 @@ msgid "Play/Stop"
 msgstr ""
 
 msgctxt "ui"
+msgid "Played by"
+msgstr ""
+
+msgctxt "ui"
 msgid "Player"
 msgstr ""
 
@@ -11119,6 +12234,18 @@ msgid "Playlist..."
 msgstr ""
 
 msgctxt "ui"
+msgid "Playlist: a file per title, into a folder."
+msgstr ""
+
+msgctxt "ui"
+msgid "Podcast -16 dB"
+msgstr ""
+
+msgctxt "ui"
+msgid "Polymetry"
+msgstr ""
+
+msgctxt "ui"
 msgid "Polymetry (tracks' own lengths, steps)"
 msgstr ""
 
@@ -11128,6 +12255,18 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Polyphonic"
+msgstr ""
+
+msgctxt "ui"
+msgid "Port"
+msgstr ""
+
+msgctxt "ui"
+msgid "Port {1}"
+msgstr ""
+
+msgctxt "ui"
+msgid "Port: {1}"
 msgstr ""
 
 msgctxt "ui"
@@ -11163,7 +12302,19 @@ msgid "Presets"
 msgstr ""
 
 msgctxt "ui"
+msgid "Press a pad... {1} s"
+msgstr ""
+
+msgctxt "ui"
 msgid "Previous"
+msgstr ""
+
+msgctxt "ui"
+msgid "Previous bank"
+msgstr ""
+
+msgctxt "ui"
+msgid "Previous instrument"
 msgstr ""
 
 msgctxt "ui"
@@ -11176,6 +12327,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Previous track"
+msgstr ""
+
+msgctxt "ui"
+msgid "Previous window"
 msgstr ""
 
 msgctxt "ui"
@@ -11212,6 +12367,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Pulses"
+msgstr ""
+
+msgctxt "ui"
+msgid "Quantize the clip"
 msgstr ""
 
 msgctxt "ui"
@@ -11363,7 +12522,23 @@ msgid "Record all"
 msgstr ""
 
 msgctxt "ui"
+msgid "Record all:"
+msgstr ""
+
+msgctxt "ui"
+msgid "Record the files of a folder"
+msgstr ""
+
+msgctxt "ui"
 msgid "Record the playlist into a folder"
+msgstr ""
+
+msgctxt "ui"
+msgid "Record the playlist into one file"
+msgstr ""
+
+msgctxt "ui"
+msgid "Record them into a folder"
 msgstr ""
 
 msgctxt "ui"
@@ -11419,6 +12594,10 @@ msgid "Reload controller files"
 msgstr ""
 
 msgctxt "ui"
+msgid "Reload, export..."
+msgstr ""
+
+msgctxt "ui"
 msgid "Remove"
 msgstr ""
 
@@ -11444,6 +12623,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Remove the point"
+msgstr ""
+
+msgctxt "ui"
+msgid "Remove this binding"
 msgstr ""
 
 msgctxt "ui"
@@ -11567,6 +12750,18 @@ msgid "Replace with the clips now"
 msgstr ""
 
 msgctxt "ui"
+msgid "Replaced by {1} -> {2} ({3})"
+msgstr ""
+
+msgctxt "ui"
+msgid "Replay (SCFQ)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Replay (TC)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Replay BIN"
 msgstr ""
 
@@ -11596,6 +12791,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Replay rate {1} Hz played at {2} Hz."
+msgstr ""
+
+msgctxt "ui"
+msgid "Replay:"
 msgstr ""
 
 msgctxt "ui"
@@ -11632,6 +12831,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Restart"
+msgstr ""
+
+msgctxt "ui"
+msgid "Restore the controller's line"
 msgstr ""
 
 msgctxt "ui"
@@ -11723,7 +12926,7 @@ msgid "Right click an empty cell"
 msgstr ""
 
 msgctxt "ui"
-msgid "Right click on a cell: note, copy, curves; on a scene: name, colour, follow action."
+msgid "Right click on a cell: note, copy, curves; on a scene: launch, copy, duplicate, name, colour, follow action."
 msgstr ""
 
 msgctxt "ui"
@@ -11735,11 +12938,23 @@ msgid "Ripper (RIPP)"
 msgstr ""
 
 msgctxt "ui"
+msgid "Ripper (SCTG)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Ripper:"
+msgstr ""
+
+msgctxt "ui"
 msgid "Root"
 msgstr ""
 
 msgctxt "ui"
 msgid "Rotate"
+msgstr ""
+
+msgctxt "ui"
+msgid "Routine made to measure (the parts the Songs use)"
 msgstr ""
 
 msgctxt "ui"
@@ -11780,6 +12995,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Ruler"
+msgstr ""
+
+msgctxt "ui"
+msgid "Running"
 msgstr ""
 
 msgctxt "ui"
@@ -11839,7 +13058,15 @@ msgid "SEQUENCER"
 msgstr ""
 
 msgctxt "ui"
+msgid "SEQUENCER - {1}"
+msgstr ""
+
+msgctxt "ui"
 msgid "SESSION"
+msgstr ""
+
+msgctxt "ui"
+msgid "SESSION - {1}"
 msgstr ""
 
 msgctxt "ui"
@@ -12027,6 +13254,10 @@ msgid "STYM2149 did not close normally."
 msgstr ""
 
 msgctxt "ui"
+msgid "STYM2149 project"
+msgstr ""
+
+msgctxt "ui"
 msgid "STYMREPL plays the chips of Authentic 3ch or Multi-PSG: switch to one of them"
 msgstr ""
 
@@ -12044,6 +13275,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Sample"
+msgstr ""
+
+msgctxt "ui"
+msgid "Sample Editor"
 msgstr ""
 
 msgctxt "ui"
@@ -12171,7 +13406,7 @@ msgid "Save effect preset"
 msgstr ""
 
 msgctxt "ui"
-msgid "Save it first?"
+msgid "Save it first, or import into a new project?"
 msgstr ""
 
 msgctxt "ui"
@@ -12251,7 +13486,23 @@ msgid "Scaled"
 msgstr ""
 
 msgctxt "ui"
+msgid "Scene"
+msgstr ""
+
+msgctxt "ui"
 msgid "Scenes"
+msgstr ""
+
+msgctxt "ui"
+msgid "Screen"
+msgstr ""
+
+msgctxt "ui"
+msgid "Script"
+msgstr ""
+
+msgctxt "ui"
+msgid "Script log..."
 msgstr ""
 
 msgctxt "ui"
@@ -12355,6 +13606,22 @@ msgid "Session"
 msgstr ""
 
 msgctxt "ui"
+msgid "Session frame down"
+msgstr ""
+
+msgctxt "ui"
+msgid "Session frame left"
+msgstr ""
+
+msgctxt "ui"
+msgid "Session frame right"
+msgstr ""
+
+msgctxt "ui"
+msgid "Session frame up"
+msgstr ""
+
+msgctxt "ui"
 msgid "Set"
 msgstr ""
 
@@ -12364,6 +13631,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Set loop point"
+msgstr ""
+
+msgctxt "ui"
+msgid "Settings of"
 msgstr ""
 
 msgctxt "ui"
@@ -12471,11 +13742,27 @@ msgid "Show"
 msgstr ""
 
 msgctxt "ui"
+msgid "Show all"
+msgstr ""
+
+msgctxt "ui"
 msgid "Show automation"
 msgstr ""
 
 msgctxt "ui"
 msgid "Show in folder"
+msgstr ""
+
+msgctxt "ui"
+msgid "Show the control"
+msgstr ""
+
+msgctxt "ui"
+msgid "Show the log"
+msgstr ""
+
+msgctxt "ui"
+msgid "Show the log..."
 msgstr ""
 
 msgctxt "ui"
@@ -12523,7 +13810,15 @@ msgid "Sleep {1}"
 msgstr ""
 
 msgctxt "ui"
+msgid "Sleep {1} left"
+msgstr ""
+
+msgctxt "ui"
 msgid "Slide"
+msgstr ""
+
+msgctxt "ui"
+msgid "Slide Curve"
 msgstr ""
 
 msgctxt "ui"
@@ -12623,11 +13918,23 @@ msgid "Song cut after {1} patterns."
 msgstr ""
 
 msgctxt "ui"
+msgid "Song entries (the Song is empty)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Song entries (the Song is not empty)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Song entries played without their transposition, track variations, volumes or curves (no free pattern): {1}."
 msgstr ""
 
 msgctxt "ui"
 msgid "Song is empty. Add entries first."
+msgstr ""
+
+msgctxt "ui"
+msgid "Song mode"
 msgstr ""
 
 msgctxt "ui"
@@ -12775,6 +14082,10 @@ msgid "Start to End is played; Loop repeats it while the note is held. The 8-bit
 msgstr ""
 
 msgctxt "ui"
+msgid "Status"
+msgstr ""
+
+msgctxt "ui"
 msgid "Stems (ZIP)"
 msgstr ""
 
@@ -12792,6 +14103,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Step input on / off: the keys then write at the cursor"
+msgstr ""
+
+msgctxt "ui"
+msgid "Step record"
 msgstr ""
 
 msgctxt "ui"
@@ -12843,6 +14158,14 @@ msgid "Stop MIDI learn"
 msgstr ""
 
 msgctxt "ui"
+msgid "Stop after how many minutes"
+msgstr ""
+
+msgctxt "ui"
+msgid "Stop after how many titles"
+msgstr ""
+
+msgctxt "ui"
 msgid "Stop all"
 msgstr ""
 
@@ -12856,6 +14179,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Stored in instrument {1}."
+msgstr ""
+
+msgctxt "ui"
+msgid "Streaming -14 dB"
 msgstr ""
 
 msgctxt "ui"
@@ -12879,6 +14206,10 @@ msgid "Sub vol"
 msgstr ""
 
 msgctxt "ui"
+msgid "Sub volume"
+msgstr ""
+
+msgctxt "ui"
 msgid "Subsong"
 msgstr ""
 
@@ -12891,7 +14222,15 @@ msgid "Subsong {1}"
 msgstr ""
 
 msgctxt "ui"
-msgid "Subsong {1} (!#SN)"
+msgid "Subsong {1} (#!SN)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Subsong {1} (SCMN)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Subsong:"
 msgstr ""
 
 msgctxt "ui"
@@ -12900,6 +14239,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Subsongs to import"
+msgstr ""
+
+msgctxt "ui"
+msgid "Subsongs:"
 msgstr ""
 
 msgctxt "ui"
@@ -12924,6 +14267,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Sweep"
+msgstr ""
+
+msgctxt "ui"
+msgid "Sweep time"
 msgstr ""
 
 msgctxt "ui"
@@ -13027,7 +14374,7 @@ msgid "TTrak plays the three channels of one chip: switch to Authentic 3ch"
 msgstr ""
 
 msgctxt "ui"
-msgid "TTrak, Arkos Tracker, XM, MOD, S3M, OKT or STYM2149 file."
+msgid "TTrak, Arkos Tracker, XM, MOD, S3M, OKT, Replay BIN or STYM2149 file."
 msgstr ""
 
 msgctxt "ui"
@@ -13036,6 +14383,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Table"
+msgstr ""
+
+msgctxt "ui"
+msgid "Table length"
 msgstr ""
 
 msgctxt "ui"
@@ -13060,6 +14411,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Tap"
+msgstr ""
+
+msgctxt "ui"
+msgid "Tap tempo"
 msgstr ""
 
 msgctxt "ui"
@@ -13091,11 +14446,23 @@ msgid "Tempo"
 msgstr ""
 
 msgctxt "ui"
+msgid "Tempo +1"
+msgstr ""
+
+msgctxt "ui"
+msgid "Tempo -1"
+msgstr ""
+
+msgctxt "ui"
 msgid "Tempo for this block (blank = song tempo):"
 msgstr ""
 
 msgctxt "ui"
 msgid "Tempo guess with qm-dsp (Centre for Digital Music,"
+msgstr ""
+
+msgctxt "ui"
+msgid "Tempo of the file ({1} BPM)"
 msgstr ""
 
 msgctxt "ui"
@@ -13136,6 +14503,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Test"
+msgstr ""
+
+msgctxt "ui"
+msgid "Test the lights (2 s)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Tested"
 msgstr ""
 
 msgctxt "ui"
@@ -13243,6 +14618,18 @@ msgid "The compressed data are damaged or too large."
 msgstr ""
 
 msgctxt "ui"
+msgid "The controller could not be written"
+msgstr ""
+
+msgctxt "ui"
+msgid "The controller follows the window in front"
+msgstr ""
+
+msgctxt "ui"
+msgid "The controller's own buttons do it"
+msgstr ""
+
+msgctxt "ui"
 msgid "The entry's pattern"
 msgstr ""
 
@@ -13259,7 +14646,15 @@ msgid "The file could not be exported:"
 msgstr ""
 
 msgctxt "ui"
+msgid "The file could not be read"
+msgstr ""
+
+msgctxt "ui"
 msgid "The file could not be read."
+msgstr ""
+
+msgctxt "ui"
+msgid "The file could not be written"
 msgstr ""
 
 msgctxt "ui"
@@ -13323,6 +14718,10 @@ msgid "The lines it keeps will be lost."
 msgstr ""
 
 msgctxt "ui"
+msgid "The main window stays under the other windows"
+msgstr ""
+
+msgctxt "ui"
 msgid "The module has no note to import."
 msgstr ""
 
@@ -13348,6 +14747,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "The other tracks and the tempo stay."
+msgstr ""
+
+msgctxt "ui"
+msgid "The other tracks stay."
 msgstr ""
 
 msgctxt "ui"
@@ -13407,6 +14810,10 @@ msgid "The samples take {1},"
 msgstr ""
 
 msgctxt "ui"
+msgid "The script wrote nothing."
+msgstr ""
+
+msgctxt "ui"
 msgid "The selected entries are no longer in the Song."
 msgstr ""
 
@@ -13444,6 +14851,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "The song was longer than one hour and has been cut."
+msgstr ""
+
+msgctxt "ui"
+msgid "The tempo stays."
 msgstr ""
 
 msgctxt "ui"
@@ -13623,6 +15034,14 @@ msgid "Time"
 msgstr ""
 
 msgctxt "ui"
+msgid "Time (SCTI)"
+msgstr ""
+
+msgctxt "ui"
+msgid "Time (SCTI): {1}"
+msgstr ""
+
+msgctxt "ui"
 msgid "Timer"
 msgstr ""
 
@@ -13632,6 +15051,22 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Timer B detune"
+msgstr ""
+
+msgctxt "ui"
+msgid "Timer C"
+msgstr ""
+
+msgctxt "ui"
+msgid "Timer C plays 200 Hz at most: lower the replay rate."
+msgstr ""
+
+msgctxt "ui"
+msgid "Timer C: init hooks the 200 Hz timer C, stop unhooks it."
+msgstr ""
+
+msgctxt "ui"
+msgid "Timer C: init hooks the 200 Hz timer C; the ticks are uneven."
 msgstr ""
 
 msgctxt "ui"
@@ -13655,6 +15090,10 @@ msgid "Timer ratio"
 msgstr ""
 
 msgctxt "ui"
+msgid "Timer {1} at {2} Hz"
+msgstr ""
+
+msgctxt "ui"
 msgid "Timer: Free"
 msgstr ""
 
@@ -13663,11 +15102,23 @@ msgid "Title"
 msgstr ""
 
 msgctxt "ui"
+msgid "Title (SCFN)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Title (TITL)"
 msgstr ""
 
 msgctxt "ui"
 msgid "Title and author: the file's tags, kept in the project (SNDH and YM6 headers)."
+msgstr ""
+
+msgctxt "ui"
+msgid "Title:"
+msgstr ""
+
+msgctxt "ui"
+msgid "Titles History keeps"
 msgstr ""
 
 msgctxt "ui"
@@ -13680,6 +15131,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "To next hit"
+msgstr ""
+
+msgctxt "ui"
+msgid "To test"
 msgstr ""
 
 msgctxt "ui"
@@ -13755,6 +15210,22 @@ msgid "Track FX"
 msgstr ""
 
 msgctxt "ui"
+msgid "Track buttons: arm"
+msgstr ""
+
+msgctxt "ui"
+msgid "Track buttons: mute"
+msgstr ""
+
+msgctxt "ui"
+msgid "Track buttons: select"
+msgstr ""
+
+msgctxt "ui"
+msgid "Track buttons: solo"
+msgstr ""
+
+msgctxt "ui"
 msgid "Track length"
 msgstr ""
 
@@ -13763,7 +15234,19 @@ msgid "Track name, 8 chars (blank = number):"
 msgstr ""
 
 msgctxt "ui"
+msgid "Track names from the channels"
+msgstr ""
+
+msgctxt "ui"
+msgid "Track names from the channels (not in 3 channels)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Track on"
+msgstr ""
+
+msgctxt "ui"
+msgid "Track {1}"
 msgstr ""
 
 msgctxt "ui"
@@ -13911,6 +15394,10 @@ msgid "Turkish"
 msgstr ""
 
 msgctxt "ui"
+msgid "Two grids: one"
+msgstr ""
+
+msgctxt "ui"
 msgid "Two lanes"
 msgstr ""
 
@@ -14027,6 +15514,18 @@ msgid "Used only"
 msgstr ""
 
 msgctxt "ui"
+msgid "User"
+msgstr ""
+
+msgctxt "ui"
+msgid "VBL"
+msgstr ""
+
+msgctxt "ui"
+msgid "VBL at {1} Hz"
+msgstr ""
+
+msgctxt "ui"
 msgid "VBL frequency"
 msgstr ""
 
@@ -14040,6 +15539,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "VBL, YM3, YM6 and SNDH exports will match what you hear."
+msgstr ""
+
+msgctxt "ui"
+msgid "VBL: init takes a slot of the VBL queue, stop gives it back."
+msgstr ""
+
+msgctxt "ui"
+msgid "VBL: the ticks follow the screen's rate unevenly (50, 60 or 71 Hz)."
 msgstr ""
 
 msgctxt "ui"
@@ -14079,6 +15586,10 @@ msgid "Value..."
 msgstr ""
 
 msgctxt "ui"
+msgid "Velocities as VOL"
+msgstr ""
+
+msgctxt "ui"
 msgid "Velocity"
 msgstr ""
 
@@ -14091,11 +15602,27 @@ msgid "Version: {1}"
 msgstr ""
 
 msgctxt "ui"
+msgid "Vertical"
+msgstr ""
+
+msgctxt "ui"
 msgid "Vib. delay"
 msgstr ""
 
 msgctxt "ui"
 msgid "Vibrato"
+msgstr ""
+
+msgctxt "ui"
+msgid "Vibrato delay"
+msgstr ""
+
+msgctxt "ui"
+msgid "Vibrato depth"
+msgstr ""
+
+msgctxt "ui"
+msgid "Vibrato rate"
 msgstr ""
 
 msgctxt "ui"
@@ -14187,6 +15714,14 @@ msgid "WIDTH"
 msgstr ""
 
 msgctxt "ui"
+msgid "WINDOWS"
+msgstr ""
+
+msgctxt "ui"
+msgid "Wait for input"
+msgstr ""
+
+msgctxt "ui"
 msgid "Walk"
 msgstr ""
 
@@ -14200,6 +15735,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Wheel depth"
+msgstr ""
+
+msgctxt "ui"
+msgid "Wheel: red frame (Shift: rows)"
 msgstr ""
 
 msgctxt "ui"
@@ -14228,6 +15767,14 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Width"
+msgstr ""
+
+msgctxt "ui"
+msgid "Window"
+msgstr ""
+
+msgctxt "ui"
+msgid "Window closed: on"
 msgstr ""
 
 msgctxt "ui"
@@ -14272,6 +15819,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "Written at the head of the project file."
+msgstr ""
+
+msgctxt "ui"
+msgid "Written from the maker's guide, not tried on the device"
 msgstr ""
 
 msgctxt "ui"
@@ -14331,6 +15882,10 @@ msgid "YM/MOD PLAYER"
 msgstr ""
 
 msgctxt "ui"
+msgid "YM2149 at {1} MHz"
+msgstr ""
+
+msgctxt "ui"
 msgid "YM2149F REGISTER MONITOR"
 msgstr ""
 
@@ -14347,11 +15902,23 @@ msgid "Year"
 msgstr ""
 
 msgctxt "ui"
+msgid "Year (SCTG)"
+msgstr ""
+
+msgctxt "ui"
 msgid "Year (YEAR)"
 msgstr ""
 
 msgctxt "ui"
+msgid "Year:"
+msgstr ""
+
+msgctxt "ui"
 msgid "Yellow"
+msgstr ""
+
+msgctxt "ui"
+msgid "Your program (play at +8)"
 msgstr ""
 
 msgctxt "ui"
@@ -14500,6 +16067,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "cut, copy, paste blocks"
+msgstr ""
+
+msgctxt "ui"
+msgid "default: {1}"
 msgstr ""
 
 msgctxt "ui"
@@ -14659,6 +16230,10 @@ msgid "loop"
 msgstr ""
 
 msgctxt "ui"
+msgid "loop from {1}"
+msgstr ""
+
+msgctxt "ui"
 msgid "maxYMiser plays the three channels of one chip: switch to Authentic 3ch"
 msgstr ""
 
@@ -14672,6 +16247,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "maxYMiser song not imported"
+msgstr ""
+
+msgctxt "ui"
+msgid "measured"
 msgstr ""
 
 msgctxt "ui"
@@ -14808,6 +16387,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "or replace the library with them?"
+msgstr ""
+
+msgctxt "ui"
+msgid "packed"
 msgstr ""
 
 msgctxt "ui"
@@ -15067,6 +16650,10 @@ msgid "the note at the cursor, from the track's octave"
 msgstr ""
 
 msgctxt "ui"
+msgid "the notes and pads received show in the MIDI monitor."
+msgstr ""
+
+msgctxt "ui"
 msgid "the track's instrument on the notes of the block"
 msgstr ""
 
@@ -15119,6 +16706,10 @@ msgid "undo / redo a change of the playlist"
 msgstr ""
 
 msgctxt "ui"
+msgid "unknown"
+msgstr ""
+
+msgctxt "ui"
 msgid "value of one step, from 1/4 down to 1/64, plus triplets"
 msgstr ""
 
@@ -15152,6 +16743,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "zoom: 256, 128, 64 steps, then larger cells"
+msgstr ""
+
+msgctxt "ui"
+msgid "{1} (current)"
 msgstr ""
 
 msgctxt "ui"
@@ -15319,6 +16914,10 @@ msgid "{1} instruments"
 msgstr ""
 
 msgctxt "ui"
+msgid "{1} kB"
+msgstr ""
+
+msgctxt "ui"
 msgid "{1} kbit/s, {2} kHz, {3}."
 msgstr ""
 
@@ -15332,6 +16931,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "{1} loops"
+msgstr ""
+
+msgctxt "ui"
+msgid "{1} notes"
 msgstr ""
 
 msgctxt "ui"
@@ -15464,6 +17067,10 @@ msgstr ""
 
 msgctxt "ui"
 msgid "{1} ticks"
+msgstr ""
+
+msgctxt "ui"
+msgid "{1} titles"
 msgstr ""
 
 msgctxt "ui"

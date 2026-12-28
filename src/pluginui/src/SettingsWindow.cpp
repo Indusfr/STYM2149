@@ -55,7 +55,16 @@ struct RowSpec {
 constexpr const char* kKeyTip =
     "The letter of its Ctrl shortcut. The letter of another shortcut swaps the two; those kept for copy, paste, undo, "
     "quit and the Tracker are greyed";
-constexpr std::array<RowSpec, 89> kSpecs = {{
+// The tooltip of the rows of the PORTS frame.
+constexpr const char* kWinTip =
+    "The controller dedicated to this window: it works on it whichever window is in front, and a pad or a button of "
+    "it brings the window in front\nAny controller: every controller not dedicated to a window follows the window in front\n"
+    "None: no controller on this window";
+constexpr const char* kPortTip =
+    "What this MIDI port does: Keyboard plays the instrument and the MIDI map, Controller opens it with its file "
+    "(several at once, each with its map, lights and script), Mackie surface takes it for the Mixer, Off leaves it "
+    "unread";
+constexpr std::array<RowSpec, 131> kSpecs = {{
     {"setComputer", "Computer", nullptr},  // the tooltip of the Computer button of the SYSTEM frame
     {"setRam", "RAM",
      "RAM of the Atari: the Digidrum and DMA samples share it in 3 ch, once per chip in Multi-PSG (an Atari each)\n"
@@ -74,7 +83,7 @@ constexpr std::array<RowSpec, 89> kSpecs = {{
     {"setBass", "STE bass", "STE bass: -12 to +12 dB, with the STE output chain"},
     {"setTreble", "STE treble", "STE treble: -12 to +12 dB, with the STE output chain"},
     {"setGlide", "STE glide", "STE glide: a change of the STE bass or treble while the sound plays moves over this time; Off: at once, as on the STE"},
-    {"setSoftClip", "Soft clip", "Soft clip: a gentle saturation of the output instead of a hard clip"},
+    {"setSoftClip", "Soft clip", "Soft clip: at the very end of the output, linear up to -1 dBFS, rounds off only what goes beyond instead of a hard clip"},
     // Hatari's model of the mix (Indus, 15/11/2026 20:57), a preference of the user.
     {"setYmMixing", "YM mixing",
      "YM mixing: how the three voices of the YM add up into its output\n"
@@ -126,7 +135,8 @@ constexpr std::array<RowSpec, 89> kSpecs = {{
     {"setMpeBend", "MPE bend range", "MPE: pitch bend range of each note, in semitones (48 is the MPE default)"},
     {"setMpeSlide", "MPE slide (CC74)",
      "MPE slide (CC74) of each note: Volume, from 0 at the bottom to 15 at the top (64 leaves it)\n"
-     "Envelope, an octave either way (Sync Buzzer, Env sources); Vibrato, from the middle up to the Wheel depth"},
+     "Envelope, an octave either way (Sync Buzzer, Env sources); Vibrato, from the middle up to the Wheel depth\n"
+     "Pitch, the Bend range either way, in semitones"},
     {"setDrumPads", "Drum pads",
      "Drum pads: the MIDI channel of the pads (10 by default, as pads send in drum mode). Notes 36 to 43 play the\n"
      "Chipdrum sounds 1 to 8, notes 44 to 51 the Digidrum samples 1 to 8; Off: the channel plays as the others"},
@@ -150,9 +160,6 @@ constexpr std::array<RowSpec, 89> kSpecs = {{
     {"setSeqLevel", "Sequencer", "A volume slider (the Mixer's fader) under each track's name in the Sequencer window"},
     {"setTrackerOrder", "Order list", "The Song's entries at the left of the Tracker's lines, the one played lit; a click jumps to it"},
     {"setTrackerAuto", "AUTO columns", "After each track's columns in the Tracker, the values of its automation curves in the Song entry shown"},
-    {"setTrackerMerge", "Merge Digi",
-     "Merge Digi (of the project): in Authentic 3ch and Multi-PSG, the Digidrum track shown in the Tracker column of the\n"
-     "YM voice that plays it, its hits as P1-P8 in place of the note (keypad 1-8: a hit, 0: none)"},
     // The Piano Roll's order column (Indus, 04/12/2026 04:31-04:33).
     {"setSeqOrder", "Order list",
      "The Song's entries or the Session's scenes at the left of the Piano Roll's notes (its title picks which)"},
@@ -197,6 +204,18 @@ constexpr std::array<RowSpec, 89> kSpecs = {{
     {"setDefaultLength", "Default length",
      "Default length: how long the playlist plays a title whose length is not known (an SNDH without TIME) before the "
      "next one, without Loop; Off: until it is stopped"},
+    // Normalize's target (Indus, 18/12/2026 16:34): named, in dB of loudness.
+    // Named by their use (Indus, 23/12/2026 10:55).
+    {"setLoudness", "Loudness target",
+     "Loudness target: the level to which Normalize > Loudness brings each title, and the export's Audio (in dB of "
+     "loudness, LUFS)\nBroadcast -23 dB: as radio and television\nPodcast -16 dB: the default\nStreaming -14 dB: as "
+     "Spotify and YouTube\nLoud -11 dB: a loud master"},
+    // Normalize > Peak's target (Indus, 23/12/2026 10:57-11:00): a peak level, as a studio mixer's headroom, or
+    // above full scale as a mixer driven into the red.
+    {"setPeakTarget", "Peak target",
+     "Peak target: the level to which Normalize > Peak brings each title's loudest sample, at most +12 dB\n0 dB: full "
+     "scale\n-1 dB: the default\n-3 dB, -6 dB: headroom, as on a studio mixer's channel\n+3 dB, +6 dB: into the red, "
+     "the peaks above 0 dB clipped unless the Volume is lowered; the playback only, never an export"},
     {"setStTable", "ST table",
      "ST table: the volumes through which the YM plays a module (MOD, XM, S3M, OKT) on the ST, its channels mixed in "
      "software\n"
@@ -221,6 +240,14 @@ constexpr std::array<RowSpec, 89> kSpecs = {{
      "that machine, never in its exports\n"
      "50 Hz (PAL), 59.96 Hz (NTSC), 71.2 Hz (Monochrome)\n"
      "A tune on a timer (an SNDH on timer A to D, a project at 100 or 200 Hz or Custom) keeps its rate"},
+    // Always on top (Indus, 25/12/2026 10:27), as Options > Always on top; a check box (On/Off), in Mini only.
+    {"setOnTop", "Always on top",
+     "Always on top: in the Mini view, the window kept over the other windows (standalone application), as "
+     "Options > Always on top in Mini"},
+    // History's size (Indus, 25/12/2026 16:22-16:58), with Custom as the MIDI monitor's.
+    {"setHistory", "History size",
+     "History size: how many of the last titles played File > Playlist > History keeps\n"
+     "Custom: a number of titles typed, from 1 to 2000"},
     // One machine per chip of Multi-PSG (Indus, 08/11/2026 14:23-14:25).
     // Named Multi-PSG, always shown, greyed at Off outside Multi-PSG (Indus, 09/11/2026 03:22).
     {"setMachine", "Multi-PSG",
@@ -251,10 +278,89 @@ constexpr std::array<RowSpec, 89> kSpecs = {{
      "the same line\nDigidrum: the hit takes the channel\nNote: the hit is left out, the note plays\n"
      "Authentic 3ch and Multi-PSG; the Replay BIN and the SNDH play it alike"},
     // Heard on the move (Indus, 06/12/2026 19:32-19:34), also the Audition button of the Tracker.
-    {"setTrackerAudition", "Audition",
-     "What the Tracker plays when its cursor moves onto a line, stopped\n"
-     "Off: nothing\nTrack: the note of the cursor's track, with its instrument and VOL\n"
-     "Row: the notes of every track on that line\nThe Tracker's Audition button sets it too"},
+    // The Controllers tab (Indus, 12/12/2026 20:46-21:01): from the Session's menu and Options.
+    // Several controllers, each set on its own (Indus, 26/12/2026 13:38).
+    {"setCtrlPort", "Settings of",
+     "The controller whose settings the rows below show and change, among the ports given the role Controller in "
+     "PORTS"},
+    // The file in two parts, its brand then its model (Indus, 17/12/2026 21:47).
+    {"setCtrlBrand", "Brand",
+     "The controller's brand: Automatic, the file whose ports match; None, no file"},
+    {"setCtrlFile", "Model", "The controller's model among the files of its brand; your files are marked *"},
+    // How far the file was tried on the device (Indus, 13/12/2026 14:29); its menu the details.
+    {"setCtrlStatus", "Status",
+     "How far the controller's file was tried on the device: Tested, Partly tested, To test, or From the "
+     "documentation (written from the maker's guide, not tried)\nNothing is guaranteed: STYM2149 is free software "
+     "without any warranty"},
+    {"setCtrlScript", "Script", "The state of the file's script; its menu shows its log and the files that do not read"},
+    {"setCtrlRows", "Rows", "Rows of a grid whose file does not give them"},
+    {"setCtrlCols", "Columns", "Columns of a grid whose file does not give them"},
+    {"setCtrlNote", "First note", "Note of the bottom left pad of a grid whose file does not give it"},
+    {"setCtrlScenes", "Last column: scenes", "The last column of pads launches the scenes"},
+    {"setCtrlNav", "Top row: navigation", "Its first 6 pads: bank -, bank +, tracks -, tracks +, stop all, arrangement"},
+    {"setCtrlTest", "Check",
+     "Every pad and button lit for 2 seconds, a track colour a column; the grid checked pad by pad (a report to send); "
+     "a new grid learnt (a file written)"},
+    // Indus, 12/12/2026 22:36 (lot 2): the controllers on in a host while the plugin's window is closed.
+    {"setCtrlClosed", "Window closed: on",
+     "In a host, the controllers keep running while the plugin's window is closed: their pads, maps, lights and "
+     "scripts, the Mackie surface\nThe application keeps them while it runs"},
+    // Indus, 13/12/2026 00:25 (lot 4): the grid's keyboard in a scale, note repeat, two identical
+    // grids as one.
+    {"setCtrlScale", "Scale",
+     "The scale of the grid's keyboard: Chromatic, a semitone a pad; a scale, only its notes, a degree a pad and three "
+     "a row up; the root lit\nIts menu also chooses the root"},
+    {"setCtrlRepeat", "Note repeat",
+     "The pads of the keyboard and the drums held play again at this rate, on the tempo\nNote repeat in the MIDI map "
+     "switches it on and off"},
+    {"setCtrlJoin", "Two grids: one",
+     "Two controllers of the same file as one wide grid: the second's frame right of the first's, moving with it"},
+    // The pads turned a quarter, per controller (Indus, 20/12/2026 17:05-17:16).
+    {"setCtrlSession", "Session",
+     "The Session on the pads: As the window, turned with the window's Layout; Vertical, a column a track and a row a "
+     "pattern; Horizontal, a row a track and a column a pattern, the arrows and the scene buttons turned with them"},
+    {"setCtrlTracker", "Tracker",
+     "The Tracker's lines on the pads: Vertical, a column a track and the lines going down, as in the window; "
+     "Horizontal, a row a track and the lines going right"},
+    // What only the writers and the testers of controller files need, hidden until asked for (Indus, 26/12/2026
+    // 13:38-13:50).
+    {"setCtrlDev", "Developer options",
+     "Shows the rows for those who write or test controller files: the file's status, its script and log, the files, "
+     "the checks pad by pad"},
+    {"setCtrlFiles", "Files",
+     "Reload the controller files, open their folder, copy the factory file in use to your folder, export or import a "
+     "controller"},
+    // A setting of the users, in PORTS rather than the developers' Files (review, N1).
+    {"setCtrlProject", "From the project",
+     "The ports' roles and the file of each port saved with the project, given back to them at its opening"},
+    {"setCtrlSurface", "Mackie surface", "The Mixer on a Mackie Control surface: Automatic finds it by its port's name"},
+    {"setCtrlSurfaceXt", "Mackie extender",
+     "A Mackie Control extender (XT): its 8 strips the tracks after the surface's; Automatic finds it by its port's "
+     "name"},
+    {"setCtrlFeedback", "LED feedback",
+     "The MIDI output the values of the MIDI map go back to (LEDs, rings, motorised faders): its Back boxes"},
+    {"setLaunchKeys", "Launch keys", "The keys of a keyboard that launch the patterns and pick the banks"},
+    {"setLaunchFrom", "From", "The C the white keys start from"},
+    // Indus, 12/12/2026 23:06 (lot 3, P10): what the knobs "knob@n" of the controllers' maps turn.
+    {"setKnobPage", "Knobs",
+     "What the 8 knobs of the controllers turn: the sound, its envelope, the volumes or pans of the Mixer's bank, the "
+     "Track FX, the modulation\nKnobs: next page and previous page in the MIDI map step it"},
+    // The PORTS frame: a row per MIDI port, its name as label.
+    {"setPort1", "Port 1", kPortTip},
+    {"setPort2", "Port 2", kPortTip},
+    {"setPort3", "Port 3", kPortTip},
+    {"setPort4", "Port 4", kPortTip},
+    {"setPort5", "Port 5", kPortTip},
+    {"setPort6", "Port 6", kPortTip},
+    {"setPort7", "Port 7", kPortTip},
+    {"setPort8", "Port 8", kPortTip},
+    // The WINDOWS frame (Indus, 16/12/2026 11:11): a controller of its own for each window.
+    {"setWinMain", "Main window", kWinTip},
+    {"setWinSession", "Session", kWinTip},
+    {"setWinTracker", "Tracker", kWinTip},
+    {"setWinSequencer", "Sequencer", kWinTip},
+    {"setWinPianoRoll", "Piano Roll", kWinTip},
+    {"setWinMixer", "Mixer", kWinTip},
     // The letters of the Ctrl shortcuts (Indus, 18/11/2026, point 4), in the order of Shortcut.
     {"setKeyPianoRoll", "Piano Roll", kKeyTip},
     {"setKeyTracker", "Tracker", kKeyTip},
@@ -274,12 +380,16 @@ constexpr std::array<RowSpec, 89> kSpecs = {{
 }};
 
 constexpr const char* kSteWhy = "STE only: set Computer to STE";
+constexpr const char* kOnTopWhy = "The host's window: its own settings keep it on top or not";
 constexpr const char* kSteTuneWhy = "The tune loaded plays the STE DMA sound";
 // the board filters follow the Output chain, locked on the machine in the Authentic modes and the Player.
 constexpr const char* kSteChainWhy = "STE output chain only: set Output chain to STE";
 constexpr const char* kChainLockedWhy =
     "Output chain: in Authentic 3ch and Multi-PSG, that of each PSG's machine, ST or STE (set Computer)";
 constexpr const char* kChainPlayerSteWhy = "ST only: set Computer to ST";
+// the Soft clip in 16 to 64 ch only.
+constexpr const char* kSoftClipWhy =
+    "Soft clip: 16 to 64 ch only. Authentic 3ch and Multi-PSG play as a real ST or STE, without one";
 constexpr const char* kMachineWhy = "Multi-PSG: Multi-PSG modes only (Voices), each PSG an Atari of its own";
 constexpr const char* kNoteTableWhy =
     "Note table: this project has no table of notes; an imported SNDH or SC68 brings its replay routine's";
@@ -295,9 +405,6 @@ constexpr const char* kCompactSynthWhy = "The compact view has no desktop: switc
 constexpr const char* kMpeModeWhy = "MPE: 16 to 64 ch only";
 constexpr const char* kMpeOffWhy = "MPE: set MPE to On";
 constexpr const char* kDrumPadsWhy = "Drum pads: off with MPE, whose notes use every channel";
-// Merge Digi outside the 3-channel modes; the same reason as the track head's menu.
-constexpr const char* kTrackerMergeWhy =
-    "Authentic 3ch and Multi-PSG only: in 16 to 64 channels the Digidrum is a track of its own";
 constexpr const char* kTrackerSamplesWhy =
     "Authentic 3ch and Multi-PSG only: in 16 to 64 channels a track's sampler is its generator, its column always shown";
 constexpr const char* kVelocityOffWhy = "Velocity curve: set Velocity to Accent or Vol 4-bit";
@@ -370,6 +477,7 @@ void SettingsWindow::wire() {
         if (!keep_) putBack();
         keep_ = false;
         saved_ = {};
+        m_.settingsClosed();
         m_.syncWindowButtons();
     };
     for (int r = 0; r < kRows; ++r) {
@@ -444,7 +552,9 @@ bool SettingsWindow::differs(int row) const {
     for (const auto& [index, value] : s.params)
         if (m_.values()[size_t(index)] != value) return true;
     if (keyRow(row)) return m_.host_.preference(keyPref(row), keyDefault(row)) != s.text;
+    if (ctrlRow(row)) return m_.controllerSaved(kSpecs[size_t(row)].id) != s.text;
     switch (row) {
+    case kComputer: return m_.playerComputer() >= 0 && std::to_string(m_.playerComputer()) != s.text;
     case kQuantize: return m_.extras().global.quantizeVbl != s.flag;
     case kNoteTable: return m_.extras().global.noteTable.equal != s.flag;
     case kFramesPlayed: return SettingsOwner::framesText(m_.extras().global) != s.text;
@@ -471,9 +581,7 @@ bool SettingsWindow::differs(int row) const {
     case kTrackerOrder: return m_.host_.preference("trackerOrder", "1") != s.text;
     case kSeqOrder: return m_.host_.preference("seqOrder", "1") != s.text;
     case kTrackerSamples: return m_.host_.preference("trackerSamples", "0") != s.text;
-    case kTrackerAudition: return m_.host_.preference("trackerAudition", "off") != s.text;
     case kTrackerAuto: return m_.host_.preference("trackerAuto", "1") != s.text;
-    case kTrackerMerge: return m_.extras().seq.trackerMergeDigi != s.flag;
     case kLayout: return m_.host_.preference("kbdLayout", "auto") != s.text;
     case kMidiLines: return std::to_string(m_.midiLines()) != s.text;
     case kMidiMarks: return m_.host_.preference("midiMarks", "0") != s.text;
@@ -489,10 +597,14 @@ bool SettingsWindow::differs(int row) const {
     case kLanguage: return m_.tipLanguage() != s.text;
     case kDuration: return m_.host_.preference("playerDuration", "m:ss") != s.text;
     case kDefaultLength: return m_.host_.preference("playerDefaultLength", "0") != s.text;
+    case kLoudness: return m_.host_.preference("playerLoudness", "-16") != s.text;
+    case kPeakTarget: return m_.host_.preference("playerPeakTarget", "-1") != s.text;
     case kStTable: return m_.host_.preference("playerStTable", kStTableIds[0]) != s.text;
     case kYmMixing: return m_.host_.preference("ymMixing", "measured") != s.text;
     case kSpeaker: return m_.host_.preference("playerSpeaker", "direct") != s.text;
     case kVblReplay: return m_.host_.preference("playerVblReplay", "0") != s.text;
+    case kOnTop: return m_.host_.preference("playerOnTop", "0") != s.text;
+    case kHistory: return m_.host_.preference("playerHistorySize", "50") != s.text;
     default: return false;
     }
 }
@@ -531,6 +643,9 @@ std::vector<MenuItem> SettingsWindow::notedItems(int row, int& checked) {
     for (MenuItem& e : list)
         if (e.pick)
             e.pick = [this, row, pick = std::move(e.pick)] {
+                // A port's role moves the grid or the surface too: every row of the controllers noted.
+                if (ctrlRow(row))
+                    for (int r = kCtrlPort; r <= kWinLast; ++r) remember(r);
                 remember(row);
                 pick();
             };
@@ -554,8 +669,16 @@ void SettingsWindow::remember(int row) {
         saved_[size_t(row)] = std::move(s);
         return;
     }
+    if (ctrlRow(row)) {  // a controller's port, file, size...
+        s.text = m_.controllerSaved(kSpecs[size_t(row)].id);
+        saved_[size_t(row)] = std::move(s);
+        return;
+    }
     switch (row) {
-    case kComputer: machines(plugin::MachineField::Computer); break;
+    case kComputer:  // the Player view's own, else the machines'
+        if (m_.playerComputer() >= 0) s.text = std::to_string(m_.playerComputer());
+        else machines(plugin::MachineField::Computer);
+        break;
     case kRam: s.text = std::to_string(m_.extras().steRam); break;
     case kInsSlots:
     case kDigiSlots:
@@ -612,9 +735,7 @@ void SettingsWindow::remember(int row) {
     case kTrackerOrder: s.text = m_.host_.preference("trackerOrder", "1"); break;
     case kSeqOrder: s.text = m_.host_.preference("seqOrder", "1"); break;
     case kTrackerSamples: s.text = m_.host_.preference("trackerSamples", "0"); break;
-    case kTrackerAudition: s.text = m_.host_.preference("trackerAudition", "off"); break;
     case kTrackerAuto: s.text = m_.host_.preference("trackerAuto", "1"); break;
-    case kTrackerMerge: s.flag = m_.extras().seq.trackerMergeDigi; break;
     case kLayout: s.text = m_.host_.preference("kbdLayout", "auto"); break;
     case kMidiLines: s.text = std::to_string(m_.midiLines()); break;
     case kMidiMarks: s.text = m_.host_.preference("midiMarks", "0"); break;
@@ -630,18 +751,22 @@ void SettingsWindow::remember(int row) {
     case kLanguage: s.text = m_.tipLanguage(); break;
     case kDuration: s.text = m_.host_.preference("playerDuration", "m:ss"); break;
     case kDefaultLength: s.text = m_.host_.preference("playerDefaultLength", "0"); break;
+    case kLoudness: s.text = m_.host_.preference("playerLoudness", "-16"); break;
+    case kPeakTarget: s.text = m_.host_.preference("playerPeakTarget", "-1"); break;
     case kStTable: s.text = m_.host_.preference("playerStTable", kStTableIds[0]); break;
     case kYmMixing: s.text = m_.host_.preference("ymMixing", "measured"); break;
     case kSpeaker: s.text = m_.host_.preference("playerSpeaker", "direct"); break;
     case kVblReplay: s.text = m_.host_.preference("playerVblReplay", "0"); break;
+    case kOnTop: s.text = m_.host_.preference("playerOnTop", "0"); break;
+    case kHistory: s.text = m_.host_.preference("playerHistorySize", "50"); break;
     default: return;
     }
     saved_[size_t(row)] = std::move(s);
 }
 
 // The rows kept as preferences, and their keys (Cancel puts them back; a Preset carries them).
-const std::array<std::pair<int, const char*>, 34>& SettingsWindow::prefRows() {
-    static constexpr std::array<std::pair<int, const char*>, 34> kPrefs = {{{kPixels, "pixels"},
+const std::array<std::pair<int, const char*>, 37>& SettingsWindow::prefRows() {
+    static constexpr std::array<std::pair<int, const char*>, 37> kPrefs = {{{kPixels, "pixels"},
                                                                           {kRenderer, "renderer"},
                                                                           {kNoteNames, "noteNames"},
                                                                           {kTrackerLines, "trackerLines"},
@@ -658,7 +783,6 @@ const std::array<std::pair<int, const char*>, 34>& SettingsWindow::prefRows() {
                                                                           {kTrackerOrder, "trackerOrder"},
                                                                           {kSeqOrder, "seqOrder"},
                                                                           {kTrackerSamples, "trackerSamples"},
-                                                                          {kTrackerAudition, "trackerAudition"},
                                                                           {kTrackerAuto, "trackerAuto"},
                                                                           {kLayout, "kbdLayout"},
                                                                           {kMidiLines, "midiLines"},
@@ -672,8 +796,12 @@ const std::array<std::pair<int, const char*>, 34>& SettingsWindow::prefRows() {
                                                                           {kDeskRows, "desktopRows"},
                                                                           {kDuration, "playerDuration"},
                                                                           {kDefaultLength, "playerDefaultLength"},
+                                                                          {kLoudness, "playerLoudness"},
+                                                                          {kPeakTarget, "playerPeakTarget"},
                                                                           {kSpeaker, "playerSpeaker"},
                                                                           {kVblReplay, "playerVblReplay"},
+                                                                          {kOnTop, "playerOnTop"},
+                                                                          {kHistory, "playerHistorySize"},
                                                                           {kYmMixing, "ymMixing"}}};
     static_assert([] {  // every entry written: a size larger than the list leaves a null key (review 23/11/2026, B12)
         for (const auto& [row, key] : kPrefs)
@@ -701,10 +829,19 @@ void SettingsWindow::putBack() {
     for (int r = 0; r < kRows; ++r) {
         if (!saved_[size_t(r)]) continue;
         const Saved& s = *saved_[size_t(r)];
+        if (r == kComputer && m_.playerComputer() >= 0) {  // the Player view's own
+            m_.setPlayerComputer(std::atoi(s.text.c_str()));
+            continue;
+        }
         if (r == kComputer) {  // as its menu does it: the notes cut, the focus brought back to a track left
             for (int k = 0; k < int(s.params.size()); ++k)
                 if (m_.values()[size_t(s.params[size_t(k)].first)] != s.params[size_t(k)].second)
                     m_.setMachineComputer(k, int(std::lround(s.params[size_t(k)].second)));
+            continue;
+        }
+        if (ctrlRow(r)) {  // the port opened again, the file, the layout... as their menus set them
+            if (m_.controllerRowOfOne(kSpecs[size_t(r)].id)) continue;  // after the ports' roles, below
+            if (m_.controllerSaved(kSpecs[size_t(r)].id) != s.text) m_.controllerRestore(kSpecs[size_t(r)].id, s.text);
             continue;
         }
         if (r == kStTable) {  // as its menu does it: the module played again
@@ -715,10 +852,6 @@ void SettingsWindow::putBack() {
         }
         for (const auto& [index, value] : s.params)
             if (m_.values()[size_t(index)] != value) m_.set(index, value);
-        if (r == kTrackerMerge && m_.extras().seq.trackerMergeDigi != s.flag) {
-            m_.host_.editExtras([on = s.flag](plugin::NonParamState& st) { st.seq.trackerMergeDigi = on; });
-            m_.pullExtras();
-        }
         if (r == kQuantize && m_.extras().global.quantizeVbl != s.flag) {
             m_.host_.editExtras([on = s.flag](plugin::NonParamState& st) { st.global.quantizeVbl = on; });
             m_.pullExtras();
@@ -760,6 +893,11 @@ void SettingsWindow::putBack() {
         if (r == kLanguage && m_.tipLanguage() != s.text) m_.setTipLanguage(s.text);
         if (r == kUiLanguage && m_.uiLanguage() != s.text) m_.setUiLanguage(s.text);
     }
+    // Each controller's own rows, once the ports have their roles back (review).
+    for (int r = 0; r < kRows; ++r)
+        if (saved_[size_t(r)] && ctrlRow(r) && m_.controllerRowOfOne(kSpecs[size_t(r)].id) &&
+            m_.controllerSaved(kSpecs[size_t(r)].id) != saved_[size_t(r)]->text)
+            m_.controllerRestore(kSpecs[size_t(r)].id, saved_[size_t(r)]->text);
     m_.refresh();  // the note names, the keyboard layout
 }
 
@@ -769,13 +907,36 @@ std::string SettingsWindow::keyPref(int row) {
     return "key." + std::string(shortcutSpecs()[size_t(row - kKey0)].id);
 }
 
+// History size > Custom..., as the MIDI monitor's lines: nothing typed changes nothing, out of range
+// is clamped.
+void SettingsWindow::customHistory() {
+    gemui::Alert::Spec spec;
+    spec.lines = {{"Titles History keeps"},
+                  {"(" + std::to_string(kHistoryMin) + " to " + std::to_string(kHistoryMax) + "):"}};
+    spec.promptButtons();
+    spec.inputText = std::to_string(historySize(m_.host_));
+    spec.inputChars = 10;
+    spec.inputMax = 6;
+    gemui::Alert::open(m_.playerDesk(), std::move(spec), [this](int button, const std::string& text) {
+        if (button != gemui::Alert::kPromptOk) return;
+        std::string digits;
+        for (const char c : text)
+            if (c >= '0' && c <= '9') digits += c;
+            else if (c != ' ') return;
+        if (digits.empty()) return;
+        const long long n = digits.size() > 6 ? kHistoryMax : std::stoll(digits);
+        m_.host_.setPreference("playerHistorySize", std::to_string(std::clamp<long long>(n, kHistoryMin, kHistoryMax)));
+        refresh();
+    });
+}
+
 std::string SettingsWindow::keyDefault(int row) { return std::string(1, shortcutSpecs()[size_t(row - kKey0)].key); }
 
 std::vector<std::string_view> SettingsWindow::menuIds() {
     std::vector<std::string_view> out;
     for (int r = 0; r < kRows; ++r)
-        if (r != kA4 && r != kDuration && r != kDefaultLength && r != kStTable && r != kSpeaker && r != kVblReplay &&
-            r != kMachine)
+        if (r != kA4 && r != kDuration && r != kDefaultLength && r != kLoudness && r != kPeakTarget && r != kStTable && r != kSpeaker && r != kVblReplay && r != kOnTop && r != kHistory &&
+            r != kMachine && r != kCtrlProject && (r < kPort0 || r > kWinLast))  // the ports' and windows' rows come and go with the ports, From the project with them
             out.push_back(kSpecs[size_t(r)].id);
     return out;
 }
@@ -797,7 +958,7 @@ std::vector<int> SettingsWindow::uiRows() const {
         return {kPixels, kRenderer, kNoteNames, kInfoDemo, kLook, kDeskColumns, kDeskRows, kUiLanguage, kTips,
                 kLanguage};
     return {kPixels, kRenderer, kNoteNames, kTrackerLines, kTrackerFont, kTrackerVu, kSessionVu, kSeqVu, kMixerVu, kMixerStrips, kTrackerOrder,
-            kTrackerAuto, kTrackerMerge, kSeqOrder, kTrackerSamples, kTrackerAudition, kTrackerPlayLine, kLayout, kTrackerLevel, kSessionLevel, kSeqLevel, kMidiLines, kCountIn, kAutosave, kInfoDemo,
+            kTrackerAuto, kSeqOrder, kTrackerSamples, kTrackerPlayLine, kLayout, kTrackerLevel, kSessionLevel, kSeqLevel, kMidiLines, kCountIn, kAutosave, kInfoDemo,
             kReduction, kLook, kDeskColumns, kDeskRows, kUiLanguage, kTips, kLanguage};
 }
 
@@ -808,9 +969,13 @@ std::vector<std::string_view> SettingsWindow::shownIds() const {
     for (int r : engineRows()) out.push_back(kSpecs[size_t(r)].id);
     out.push_back(kSpecs[kDuration].id);
     out.push_back(kSpecs[kDefaultLength].id);
+    out.push_back(kSpecs[kLoudness].id);
+    out.push_back(kSpecs[kPeakTarget].id);
     out.push_back(kSpecs[kStTable].id);
     out.push_back(kSpecs[kSpeaker].id);
     out.push_back(kSpecs[kVblReplay].id);
+    out.push_back(kSpecs[kOnTop].id);
+    out.push_back(kSpecs[kHistory].id);
     for (int r : uiRows()) out.push_back(kSpecs[size_t(r)].id);
     return out;
 }
@@ -848,6 +1013,15 @@ std::optional<double> SettingsWindow::parseA4(const std::string& text) {
 std::vector<MenuItem> SettingsWindow::rowItems(int row, int& checked) {
     checked = -1;
     SettingsOwner& m = m_;
+    if (ctrlRow(row)) {  // the window shows the new value at once
+        std::vector<MenuItem> list = m.controllerItems(kSpecs[size_t(row)].id, checked);
+        for (MenuItem& e : list)
+            if (e.pick) e.pick = [this, pick = std::move(e.pick)] {
+                    pick();
+                    refresh();
+                };
+        return list;
+    }
     const bool authentic = plugin::voiceMode(m.values()) == ymengine::VoiceMode::Authentic3;
     auto notOnAtari = [authentic](MenuItem& e, const char* why) {
         if (!authentic) return;
@@ -924,6 +1098,19 @@ std::vector<MenuItem> SettingsWindow::rowItems(int row, int& checked) {
     }
     case kComputer: {
         std::vector<MenuItem> out = m.paramItems(m.machineParam(plugin::MachineField::Computer), 1, checked);
+        // The Player view's own Computer: the project's left as it is.
+        if (m.playerComputer() >= 0) {
+            checked = m.playerComputer();
+            for (int i = 0; i < int(out.size()); ++i) {
+                out[size_t(i)].marked = i == checked;
+                out[size_t(i)].pick = [this, i] { m_.setPlayerComputer(i); };
+            }
+            if (!out.empty() && m.steTune()) {
+                out[0].disabled = true;
+                out[0].why = kSteTuneWhy;
+            }
+            return out;
+        }
         for (int i = 0; i < int(out.size()); ++i) out[size_t(i)].pick = [this, i] { m_.setComputer(i); };
         // An STE more than the 64 tracks hold: twelve at most, none at 16 chips.
         const ymengine::VoiceMode mode = plugin::voiceMode(m.values());
@@ -1112,20 +1299,6 @@ std::vector<MenuItem> SettingsWindow::rowItems(int row, int& checked) {
         checked = m.extras().global.digiNoteFirst ? 1 : 0;
         return out;
     }
-    case kTrackerMerge: {  // a setting of the project
-        std::vector<MenuItem> out;
-        for (int i = 0; i < 2; ++i) {
-            MenuItem e = entry(i ? "On" : "Off");
-            e.pick = [this, i] {
-                m_.host_.editExtras([i](plugin::NonParamState& s) { s.seq.trackerMergeDigi = i != 0; });
-                m_.pullExtras();
-                refresh();
-            };
-            out.push_back(std::move(e));
-        }
-        checked = m.extras().seq.trackerMergeDigi ? 1 : 0;
-        return out;
-    }
     case kQuantize: {  // a setting of the state, without a host parameter (spec §11)
         std::vector<MenuItem> out;
         for (int i = 0; i < 2; ++i) {
@@ -1223,8 +1396,6 @@ std::vector<MenuItem> SettingsWindow::rowItems(int row, int& checked) {
     case kTrackerOrder: return preference("trackerOrder", "1", {{"Off", "0"}, {"On", "1"}});
     case kSeqOrder: return preference("seqOrder", "1", {{"Off", "0"}, {"On", "1"}});
     case kTrackerSamples: return preference("trackerSamples", "0", {{"Off", "0"}, {"On", "1"}});
-    case kTrackerAudition:
-        return preference("trackerAudition", "off", {{"Off", "off"}, {"Track", "track"}, {"Row", "row"}});
     // The marks of the controls learned by MIDI: off by default, as the Marks box of the MIDI map.
     case kMidiMarks: return preference("midiMarks", "0", {{"Off", "0"}, {"On", "1"}});
     // The count-in before a recording: none by default.
@@ -1249,6 +1420,15 @@ std::vector<MenuItem> SettingsWindow::rowItems(int row, int& checked) {
         return preference("playerDefaultLength", "0",
                           {{"Off", "0"}, {"1:00", "60"}, {"2:00", "120"}, {"3:00", "180"}, {"4:00", "240"},
                            {"5:00", "300"}, {"10:00", "600"}});
+    // Normalize's target, read at the Player's next tick.
+    case kLoudness:
+        return preference("playerLoudness", "-16",
+                          {{"Broadcast -23 dB", "-23"}, {"Podcast -16 dB", "-16"}, {"Streaming -14 dB", "-14"},
+                           {"Loud -11 dB", "-11"}});  // named by their use
+    // Normalize > Peak's target, read at the Player's next tick.
+    case kPeakTarget:
+        return preference("playerPeakTarget", "-1",
+                          {{"+6 dB", "6"}, {"+3 dB", "3"}, {"0 dB", "0"}, {"-1 dB", "-1"}, {"-3 dB", "-3"}, {"-6 dB", "-6"}});
     // The speaker of an Atari monitor (Indus, 06/11/2026 03:13-03:33), read again at the Player's next tick.
     case kSpeaker:
         return preference("playerSpeaker", "direct",
@@ -1258,6 +1438,24 @@ std::vector<MenuItem> SettingsWindow::rowItems(int row, int& checked) {
     case kVblReplay:
         return preference("playerVblReplay", "0",
                           {{"50 Hz (PAL)", "0"}, {"59.96 Hz (NTSC)", "1"}, {"71.2 Hz (Monochrome)", "2"}});
+    // Always on top, taken at the Player's next tick.
+    case kOnTop: return preference("playerOnTop", "0", {{"Off", "0"}, {"On", "1"}});
+    // History's size: taken at the Player's next tick, the oldest titles dropped; Custom typed as the MIDI
+    // monitor's, from 1 to 2000.
+    case kHistory: {
+        std::vector<MenuItem> out = preference("playerHistorySize", "50",
+                                               {{"10 titles", "10"}, {"50 titles", "50"}, {"100 titles", "100"},
+                                                {"500 titles", "500"}, {"1000 titles", "1000"}});
+        const int n = historySize(m_.host_);
+        static constexpr std::array kChoices{10, 50, 100, 500, 1000};
+        const auto it = std::find(kChoices.begin(), kChoices.end(), n);
+        const bool custom = it == kChoices.end();
+        if (custom) checked = int(out.size());
+        MenuItem e = entry(custom ? "Custom " + std::to_string(n) + " titles..." : std::string("Custom..."));
+        e.pick = [this] { customHistory(); };
+        out.push_back(std::move(e));
+        return out;
+    }
     // The volume table of a module on the ST (Indus, 05/11/2026 12:51-12:56): picked, the module the player
     // holds plays again through it.
     case kStTable: {
@@ -1370,6 +1568,8 @@ void SettingsWindow::preferenceSet() {
 // The value a row's button shows: the checked entry of its menu ("Custom 2.0000 MHz" without its "..."); English for
 // a language whose files are gone.
 std::string SettingsWindow::valueText(int row) {
+    if (ctrlRow(row))
+        if (std::string v = m_.controllerValue(kSpecs[size_t(row)].id); !v.empty()) return v;
     int checked = -1;
     std::vector<MenuItem> list = rowItems(row, checked);
     if (checked < 0 || checked >= int(list.size())) return row == kLanguage || row == kUiLanguage ? "English" : "";
@@ -1413,10 +1613,16 @@ void SettingsWindow::show() {
 // The value of every button, then the greying of the rows that do not apply now (each with its reason as tooltip),
 // the A4 field and its label, the MIDI clock's state; then the layout.
 void SettingsWindow::refresh() {
+    m_.controllerReadAll(true);  // the controller shown read once (review, O1)
+    struct ReadDone {
+        SettingsOwner& m;
+        ~ReadDone() { m.controllerReadAll(false); }
+    } readDone{m_};
     if (!isOpen()) return;
     for (int r = 0; r < kRows; ++r) {
         if (r == kA4) continue;
         btns_[size_t(r)].setText(valueText(r));
+        btns_[size_t(r)].setElide(ctrlRow(r));  // a long name cut with "..."
         // On/Off rows: a check box, crossed while On.
         int checked = -1;
         const std::vector<MenuItem> list = rowItems(r, checked);
@@ -1426,6 +1632,25 @@ void SettingsWindow::refresh() {
         if (box) btns_[size_t(r)].setOn(checked >= 0 && list[size_t(checked)].label == "On");
     }
     btns_[kLanguage].setRaw(true);  // the language's own name, as in its menu
+    // The Controllers tab: a port's or a file's name as the system gives it; greyed where it does not apply.
+    for (int r = kCtrlPort; r <= kWinLast; ++r) {
+        const std::string_view id = kSpecs[size_t(r)].id;
+        if (r >= kPort0 && r <= kPortLast) {  // a port's name as its label
+            labs_[size_t(r)].setText(m_.controllerLabel(id));
+            labs_[size_t(r)].setRaw(true);
+        }
+        const std::string& t = btns_[size_t(r)].text();
+        const bool named = r == kCtrlPort || r == kCtrlBrand || r == kCtrlFile || r == kCtrlSurface || r == kCtrlSurfaceXt || r == kCtrlFeedback ||
+                           r >= kWin0;  // a window's controller: its port's name
+        // Listening for a pad or a fader: words, translated.
+        const bool listening = t.rfind("Press a pad", 0) == 0 || t.rfind("Move a fader", 0) == 0;
+        btns_[size_t(r)].setRaw((named && !listening && t != "None" && t != "Any controller" && t != "Choose a model" && t != "Other" &&
+                                 t.rfind("Automatic", 0) != 0) ||
+                                r == kCtrlRows || r == kCtrlCols || r == kCtrlNote);
+        const bool on = m_.controllerEnabled(id);
+        btns_[size_t(r)].setEnabled(on);
+        labs_[size_t(r)].setDim(!on);
+    }
     btns_[kUiLanguage].setRaw(true);
     // STE bass, treble and glide with the STE output chain only: greyed out
     // otherwise, the values chosen before kept and shown. The chain: locked on the machine in the Authentic modes and
@@ -1437,6 +1662,12 @@ void SettingsWindow::refresh() {
         btns_[size_t(r)].setTip(steChain ? kSpecs[size_t(r)].tip : kSteChainWhy);
         labs_[size_t(r)].setDim(!steChain);
     }
+    // Soft clip: 16 to 64 ch only, the Authentic modes playing as the machines; the value kept. In the Player
+    // view, for the projects of 16 to 64 ch it plays (Indus, 18/12/2026 04:03).
+    const bool clip = m_.player() || !m_.mode3();
+    btns_[kSoftClip].setEnabled(clip);
+    btns_[kSoftClip].setTip(clip ? kSpecs[kSoftClip].tip : kSoftClipWhy);
+    labs_[kSoftClip].setDim(!clip);
     const bool chainFree = !m_.chainLocked();  // 16 to 64 ch and the Player: Raw or the machine's
     btns_[kChain].setEnabled(chainFree);
     btns_[kChain].setTip(chainFree ? kSpecs[kChain].tip : kChainLockedWhy);
@@ -1471,6 +1702,11 @@ void SettingsWindow::refresh() {
     btns_[kDigiPriority].setEnabled(!studio);  // the choice kept
     btns_[kDigiPriority].setTip(studio ? kDigiPriorityWhy : kSpecs[kDigiPriority].tip);
     labs_[kDigiPriority].setDim(studio);
+    // Always on top: greyed where the host's window keeps it on top or not, the choice kept.
+    const bool onTop = m_.host_.canStayOnTop();
+    btns_[kOnTop].setEnabled(onTop);
+    btns_[kOnTop].setTip(onTop ? kSpecs[kOnTop].tip : kOnTopWhy);
+    labs_[kOnTop].setDim(!onTop);
     const bool mpe = studio && m_.pv(Global::Mpe) >= 0.5f;
     btns_[kMpe].setEnabled(studio);
     btns_[kMpe].setTip(studio ? kSpecs[kMpe].tip : kMpeModeWhy);
@@ -1485,9 +1721,6 @@ void SettingsWindow::refresh() {
     // Merge Digi: the 3-channel modes only; its label dimmed and its reason shown as every other greyed
     // row of the window does it (B-13).
     const bool mode3 = m_.mode3();  // asked once (O-B11)
-    btns_[kTrackerMerge].setEnabled(mode3);
-    btns_[kTrackerMerge].setTip(mode3 ? kSpecs[kTrackerMerge].tip : kTrackerMergeWhy);
-    labs_[kTrackerMerge].setDim(!mode3);
     btns_[kTrackerSamples].setEnabled(mode3);  // the Digidrum and DMA tracks of the 3-channel modes
     btns_[kTrackerSamples].setTip(mode3 ? kSpecs[kTrackerSamples].tip : kTrackerSamplesWhy);
     labs_[kTrackerSamples].setDim(!mode3);
@@ -1541,19 +1774,47 @@ std::vector<SettingsWindow::TabSpec> SettingsWindow::tabs() const {
     // chargée »), then option B of the mock-ups, 14/11/2026 00:01: four tabs of two frames.
     if (m_.player())  // the Player view: what the player uses
         return {{"Atari", {{{"MACHINE", {kComputer}}}, {{"OUTPUT", {kChain, kYmMixing, kBass, kTreble, kGlide, kSoftClip, kResampling}}}}},
-                {"Player", {{{"PLAYER", {kDuration, kDefaultLength, kStTable, kSpeaker, kVblReplay}}}}},
+                {"Player", {{{"PLAYER", {kDuration, kDefaultLength, kLoudness, kPeakTarget, kStTable, kSpeaker, kVblReplay, kOnTop, kHistory}}}}},
                 {"Interface",
                  {{{"DISPLAY", {kPixels, kRenderer, kLook, kDeskColumns, kDeskRows, kInfoDemo}}},
                   {{"LANGUAGES AND EDITING", {kUiLanguage, kTips, kLanguage, kNoteNames}, true}}}}};
+    // PORTS and WINDOWS above MIXER: a row per MIDI port, none without ports.
+    const auto portsColumn = [this] {
+        std::vector<TabFrame> col;
+        const int n = std::clamp(m_.controllerPorts(), 0, kPortLast - kPort0 + 1);
+        if (n > 0) {
+            std::vector<int> rows;
+            for (int i = 0; i < n; ++i) rows.push_back(kPort0 + i);
+            rows.push_back(kCtrlProject);  // its check box under the ports
+            col.push_back({"PORTS", rows});
+            // Each window and its own controller.
+            col.push_back({"WINDOWS", {kWin0, kWin0 + 1, kWin0 + 2, kWin0 + 3, kWin0 + 4, kWin0 + 5}});
+        }
+        col.push_back({"MIXER", {kCtrlSurface, kCtrlSurfaceXt, kCtrlFeedback}});
+        // The developer's rows, under a check box off by default.
+        if (m_.host_.preference("ctrlDev", "0") == "1")
+            col.push_back({"DEVELOPER", {kCtrlDev, kCtrlStatus, kCtrlScript, kCtrlFiles, kCtrlTest}});
+        else
+            col.push_back({"DEVELOPER", {kCtrlDev}});
+        return col;
+    };
     return {{"Atari",
              {{{"MACHINE", {kMachine, kComputer, kRam, kClock, kA4, kNoteTable}}},
               {{"OUTPUT", {kChain, kYmMixing, kBass, kTreble, kGlide, kSoftClip, kResampling}}}}},
             {"Engine", {{{"REPLAY", {kTimer, kVbl, kFramesPlayed, kStepVolume, kDigiPriority, kQuantize}}}, {{"PROJECT", {kInsSlots, kDigiSlots, kDmaSlots}}}}},
             {"MIDI",
              {{{"INPUT", {kMidiClock, kRouting, kVelocity, kVelocityCurve, kDrumPads}}},
-              {{"CONTROLLERS",
+              {{"EXPRESSION",
                 {kBendTarget, kBend, kWheelTarget, kWheel, kAftertouch, kAftertouchCurve, kMpe, kMpeBend, kMpeSlide,
                  kMidiMarks}}}}},
+            // Every choice about a controller (Indus, 12/12/2026 20:46-21:01): from the Session's menu, the
+            // Options menu and the MIDI map window.
+            {"Controllers",
+             {{{"GRID", {kCtrlPort, kCtrlBrand, kCtrlFile, kCtrlRows, kCtrlCols, kCtrlNote, kCtrlScenes, kCtrlNav,
+                         kCtrlSession, kCtrlTracker, kCtrlClosed, kCtrlScale, kCtrlRepeat, kCtrlJoin}},
+               // Under GRID, beside PORTS, WINDOWS and MIXER (Indus, 16/12/2026 15:22).
+               {"KEYBOARD", {kLaunchKeys, kLaunchFrom, kKnobPage}}},
+              portsColumn()}},
             {"Interface",
              {{{"DISPLAY", {kPixels, kRenderer, kLook, kDeskColumns, kDeskRows, kReduction, kMixerVu, kMixerStrips, kInfoDemo}},
                // The VU meters of the Tracker, the Session and the Sequencer window together.
@@ -1564,7 +1825,7 @@ std::vector<SettingsWindow::TabSpec> SettingsWindow::tabs() const {
                 true},
                // The Tracker's options in a frame of their own, without « Tracker » before their names (Indus,
                // 02/12/2026 11:21).
-               {"TRACKER", {kTrackerLines, kTrackerFont, kTrackerPlayLine, kTrackerOrder, kTrackerAuto, kTrackerMerge, kTrackerSamples, kTrackerAudition}},
+               {"TRACKER", {kTrackerLines, kTrackerFont, kTrackerPlayLine, kTrackerOrder, kTrackerAuto, kTrackerSamples}},
                // The Piano Roll's options.
                {"PIANO ROLL", {kSeqOrder}}}}},
             // The letters of the Ctrl shortcuts (Indus, 18/11/2026, point 4).
@@ -1617,7 +1878,9 @@ void SettingsWindow::layout() {
         bool folder = false;  // the Languages folder button under the last row
     };
     bool clockOn = false;  // the MIDI clock's state shown under Clock in the tab being laid out
-    auto column = [&](double x, double y, const std::vector<Frame>& frames) {
+    // The buttons of a column at most `cap` wide, their text cut with "..."; their widest noted in colBtn.
+    std::vector<double> colBtn;
+    auto column = [&](double x, double y, const std::vector<Frame>& frames, double cap) {
         double labW = 0, btnW = 0;
         for (const Frame& f : frames)
             for (int r : f.rows) {
@@ -1628,6 +1891,8 @@ void SettingsWindow::layout() {
                     for (const char* t : SettingsOwner::kClockStates) btnW = std::max(btnW, gemui::Label(t).naturalWidth());
             }
         btnW = std::max(btnW, folder_.naturalWidth());
+        colBtn.push_back(btnW);
+        btnW = std::min(btnW, cap);
         double w = 0;
         for (const Frame& f : frames) w = std::max(w, f.box->legendWidth() + 2 * kFrameInset);
         w = std::max(w, kFrameInset + labW + kGap + btnW + kFrameInset);
@@ -1682,7 +1947,8 @@ void SettingsWindow::layout() {
         double contentW = tx - 4 - x0, bottom = fy;
         std::vector<char> labOn(kRows, 0), rowOn(kRows, 0), frameOn(tabFs_.size(), 0);
         bool folderOn = false;
-        auto lay = [&](const TabSpec& t) {
+        auto lay = [&](const TabSpec& t, double cap) {
+            colBtn.clear();
             std::fill(labOn.begin(), labOn.end(), 0);
             std::fill(rowOn.begin(), rowOn.end(), 0);
             std::fill(frameOn.begin(), frameOn.end(), 0);
@@ -1704,7 +1970,7 @@ void SettingsWindow::layout() {
                     if (tf.folder) folderOn = true;
                     frames.push_back({&g, tf.rows, tf.folder});
                 }
-                const auto [w, cb] = column(cx, fy, frames);
+                const auto [w, cb] = column(cx, fy, frames, cap);
                 last.push_back(frames.back().box);
                 cx += w + kColGap;
                 b = std::max(b, cb);
@@ -1715,14 +1981,53 @@ void SettingsWindow::layout() {
             }
             return std::pair<double, double>{cx - kColGap - x0, b};
         };
+        // A tab of ports and controllers' names (Indus, 14/12/2026 02:33) no wider than the other tabs or, if
+        // wider, than the main window: its buttons narrowed alike, their names cut with "..." (their menus whole).
+        constexpr double kNoCap = 1e9;
+        auto named = [&](const TabSpec& t) {
+            for (const std::vector<TabFrame>& col : t.columns)
+                for (const TabFrame& tf : col)
+                    for (int r : tf.rows)
+                        if (ctrlRow(r)) return true;
+            return false;
+        };
+        double fixedW = contentW;
+        // The buttons of a tab of names no wider than the widest of the other tabs' (Indus, 22/12/2026 04:43):
+        // a long port's or controller's name no longer widens its column.
+        double otherBtn = 0;
+        std::vector<std::optional<std::pair<double, double>>> sizes(plan.size());  // the other tabs laid out once
+        for (size_t i = 0; i < plan.size(); ++i)
+            if (!named(plan[i])) {
+                sizes[i] = lay(plan[i], kNoCap);
+                fixedW = std::max(fixedW, sizes[i]->first);
+                for (double bw : colBtn) otherBtn = std::max(otherBtn, bw);
+            }
+        const double nameCap = otherBtn > 0 ? std::ceil(otherBtn) : kNoCap;
+        const double mainW = m_.mainWindowWidth();
+        const double limit = std::max(fixedW, mainW > 0 ? mainW - 2 * kPad - 12 : kNoCap);
+        auto fit = [&](const TabSpec& t) {
+            std::pair<double, double> r = lay(t, named(t) ? nameCap : kNoCap);
+            if (!named(t) || r.first <= limit + 0.5 || colBtn.empty()) return r;
+            // The widest buttons narrowed first, down to a floor: the lowest cap that takes off the excess.
+            const std::vector<double> widths = colBtn;
+            const double excess = r.first - limit, floor = 120;
+            double lo = floor, hi = std::min(*std::max_element(widths.begin(), widths.end()), nameCap);
+            for (int k = 0; k < 24; ++k) {
+                const double mid = (lo + hi) / 2;
+                double cut = 0;
+                for (double bw : widths) cut += std::max(0.0, bw - mid);
+                (cut >= excess ? lo : hi) = mid;
+            }
+            return lay(t, std::floor(lo));
+        };
         for (size_t i = 0; i < plan.size(); ++i) {
             if (int(i) == tab_) continue;
-            const auto [w, b] = lay(plan[i]);
+            const auto [w, b] = sizes[i] ? *sizes[i] : fit(plan[i]);
             contentW = std::max(contentW, w);
             bottom = std::max(bottom, b);
         }
         tab_ = std::clamp(tab_, 0, int(plan.size()) - 1);
-        const auto [w, b] = lay(plan[size_t(tab_)]);
+        const auto [w, b] = fit(plan[size_t(tab_)]);
         contentW = std::max(contentW, w);
         bottom = std::max(bottom, b);
         for (int r = 0; r < kRows; ++r) {

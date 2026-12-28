@@ -114,6 +114,7 @@ public:
     void playPath(const std::string& path, bool start = false) override { tunes_.playPath(path, start); }
     void layout() override;
     void fitDesk() override;
+    gemui::Point wantedDesk() const;  // the desktop's size for the view (and, in Mini, the windows and boxes open)
     gemui::Point mainOffset() const noexcept { return off_; }  // tests
     void exportPlayer(const plugin::PlayerExportSettings& settings, const std::string& name) override {
         tunes_.exportPlayer(settings, name);

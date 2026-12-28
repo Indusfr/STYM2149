@@ -4,6 +4,7 @@
 // Copyright © 2026 Indus / PRISM. Licence : AGPLv3 (voir LICENSE).
 #include "stymassets/Inflate.h"
 
+#include <algorithm>
 #include <array>
 
 namespace stym::assets {
@@ -207,6 +208,8 @@ bool storedBlock(Bits& in, std::vector<uint8_t>& out, size_t max) {
 std::optional<std::vector<uint8_t>> inflate(std::span<const uint8_t> in, size_t maxBytes, size_t* used) {
     Bits bits(in);
     std::vector<uint8_t> out;
+    // The size known (a.stym's): room made once (review, O4); capped, since a caller may only bound it.
+    out.reserve(std::min<size_t>(maxBytes, size_t(16) << 20));
     for (bool last = false; !last;) {
         last = bits.get(1) != 0;
         const int type = bits.get(2);

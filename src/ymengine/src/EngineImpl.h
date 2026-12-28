@@ -1175,6 +1175,9 @@ struct Engine::Impl {
     std::array<uint32_t, kShadows> shadowMute{};
     std::array<std::array<uint8_t, 3>, kShadows> shadowVol{};  // volumes written to each copy
     double gain3 = 1;  // chip output (kMixTable / 32768) → unit of tab1
+    // Unit → output at the Master's 100 %: the three channels of a YM at their highest level are full scale, as on a
+    // real ST (1.2 before, the prototype's).
+    double masterUnit = 0.53;
     // The ST trackers' replay (GlobalParams::ymMix): the next tick of the mix, counted from the start of the
     // time base, and whether R7 has been written since that start.
     uint64_t ymMixK = 0;
@@ -1343,6 +1346,10 @@ struct Engine::Impl {
     // ST channel of the Digidrum track of each chip set by its control line (Hxx), -1: that of the settings;
     // and the channel each track's Digidrum note took (that of its sample), -1: that of the Digidrum track.
     std::array<int8_t, kMaxChips> digiCmd = filledDigiCmd();
+    // The Song's row (songRow) whose line holds an Hxx of each chip: its hits take that channel, a sample's own
+    // channel given way (Indus, 23/12/2026 18:42, « la valeur saisie dans CH [est] prioritaire sur celle
+    // définie dans la conf digidrum »); 0 none.
+    std::array<uint64_t, kMaxChips> digiHxxRow{};
     static constexpr std::array<int8_t, kMaxChips> filledDigiCmd() {
         std::array<int8_t, kMaxChips> a{};
         for (auto& c : a) c = -1;
@@ -1465,7 +1472,11 @@ struct Engine::Impl {
     double pitchBendOf(int track) const noexcept {
         return track >= 0 && global.bendTarget == BendTarget::Pitch ? bend[size_t(track)] : 0.0;
     }
-    double bendOf(const Voice& v) const noexcept { return pitchBendOf(v.track) + v.cmdFine + v.mpeBend; }
+    double bendOf(const Voice& v) const noexcept {
+        return pitchBendOf(v.track) + v.cmdFine + v.mpeBend + slidePitch(v);
+    }
+    // The MPE slide's pitch, in semitones: the Bend range either way.
+    double slidePitch(const Voice& v) const noexcept { return slideOf(v, SlideTarget::Pitch) * global.bendRange; }
     // MIDI expression of a voice: the wheel of its track; its pressure, the higher of its channel's and its
     // own; what the two give to target t (the higher of those that drive it); whether the wheel, the pressure or the
     // MPE slide moves it, so that it needs its VBL frames. Drums have none.
@@ -1659,6 +1670,14 @@ struct Engine::Impl {
             v.frames = fr.data();
             v.frameCount = now;
         };
+        // A sampled hit reads on, within the slot's new length (a release changed changes it).
+        auto clampSample = [&](Voice& v) {
+            if (v.gen != Generator::Chipdrum || v.frames || !v.sample || v.slot >= kDrumSlots) return;
+            v.sample = kit.sample(v.slot).data();
+            v.sampleLen = std::min<uint32_t>(v.sampleLen, uint32_t(kit.sample(v.slot).size()));
+        };
+        for (Voice& v : voices) clampSample(v);
+        for (Voice& v : held) clampSample(v);
         for (Voice& v : voices) remap(v);
         for (Voice& v : held) remap(v);
     }
@@ -1788,10 +1807,38 @@ struct Engine::Impl {
         v.fadeRate = rate;
         v.nextFade = c + periodCycles(1, rate);
     }
+    // Release of a Chipdrum hit: its instrument's REL in ms, 0 for a one-shot and for the other generators.
+    double drumRelMs(const Voice& v) const noexcept {
+        return v.gen == Generator::Chipdrum && v.slot < kDrumSlots ? kitParams.inst[v.slot].rel : 0.0;
+    }
+    // The hit let go fades out in its 64 steps over REL ms.
+    void drumRelease(Voice& v, uint64_t c) noexcept {
+        if (v.fading()) return;
+        const double ms = drumRelMs(v);
+        startFade(v, 64, c, uint64_t(std::max(1.0, std::round(64000.0 / std::max(ms, 1.0)))));
+    }
+    // Choke: a Closed Hat hit lets the Open Hats still ringing on its own track go (review: not
+    // those of the other tracks, nor of the other chips in Multi-PSG).
+    void chokeOpenHats(const Voice& by, uint64_t c) noexcept {
+        if (!kitParams.choke || by.gen != Generator::Chipdrum || by.slot != uint8_t(DrumSlot::ClosedHat)) return;
+        for (int i = 0; i < kVoices; ++i) {
+            Voice& v = voices[size_t(i)];
+            if (&v == &by || !v.on || v.fading() || v.gen != Generator::Chipdrum || v.slot != uint8_t(DrumSlot::OpenHat) ||
+                v.track != by.track)
+                continue;
+            if (drumRelMs(v) > 0) drumRelease(v, c);
+            else startFade(v, 32, c);
+            touch(i, c);
+        }
+    }
     // Release of the note: the release stage of its ADSR, otherwise a fade of fadeLen steps.
     void relVoice(Voice& v, int fadeLen, uint64_t c) noexcept {
         echoRelease(v);
         if (v.gen == Generator::Dma && !v.pcmLoop) return;  // a DMA sample without loop plays to the end
+        if (drumRelMs(v) > 0) {  // a Chipdrum hit with a release
+            drumRelease(v, c);
+            return;
+        }
         // The release part of the table: from its first step, once.
         const bool relPart = !v.ornRel && v.ornRelAt && v.vblOn && !v.frames && !isDrum(v.gen) && ornActive(v) &&
                              !v.fading();
@@ -2032,6 +2079,7 @@ struct Engine::Impl {
             v.sample = user[v.slot].data();
             v.sampleLen = uint32_t(user[v.slot].size());
         }
+        chokeOpenHats(v, c);  // a Closed Hat lets the Open Hat go
         // Digidrum: the part from Start to End, its sustain loop replaying it while the note is held.
         v.looping = false;
         if (v.gen == Generator::Digidrum) {
@@ -4323,9 +4371,12 @@ struct Engine::Impl {
         const int cmd = digiCmd[c];
         return cmd >= 0 ? std::min(2, cmd) : std::min(2, int(global.digidrumChannel[c]));
     }
-    // ST channel of a Digidrum note of chip k that plays sample `slot`: the sample's own, or the track's.
-    int digiChannelOf(int k, int slot) const noexcept {
+    // ST channel of a Digidrum note of chip k that plays sample `slot`: the sample's own, or the track's; a
+    // hit of the sequencer on a line with an Hxx of the chip, that Hxx.
+    int digiChannelOf(int k, int slot, bool seqHit = false) const noexcept {
         const int own = digiSlots[size_t(std::clamp(slot, 0, kDigidrumSlotsMax - 1))].channel;
+        if (seqHit && songRow != 0 && digiHxxRow[size_t(std::clamp(k, 0, kMaxChips - 1))] == songRow)
+            return digiTrackChannel(k);
         return own < kDigidrumChannelTrack ? own : digiTrackChannel(k);
     }
     // Sample a Digidrum note plays (as setupVoice picks it): the pad given, the key's pad on the keyboard, the pitch
@@ -4458,8 +4509,10 @@ struct Engine::Impl {
                 index = laneVoice(ci);  // DMA track: its voice
             } else if (!studio() && g == Generator::Digidrum) {
                 const int k = chipOfTrack(ci);
-                index = k * 3 + digiChannelOf(k, digiSlotOf(src, note, padSlot,
-                                                                    tag == VoiceTag::Sequencer || tag == VoiceTag::Chord));
+                index = k * 3 + digiChannelOf(k,
+                                              digiSlotOf(src, note, padSlot,
+                                                         tag == VoiceTag::Sequencer || tag == VoiceTag::Chord),
+                                              tag == VoiceTag::Sequencer);
             } else {
                 index = allocVoice(ci);
             }
@@ -5032,7 +5085,10 @@ struct Engine::Impl {
                 // Digidrum in sustain loop: the loop stops, the sample plays to the end.
                 if (v.on && v.looping && v.note == note && v.tag == VoiceTag::Manual && (only < 0 || v.track == only))
                     v.looping = false;
-                if (!v.on || v.note != note || v.tag != VoiceTag::Manual || v.fading() || isDrum(v.gen)) continue;
+                // A drum plays to its end, unless a Chipdrum hit has a release.
+                if (!v.on || v.note != note || v.tag != VoiceTag::Manual || v.fading() ||
+                    (isDrum(v.gen) && drumRelMs(v) <= 0))
+                    continue;
                 if (only >= 0 && v.track != only) continue;
                 if (v.stage != 4) relVoice(v, 64, c);
                 touch(i, c);
@@ -5048,10 +5104,16 @@ struct Engine::Impl {
             break;
         }
         case EventType::DrumPadOff:  // the sustain loop of a Digidrum ends, the sample plays to its end
-            for (Voice& v : voices)
-                if (v.on && v.looping && v.tag == VoiceTag::Manual && v.gen == Generator::Digidrum &&
-                    e.a >= kDrumSlots && v.note == kPadNote + e.a % kDrumSlots)
-                    v.looping = false;
+            for (int i = 0; i < kVoices; ++i) {
+                Voice& v = voices[size_t(i)];
+                if (!v.on || v.tag != VoiceTag::Manual || v.note != kPadNote + e.a % kDrumSlots) continue;
+                if (v.looping && v.gen == Generator::Digidrum && e.a >= kDrumSlots) v.looping = false;
+                // A Chipdrum pad let go: the hit's release.
+                if (e.a < kDrumSlots && drumRelMs(v) > 0 && !v.fading()) {
+                    drumRelease(v, c);
+                    touch(i, c);
+                }
+            }
             break;
         case EventType::Program:
             for (int t = 0; t < kTracks; ++t)
@@ -5111,7 +5173,12 @@ struct Engine::Impl {
                     touch(i, c);
                 } else {
                     v.press = ch.press;
+                    const double was = slidePitch(v);
                     v.slide = ch.slide;
+                    if (const double d = slidePitch(v) - was; d != 0) {  // the slide on the pitch
+                        bendVoice(v, d, c);
+                        touch(i, c);
+                    }
                     if (expressive(v)) startFrames(v, c);
                 }
             }
@@ -5142,7 +5209,7 @@ struct Engine::Impl {
                 Voice& v = voices[size_t(i)];
                 if (!v.on || v.tag != VoiceTag::Manual) continue;
                 v.looping = false;
-                if (v.fading() || isDrum(v.gen) || v.stage == 4) continue;
+                if (v.fading() || (isDrum(v.gen) && drumRelMs(v) <= 0) || v.stage == 4) continue;
                 relVoice(v, 64, c);
                 touch(i, c);
             }
@@ -5359,12 +5426,10 @@ struct Engine::Impl {
         for (uint32_t i = 0; i < n; ++i) left[i] = right[i] = (left[i] + right[i]) * 0.5f;
     }
 
-    // Output law of a buffer, in place: tanh(x × g) with the soft clip on, otherwise x × g.
+    // Output law of a buffer, in place: x × g, linear like a real ST; the Soft Clip moved to the very
+    // end of the outputs (SoftLimit.h), after the Output of the main window.
     void output(float* x, uint32_t n, double g) const noexcept {
-        if (global.softClip)
-            for (uint32_t i = 0; i < n; ++i) x[i] = float(std::tanh(double(x[i]) * g));
-        else
-            for (uint32_t i = 0; i < n; ++i) x[i] = float(double(x[i]) * g);
+        for (uint32_t i = 0; i < n; ++i) x[i] = float(double(x[i]) * g);
     }
 
     // The SeqPreview's notes let go at their end, unless the sequencer started meanwhile (its steps then
@@ -5525,9 +5590,9 @@ struct Engine::Impl {
         mixDrumPreview(left, right, n, 1.0);
         mixDigiPreview(left, right, n, 1.0);
         dmaBank.mixPreview(left, right, n, double(hostRate()), 1.0);
-        // Output of the prototype: tanh(mix × volume × 1.2 × √2), panning included; a level per side:
+        // Output: mix × Master × masterUnit × √2, panning included (linear); a level per side:
         // Master on the left, the second Master on the right.
-        const double g = 1.2 * 1.4142135623730951;
+        const double g = masterUnit * 1.4142135623730951;
         monoOut(left, right, n);
         output(left, n, masterLeft() * g);
         output(right, n, masterRight() * g);
@@ -5624,7 +5689,7 @@ struct Engine::Impl {
             return;
         }
         outT[size_t(tr)].render(bufT[size_t(tr)].data(), bufBase, o ? o : scratch.data(), n);
-        if (o) output(o, n, global.master * 1.2);
+        if (o) output(o, n, global.master * masterUnit);
     }
     // The unconsumed steps of the buses move to the head of the buffers.
     void dropConsumed() noexcept {
@@ -6264,7 +6329,7 @@ struct Engine::Impl {
         // mix at Master (with the STE, Master on the left and Master 2 on the right), whatever the number of chips:
         // Multi-PSG has no Master per chip, 2 PSG included (Indus, 08/11/2026 13:20). A chip's or a track's own
         // output takes Master.
-        const double g = gain3 * global.master * 1.2;
+        const double g = gain3 * global.master * masterUnit;
         std::fill(left, left + n, 0.0f);
         // Meters: oscilloscope points in these samples, reset before the sum of the channels.
         const uint64_t from = samples - base;
@@ -6318,7 +6383,7 @@ struct Engine::Impl {
                 for (uint32_t i = 0; i < n; ++i) left[i] += cg * chipSide[i];
             if (o) {
                 std::copy(chipBuf.begin(), chipBuf.begin() + std::ptrdiff_t(n), o);
-                output(o, n, gain3 * global.master * 1.2);
+                output(o, n, gain3 * global.master * masterUnit);
             }
         }
         for (int tr = 0; tr < kTracks; ++tr) {
@@ -6328,7 +6393,7 @@ struct Engine::Impl {
                 continue;
             }
             shadow[size_t(tr)].render(o ? o : scratch.data(), n);
-            if (o) output(o, n, gain3 * global.master * 1.2);
+            if (o) output(o, n, gain3 * global.master * masterUnit);
         }
         // STE machine: the buses of the DMA tracks are added to the chip, the output becomes stereo; mixed for
         // the YM, the chip has played them and the output stays mono.
@@ -6356,8 +6421,8 @@ struct Engine::Impl {
             dmaBank.mixPreview(left, right, n, double(hostRate()), chipUnit);
             // Stereo: a level per side.
             monoOut(left, right, n);
-            output(left, n, gain3 * masterLeft() * 1.2);
-            output(right, n, gain3 * masterRight() * 1.2);
+            output(left, n, gain3 * masterLeft() * masterUnit);
+            output(right, n, gain3 * masterRight() * masterUnit);
         } else {
             dmaBank.mixPreview(left, nullptr, n, double(hostRate()), chipUnit);
             output(left, n, g);
@@ -6507,6 +6572,7 @@ struct Engine::Impl {
         }
         cap.chip = -1;  // a take stops with the time base
         digiCmd = filledDigiCmd();
+        digiHxxRow = {};
         laneDigiCh = filledLaneDigiCh();
         outL.reset();
         outR.reset();
@@ -6561,7 +6627,7 @@ struct Engine::Impl {
     // Session view: a clip launched on a track (-1: all of them, a scene; pattern -1: stopped), the clips
     // queued applied at the start of the pattern played, the arrangement back.
     void sessionLaunch(int track, int pattern, uint64_t c, bool flip = false) noexcept;
-    void sessionApply(uint64_t c) noexcept;
+    void sessionApply(uint64_t c, bool legatoOnly = false) noexcept;
     void sessionStep(uint64_t c, bool wrap) noexcept;  // each step of the session: quantization, follow actions
     void sessionSet(int track, int pattern, bool legato, uint64_t c, bool flip = false) noexcept;
     int sessionFollow(int track, int from) noexcept;
@@ -6663,6 +6729,7 @@ struct Engine::Impl {
     void songQueueNext(int from) noexcept;
     void songLoopReset() noexcept;
     int songTempoAt(int entry, int step) const noexcept;
+    int songSpeedAt(int entry, int step) const noexcept;
     int restFallback() const noexcept;
     void songNoteOff(uint64_t c) noexcept;
     void songOnWrap() noexcept;
@@ -6709,6 +6776,7 @@ struct Engine::Impl {
     void laneArpRun(int i, double phase, uint64_t c) noexcept;
     void laneArpNote(int i, bool first, uint64_t c) noexcept;
     bool laneTail(int i, uint64_t c) noexcept;
+    void drumChordsRelease(int i, uint64_t c) noexcept;  // Chipdrum hits with a release on chord voices
     void applyMix(int vi, int m, uint64_t c) noexcept;
     void applyMixDef(int vi, int track, int ins, int m, uint64_t c) noexcept;
     void liveFx(int vi, int track, int ins, int fxv, uint64_t c) noexcept;

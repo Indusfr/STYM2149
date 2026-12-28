@@ -114,6 +114,7 @@ public:
     bool joinNote(int s) noexcept;                       // the note at s held to the end of the next note
     void eraseAt(int c) noexcept;                        // step emptied (except chord voices and free rows)
     bool stepBusyAt(int c, int row) const noexcept;      // a root (held or not) or a chord voice on `row` at c
+    bool stepHeldAt(int c, int row) const noexcept;      // that note started before c and still holds there
     bool eraseNoteAt(int c, int row) noexcept;           // removes that note, whole; false if there is none
 
     // ---- chord voices

@@ -509,6 +509,8 @@ Source: "{#Repo}\docs\MANUAL.md"; DestDir: "{app}{#AppSub}\docs"; Flags: ignorev
 Source: "{#Repo}\docs\MANUAL.fr.md"; DestDir: "{app}{#AppSub}\docs"; Flags: ignoreversion
 Source: "{#Repo}\docs\CONTROLLERS.md"; DestDir: "{app}{#AppSub}\docs"; Flags: ignoreversion
 Source: "{#Repo}\docs\CONTROLLERS.fr.md"; DestDir: "{app}{#AppSub}\docs"; Flags: ignoreversion
+Source: "{#Repo}\docs\CONTROLLERS.pdf"; DestDir: "{app}{#AppSub}\docs"; Flags: ignoreversion
+Source: "{#Repo}\docs\CONTROLLERS.fr.pdf"; DestDir: "{app}{#AppSub}\docs"; Flags: ignoreversion
 ; The manual in PDF, with a Start menu entry in the language of the installer.
 Source: "{#Repo}\docs\MANUAL.pdf"; DestDir: "{app}{#AppSub}\docs"; Flags: ignoreversion
 Source: "{#Repo}\docs\MANUAL.fr.pdf"; DestDir: "{app}{#AppSub}\docs"; Flags: ignoreversion
@@ -537,6 +539,8 @@ Source: "{#Repo}\docs\MANUAL.md"; DestDir: "{app}\STYM2149 Synth\docs"; {#Part("
 Source: "{#Repo}\docs\MANUAL.fr.md"; DestDir: "{app}\STYM2149 Synth\docs"; {#Part("synth\app")}; Flags: ignoreversion
 Source: "{#Repo}\docs\CONTROLLERS.md"; DestDir: "{app}\STYM2149 Synth\docs"; {#Part("synth\app")}; Flags: ignoreversion
 Source: "{#Repo}\docs\CONTROLLERS.fr.md"; DestDir: "{app}\STYM2149 Synth\docs"; {#Part("synth\app")}; Flags: ignoreversion
+Source: "{#Repo}\docs\CONTROLLERS.pdf"; DestDir: "{app}\STYM2149 Synth\docs"; {#Part("synth\app")}; Flags: ignoreversion
+Source: "{#Repo}\docs\CONTROLLERS.fr.pdf"; DestDir: "{app}\STYM2149 Synth\docs"; {#Part("synth\app")}; Flags: ignoreversion
 Source: "{#Repo}\docs\MANUAL.pdf"; DestDir: "{app}\STYM2149 Synth\docs"; {#Part("synth\app")}; Flags: ignoreversion
 Source: "{#Repo}\docs\MANUAL.fr.pdf"; DestDir: "{app}\STYM2149 Synth\docs"; {#Part("synth\app")}; Flags: ignoreversion
 Source: "{#Repo}\THIRD_PARTY.md"; DestDir: "{app}\STYM2149 Synth"; {#Part("synth\app")}; Flags: ignoreversion
@@ -556,6 +560,8 @@ Source: "{#Repo}\docs\MANUAL.md"; DestDir: "{app}\STYM2149 Player\docs"; Compone
 Source: "{#Repo}\docs\MANUAL.fr.md"; DestDir: "{app}\STYM2149 Player\docs"; Components: player; Flags: ignoreversion
 Source: "{#Repo}\docs\CONTROLLERS.md"; DestDir: "{app}\STYM2149 Player\docs"; Components: player; Flags: ignoreversion
 Source: "{#Repo}\docs\CONTROLLERS.fr.md"; DestDir: "{app}\STYM2149 Player\docs"; Components: player; Flags: ignoreversion
+Source: "{#Repo}\docs\CONTROLLERS.pdf"; DestDir: "{app}\STYM2149 Player\docs"; Components: player; Flags: ignoreversion
+Source: "{#Repo}\docs\CONTROLLERS.fr.pdf"; DestDir: "{app}\STYM2149 Player\docs"; Components: player; Flags: ignoreversion
 Source: "{#Repo}\docs\MANUAL.pdf"; DestDir: "{app}\STYM2149 Player\docs"; Components: player; Flags: ignoreversion
 Source: "{#Repo}\docs\MANUAL.fr.pdf"; DestDir: "{app}\STYM2149 Player\docs"; Components: player; Flags: ignoreversion
 Source: "{#Repo}\THIRD_PARTY.md"; DestDir: "{app}\STYM2149 Player"; Components: player; Flags: ignoreversion
@@ -572,7 +578,9 @@ Root: HKLM32; Subkey: "SOFTWARE\PRISM\STYM2149"; ValueType: string; ValueName: "
 [Icons]
 Name: "{group}\STYM2149"; Filename: "{app}{#AppSub}\STYM2149.exe"; {#Part(CP + "app")}
 Name: "{group}\Manual (PDF)"; Filename: "{app}{#AppSub}\docs\MANUAL.pdf"; Languages: en de es pt it
+Name: "{group}\MIDI controllers manual (PDF)"; Filename: "{app}{#AppSub}\docs\CONTROLLERS.pdf"; Languages: en de es pt it
 Name: "{group}\Manuel (PDF)"; Filename: "{app}{#AppSub}\docs\MANUAL.fr.pdf"; Languages: fr
+Name: "{group}\Manuel des contrôleurs MIDI (PDF)"; Filename: "{app}{#AppSub}\docs\CONTROLLERS.fr.pdf"; Languages: fr
 Name: "{group}\{cm:UninstallProgram,{#AppTitle}}"; Filename: "{uninstallexe}"
 #ifdef Suite
 Name: "{autodesktop}\STYM2149"; Filename: "{app}{#AppSub}\STYM2149.exe"; {#Part(CP + "app")}; Tasks: desktopicon\stym

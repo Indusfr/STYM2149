@@ -59,7 +59,7 @@ APPS = {
         'description': 'STYM2149 Player plays the tunes of the Atari ST (YM, SNDH, maxYMiser, TTrak, YM-Tracker) and '
                        'XM, MOD, S3M and OKT modules through the YM2149 or the STE DMA, with playlists and exports.',
         'categories': 'AudioVideo;Audio;Player;',
-        'url': 'https://github.com/Indusfr/STYM2149-Player',
+        'url': 'https://github.com/Indusfr/STYM2149',
         'plugin': None, 'readme': False,
         'mime': ['audio/x-sndh', 'audio/x-sc68', 'audio/x-ym', 'audio/x-maxymiser', 'audio/x-ym-tracker',
                  'audio/x-ttrak', 'audio/x-arkos-tracker', 'audio/x-xm', 'audio/x-mod', 'audio/x-s3m',
@@ -167,7 +167,8 @@ def stage(app, art, tree):
     doc = os.path.join(share, 'doc', a['name'])
     for f in ('LICENSE', 'THIRD_PARTY.md'):
         copy(os.path.join(ROOT, f), os.path.join(doc, f))
-    for f in ('MANUAL.md', 'MANUAL.fr.md', 'MANUAL.pdf', 'MANUAL.fr.pdf', 'CONTROLLERS.md', 'CONTROLLERS.fr.md'):
+    for f in ('MANUAL.md', 'MANUAL.fr.md', 'MANUAL.pdf', 'MANUAL.fr.pdf', 'CONTROLLERS.md', 'CONTROLLERS.fr.md',
+              'CONTROLLERS.pdf', 'CONTROLLERS.fr.pdf'):
         copy(os.path.join(ROOT, 'docs', f), os.path.join(doc, f))
     # The man pages, compressed as the distributions keep them: /usr/share/man/man1, /usr/share/man/fr/man1.
     pages = [a['name']] + (['stym2149-player-cli'] if app == 'player' and os.path.exists(cli) else [])

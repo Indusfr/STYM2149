@@ -31,6 +31,10 @@ std::string instrumentLabel(const Instrument& ins, int slot);
 // libSnap and libApply (below) are the names of the prototype's functions for taking and loading a patch.
 // The sound of track `track` (libSnap), named.
 Instrument captureInstrument(const std::string& name, const ParamValues& values, const NonParamState& state, int track);
+// The instrument with one sound setting of a track changed, the rest its own: what a track's setting
+// moved in the main window or the Mixer gives its instrument, the track's other settings left out (they need not be
+// the instrument's: Frost Moon's track A, its Hat's volume table replaced by the track's flat one, sounded on).
+Instrument instrumentWithSetting(const Instrument& ins, Track field, float plain);
 // Entry of the Patches library, and instrument of an entry (missing keys: values of a new track).
 PatchEntry instrumentEntry(const Instrument& ins);
 Instrument instrumentFromEntry(const PatchEntry& e);

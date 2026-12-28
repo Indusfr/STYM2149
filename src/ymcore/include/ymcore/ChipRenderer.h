@@ -183,6 +183,14 @@ private:
     int64_t dcSumFixed_ = 0;
     // ST and STE chains: C10 at the internal step, the rest at the host rate.
     AsymmetricRc c10_;
+    // The ST's C10 on each side of the YM voices in stereo (Indus, 11/12/2026 20:56): left the mix plus the
+    // side, right the mix minus it, each through its own C10; the side is half their difference.
+    AsymmetricRc sideC10L_, sideC10R_;
+    double sideIn(int level) noexcept {
+        const double s = sideOf(level);
+        if (config_.board.chain != BoardChain::ST) return s;
+        return 0.5 * (sideC10L_.process(level + s) - sideC10R_.process(level - s));
+    }
     FirstOrder highPass_, mixPole_, bass_, treble_;
     // The side: its resampler, its filters, each voice's level alone in the mixing table, the last step's
     // weight for a sample without a step of its own.

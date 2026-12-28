@@ -218,6 +218,7 @@ int runPlayerCli(const std::vector<std::string>& args, const std::string& progra
         std::fflush(stderr);
     };
     io.isFolder = [](const std::string& path) { return fileOf(path).isDirectory(); };
+    io.absolute = [](const std::string& path) { return fileOf(path).getFullPathName().toStdString(); };
     io.createFile = [](const std::string& path) -> std::shared_ptr<ymio::ByteSink> {
         const juce::File f = fileOf(path);
         if (!f.getParentDirectory().isDirectory()) return nullptr;

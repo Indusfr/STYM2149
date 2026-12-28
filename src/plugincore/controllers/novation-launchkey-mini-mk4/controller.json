@@ -2,6 +2,7 @@
   "format": 1,
   "id": "novation-launchkey-mini-mk4",
   "name": "Launchkey Mini MK4",
+  "status": { "level": "pending", "by": "Indus", "note": "Launchkey Mini 25 MK4" },
   "vendor": "Novation",
   "ports": {
     "in": [
@@ -14,42 +15,42 @@
   "map": [
     {
       "key": "CC21",
-      "id": "vol",
+      "id": "knob@0",
       "range": true
     },
     {
       "key": "CC22",
-      "id": "ef",
+      "id": "knob@1",
       "range": true
     },
     {
       "key": "CC23",
-      "id": "np",
+      "id": "knob@2",
       "range": true
     },
     {
       "key": "CC24",
-      "id": "vibDepth",
+      "id": "knob@3",
       "range": true
     },
     {
       "key": "CC25",
-      "id": "vibRate",
+      "id": "knob@4",
       "range": true
     },
     {
       "key": "CC26",
-      "id": "chLevel",
+      "id": "knob@5",
       "range": true
     },
     {
       "key": "CC27",
-      "id": "atkNoise",
+      "id": "knob@6",
       "range": true
     },
     {
       "key": "CC28",
-      "id": "glide",
+      "id": "knob@7",
       "range": true
     }
   ]

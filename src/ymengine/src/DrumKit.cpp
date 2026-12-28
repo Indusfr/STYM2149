@@ -54,7 +54,7 @@ const std::array<KitBank, 13> kKitBanks = {{
 
 std::span<const uint8_t> DrumKit::sample(int slot) const noexcept {
     if (slot < 0 || slot >= kDrumSlots) return {};
-    return {samples_.data() + kOffsets[size_t(slot)], kLengths[size_t(slot)]};
+    return {samples_[size_t(slot)].data(), length_[size_t(slot)]};
 }
 
 std::span<const ChipDrumFrame> DrumKit::frames(int slot) const noexcept {
@@ -63,6 +63,24 @@ std::span<const ChipDrumFrame> DrumKit::frames(int slot) const noexcept {
 }
 
 void DrumKit::build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClock clock) noexcept {
+    // Only Release times changed, each on or off as before, or the choke: the same samples and frames (O1).
+    if (hasBuilt_ && vblMilliHz == builtVbl_ && clock.num == builtClock_.num && clock.den == builtClock_.den) {
+        KitParams a = kit, b = built_;
+        bool same = true;
+        for (int k = 0; k < kDrumSlots; ++k) {
+            same = same && (a.inst[size_t(k)].rel > 0) == (b.inst[size_t(k)].rel > 0);
+            a.inst[size_t(k)].rel = b.inst[size_t(k)].rel = 0;
+        }
+        a.choke = b.choke = false;
+        if (same && a == b) {
+            built_ = kit;
+            return;
+        }
+    }
+    built_ = kit;
+    builtVbl_ = vblMilliHz;
+    builtClock_ = clock;
+    hasBuilt_ = true;
     const DrumParams& kick = kit.inst[0];
     const DrumParams& snare = kit.inst[1];
     const DrumParams& clap = kit.inst[2];
@@ -74,9 +92,27 @@ void DrumKit::build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClo
     // are shared from one instrument to the next.
     ProtoRng rng;
     double ph = 0, ph2 = 0, ph3 = 0, prev = 0, lpC = 0;
-    auto fill = [&](int slot, auto&& fn) {
-        uint8_t* a = samples_.data() + kOffsets[size_t(slot)];
-        for (uint32_t i = 0; i < kLengths[size_t(slot)]; ++i) a[i] = quantize4(fn(double(i) / R));
+    // With a release: seconds until the hit's decay falls to exp(−3), about 5 % (a quantized 0), from the
+    // start of its decay (`from`), within kMaxRelSeconds.
+    auto ringFor = [](double dec, double from = 0) {
+        return dec > 0 ? std::min(kMaxRelSeconds, from + 3 / dec) : kMaxRelSeconds;
+    };
+    auto fill = [&](int slot, auto&& fn, double ring) {
+        uint8_t* a = samples_[size_t(slot)].data();
+        const uint32_t proto = kLengths[size_t(slot)];
+        for (uint32_t i = 0; i < proto; ++i) a[i] = quantize4(fn(double(i) / R));
+        uint32_t len = proto;
+        if (kit.inst[size_t(slot)].rel > 0) {
+            // The prototype's length first, as without a release; then the rest of the decay, the shared generator and
+            // phases put back afterwards so that the next instruments keep their values.
+            len = std::clamp(uint32_t(std::ceil(ring * R)), proto, kMaxRelSamples);
+            const ProtoRng rngWas = rng;
+            const double was[] = {ph, ph2, ph3, prev, lpC};
+            for (uint32_t i = proto; i < len; ++i) a[i] = quantize4(fn(double(i) / R));
+            rng = rngWas;
+            ph = was[0], ph2 = was[1], ph3 = was[2], prev = was[3], lpC = was[4];
+        }
+        length_[size_t(slot)] = len;
     };
     auto hat = [&](int slot) {
         const DrumParams& V = kit.inst[size_t(slot)];
@@ -89,7 +125,7 @@ void DrumKit::build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClo
             const double r = rng.next(), d = r - prev;
             prev = r;
             return (m * mt + d * std::max(0.0, 1.1 - mt)) * std::exp(-t * V.dec) * V.vol / 100;
-        });
+        }, ringFor(V.dec));
     };
     const double s1 = clap.a / 1000, gp = 0.004;  // burst and silence of the flam
     fill(0, [&](double t) {                       // kick: swept sine, "noise" = saturation and grain
@@ -98,16 +134,16 @@ void DrumKit::build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClo
         const double dz = kick.noise / 100;
         const double body = std::max(-1.0, std::min(1.0, std::sin(ph) * (1 + dz * 3)));
         return (body + rng.next() * dz * 0.6) * std::exp(-t * kick.dec) * kick.vol / 100;
-    });
+    }, ringFor(kick.dec));
     fill(1, [&](double t) {  // snare
         return (rng.next() * 0.75 + std::sin(2 * kPi * snare.a * t) * snare.b / 100) * std::exp(-t * snare.dec) * snare.vol / 100;
-    });
+    }, ringFor(snare.dec));
     fill(2, [&](double t) {  // clap: three separate bursts, filtered noise
         const double b2 = s1 + gp, b3 = 2 * s1 + 2 * gp, e3 = 3 * s1 + 2 * gp;
         const double g = t < s1 ? 1 : t < b2 ? 0 : t < b2 + s1 ? 0.9 : t < b3 ? 0 : t < e3 ? 0.8 : std::exp(-(t - e3) * clap.dec);
         lpC += (clap.b / 100) * (rng.next() - lpC);
         return lpC * 3.2 * g * clap.vol / 100;
-    });
+    }, ringFor(clap.dec, 3 * s1 + 2 * gp));
     hat(3);
     hat(4);
     hat(5);
@@ -121,24 +157,28 @@ void DrumKit::build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClo
                    T.vol / 100;
         };
     };
-    fill(6, drumTom(tom, ph2));
-    fill(7, drumTom(tom2, ph3));
+    fill(6, drumTom(tom, ph2), ringFor(tom.dec));
+    fill(7, drumTom(tom2, ph3), ringFor(tom2.dec));
 
     // ---- VBL frames (3-channel mode): tone period, noise, mixer, volume.
     const double F = vblMilliHz ? double(vblMilliHz) / 1000.0 : 50.0;
     const double toneClock = clock.hz() / 16;  // 125 000 Hz at 2 MHz, like the prototype
     // tp: tone period of f (20 Hz at least); q: 4-bit volume; nf: frames until exp(−t × dec) falls to exp(−3),
-    // about 5 % (2 to 48 frames).
+    // about 5 % (2 to 48 frames, more with a release).
     auto tp = [&](double f) { return uint16_t(std::clamp(jsRound(toneClock / std::max(20.0, f)), 1.0, 4095.0)); };
     auto q = [](double x) { return uint8_t(std::clamp(jsRound(x), 0.0, 15.0)); };
-    auto nf = [&](double dec) { return int(std::clamp(jsRound(F * 3 / dec), 2.0, 48.0)); };
+    // With a release: up to kMaxRelSeconds (48 frames at least, as without one).
+    const double relMax = std::clamp(std::floor(F * kMaxRelSeconds), double(kMaxFrames), double(kMaxRelFrames));
+    auto nf = [&](double dec, int slot) {
+        return int(std::clamp(jsRound(F * 3 / dec), 2.0, kit.inst[size_t(slot)].rel > 0 ? relMax : double(kMaxFrames)));
+    };
     auto make = [&](int slot, int n, auto&& fn) {
-        frameCount_[size_t(slot)] = uint8_t(n);
+        frameCount_[size_t(slot)] = uint16_t(n);
         for (int i = 0; i < n; ++i) frames_[size_t(slot)][size_t(i)] = fn(double(i) / F, i);
     };
     auto pitched = [&](int slot) {
         const DrumParams& P = kit.inst[size_t(slot)];
-        make(slot, nf(P.dec), [&](double t, int) {
+        make(slot, nf(P.dec, slot), [&](double t, int) {
             const double f = P.a + P.b * std::exp(-t * 14);
             const double nz = P.noise / 100;
             ChipDrumFrame fr;
@@ -164,10 +204,10 @@ void DrumKit::build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClo
         const DrumParams& V = kit.inst[size_t(slot)];
         const double dec = V.dec / 5;  // decay per second
         // Tune 0 to 100 % → noise period 31 down to 5.
-        noisy(slot, uint8_t(std::max(1.0, jsRound(31 - (V.b / 100) * 26))), dec, V.vol, nf(dec));
+        noisy(slot, uint8_t(std::max(1.0, jsRound(31 - (V.b / 100) * 26))), dec, V.vol, nf(dec, slot));
     };
     pitched(0);
-    make(1, nf(snare.dec), [&](double t, int) {
+    make(1, nf(snare.dec, 1), [&](double t, int) {
         ChipDrumFrame fr;
         fr.tonePeriod = tp(snare.a);
         fr.noisePeriod = 12;
@@ -175,7 +215,7 @@ void DrumKit::build(const KitParams& kit, uint32_t vblMilliHz, ymcore::MasterClo
         fr.volume = q(15 * (snare.vol / 100) * std::exp(-t * snare.dec));
         return fr;
     });
-    make(2, nf(clap.dec), [&](double t, int i) {  // clap: bursts
+    make(2, nf(clap.dec, 2), [&](double t, int i) {  // clap: bursts
         // Odd frames are silent until clap.a / 500 seconds (space): bursts, then a continuous tail.
         const bool on = (i % 2) == 0 || t > clap.a / 500;
         ChipDrumFrame fr;

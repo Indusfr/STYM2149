@@ -84,6 +84,8 @@ enum class UiCommand : uint8_t {
                    // EDITOR's Listen)
     ListenTable,   // the notes played on track data[0] take pitch table data[1] of the bank, 0: none (the Modulation
                    // window's Listen)
+    ControllerMidi,  // data: a MIDI message of a controller's port played as a keyboard, as from a MIDI input (its
+                     // channel, MPE, curves; Indus, 14/12/2026 01:30); the processor makes it a MIDI event
 };
 
 // One event of a block, given to process() in time order: a host MIDI message, a note or CC from the editor
@@ -201,6 +203,16 @@ public:
     // notes; during playback, the main output is the tune's (separate outputs silent). A change of chain, resampling
     // or rate prepares a new chip that resumes playback where it is.
     void ymLoad(std::shared_ptr<const YmTune> tune);
+    // Without a gap (Indus, 24/12/2026 09:26): the next title (a tune and its subsong) built now and queued;
+    // when the tune heard ends (without Loop), it plays from the next sample, in the same block, and becomes the tune
+    // loaded (ymSync, by the message thread's next call). Dropped by ymUnqueue and by any other post (a load, a seek,
+    // a subsong, a speed). ymSwitches: how many times the audio thread switched so (the host's count of loads).
+    void ymQueue(std::shared_ptr<const YmTune> tune, int subsong);
+    void ymUnqueue() noexcept;
+    bool ymSync();  // true: the switch taken now
+    void adoptQueued() noexcept;  // the title queued as the tune loaded (ymSync, ymUnqueue)
+    bool ymQueued() const noexcept { return ymQueuedTune_ != nullptr; }
+    uint32_t ymSwitches() const noexcept { return ymSwitches_.load(std::memory_order_acquire); }
     // A project played in place of a tune: a second driver (OfflineRender) plays it from the start of its Song
     // (`song`) or of its current pattern, in stereo with its own settings, and stops at the end, where Play starts it
     // again; the project of this driver is untouched. Position counted in frames of 1/50 s, length unknown.
@@ -210,11 +222,12 @@ public:
         bool song = false;
         std::string name;  // name line of the YM PLAYER window
         PlayerFileTags tags;  // for the tags of its export
+        std::optional<ProjectLength> length;  // the one its file holds, kept when it is given back (O1)
     };
     void ymLoadProject(std::shared_ptr<const PlayerProject> project);
-    // Cross-fade of the playlist (Indus, 04/11/2026 20:33), message thread: the next ymLoad or ymLoadProject
-    // fades over `seconds` from the playback heard, if one plays (it goes on under the new one, its gain going down as
-    // the new one's goes up, on equal-power curves); 0: none.
+    // Cross-fade of the playlist (Indus, 04/11/2026 20:33), message thread: the next ymLoad, ymLoadProject or
+    // ymRewind fades over `seconds` from the playback heard, if one plays (it goes on under the new one, its
+    // gain going down as the new one's goes up, on equal-power curves); 0: none.
     void ymCrossfade(double seconds) noexcept { ymNextFade_ = std::max(0.0, seconds); }
     // Fade out/in of the playlist (Indus, 12/11/2026 00:52), any thread: what plays now fades out to silence
     // over `seconds` (ymFadeOut); the next playback loaded fades in from silence over `seconds` (ymFadeIn). Linear
@@ -233,10 +246,23 @@ public:
     }
     // Volume of the player's playback (Indus, 04/11/2026 21:15), any thread: a gain from 0 to 1 on what the
     // player plays, not on its exports; changes ramp over a block.
+    // Audio thread, after the oscilloscope and the meters have taken the block: the YM Player's Volume, Mute
+    // and monitor speaker on the sound of the block that process() rendered.
+    void finishYm(const ymengine::Outputs& out, uint32_t n) noexcept;
     void ymVolume(float gain) noexcept { ymVolume_.store(std::clamp(gain, 0.0f, 1.0f), std::memory_order_relaxed); }
+    // Normalize of the Player (Indus, 18/12/2026 15:25), any thread: the gain of the title played (1/16 to 4,
+    // -24 to +12 dB), after the volume; a new one glides to it over about 0.3 s. Not on its exports.
+    void ymNormalize(float gain) noexcept {
+        ymNormalize_.store(std::clamp(gain, 0.0625f, 4.0f), std::memory_order_relaxed);
+    }
     // Speaker of the player's playback (Indus, 06/11/2026 03:33), any thread: a MonitorSpeaker::Model, Direct
     // or the speaker of a 12- or 14-inch Atari monitor, after the volume; not on its exports.
     void ymMonitor(int model) noexcept { ymMonitor_.store(model, std::memory_order_relaxed); }
+    // The Player view's own Computer (Indus, 23/12/2026 11:06), any thread: 0 ST, 1 STE, in the place of the
+    // project's for the player's chip (its chain and clock), -1 the project's; read by service().
+    void ymComputer(int computer) noexcept { ymComputer_.store(computer, std::memory_order_relaxed); }
+    // The parameters the player's chip is set from: `values` with the Player view's Computer.
+    ParamValues playerValues(const ParamValues& values) const noexcept;
     // The voices of the player's playback cut (Indus, 16/11/2026 22:59), any thread: bit 0 A, 1 B, 2 C (each
     // PSG's of a project), bit 3 the STE's DMA sound of an SNDH; not on its exports.
     void ymVoiceMute(uint8_t mask) noexcept { ymVoiceMute_.store(uint8_t(mask & 15u), std::memory_order_relaxed); }
@@ -292,6 +318,8 @@ public:
     // Listen of the subsong box: the YM Player's sound kept out of what process() renders, added by
     // renderYmApart() after the oscilloscope and the meters took the output, as the metronome.
     void ymApart(bool on) noexcept { ymApart_.store(on, std::memory_order_relaxed); }
+    // The project shown in the Player view: the notes it is sent play nothing. Audio thread (its snapshot).
+    bool playerShown() const noexcept { return snapshot_ && snapshot_->state.view == kViewPlayer; }
     // Audio thread, after process(): the YM Player added to `out` when it was kept apart.
     void renderYmApart(const ParamValues& values, const ymengine::Outputs& out, uint32_t n) noexcept;
     bool ymLooping() const noexcept { return ymLoop_.load(std::memory_order_relaxed); }  // any thread: ymLoop's state
@@ -308,6 +336,10 @@ public:
     // that frame. An SNDH: forward, the routine running skips ahead (YmPlayback::seekTo); backward, a new routine
     // from the init reads up to the frame, silent meanwhile.
     void ymSeek(uint64_t frame);
+    // The position slider on a project played as a Song (Indus, 24/12/2026 09:01), message thread: playback
+    // from step `step` of Song entry `entry` at pass `pass` (a mark of measureProject), the position counted from
+    // `frame` (50 Hz frames of the pass).
+    void ymLocate(uint32_t frame, int entry, int step, int pass);
     // Message thread: frames played since the start of the subsong, or the frame a seek posted goes to.
     uint64_t ymFramesPlayed() const noexcept;
     // Message thread: tune loaded (nullptr: none) and subsong.
@@ -316,6 +348,7 @@ public:
     int ymSubsong() const noexcept { return ymSubsong_; }
     // Any thread: playback running (also false after a crashed SNDH routine stopped), position, registers.
     bool ymPlaying() const noexcept { return ymOn_.load(std::memory_order_acquire); }
+    bool ymSoftClips() const noexcept;  // audio thread: the project played asks for the Soft Clip (B4)
     // Any thread: playback stopped at the end of the tune or project, without Loop (until it plays again).
     bool ymEnded() const noexcept { return ymEnded_.load(std::memory_order_acquire); }
     // Snapshot of the player for the YM Player window, read from atomics.
@@ -342,7 +375,8 @@ public:
         // dump or a project (its DMA tracks have their own levels in `tracks`).
         float dma = 0;
         // Channels A, B and C of chip 1 playing a sample (Indus, 12/11/2026 03:05): bit c, held 200 ms after
-        // the last window that saw one (ymcore::DigiDetect). VOICES' D and its striped level.
+        // the last window that saw one (a tune: YmPlayback::takeDigi, the volume registers written). VOICES' D
+        // and its striped level.
         uint8_t digi = 0;
         // Every chip of a project played (Multi-PSG's VOICES): `chips` of them, chip 1 the first; their
         // registers, their channels (chip k's channel c at 3k + c) and those playing a sample (chip k's byte).
@@ -514,6 +548,7 @@ private:
     std::vector<float> ymFadeL_, ymFadeR_;  // its sound, a chunk at a time (allocated by prepare)
     double ymNextFade_ = 0;                 // message thread: seconds of the next load's cross-fade
     std::atomic<float> ymVolume_{1.0f};
+    std::atomic<float> ymNormalize_{1.0f};
     // Fade out/in: the requests in samples (0: none), a reset asked for, and the gain and its step per sample
     // (audio thread).
     std::atomic<uint32_t> ymFadeOutReq_{0}, ymFadeInReq_{0};
@@ -521,6 +556,7 @@ private:
     std::atomic<uint32_t> ymLoopBase_{0};  // the project's loop frame, where Loop takes the position back
     float ymEnv_ = 1.0f, ymEnvStep_ = 0.0f;
     std::atomic<int> ymMonitor_{0};
+    std::atomic<int> ymComputer_{-1};
     std::atomic<uint8_t> ymVoiceMute_{0};       // ymVoiceMute's mask
     std::atomic<uint64_t> ymTrackMute_{0}, ymChannelMute_{0};  // ymTrackMutes
     std::atomic<uint64_t> ymDmaScope_{0};  // ymDmaScopeTracks
@@ -528,6 +564,8 @@ private:
     std::atomic<int> ymWidth_{0}, ymLayout_{0};  // ymStereo's width (%) and layout
     MonitorSpeaker monitor_;  // audio thread
     float ymGain_ = 1.0f;  // audio thread: the volume applied at the end of the last block
+    float ymNormGain_ = 1.0f;  // audio thread: Normalize's gain reached
+    float ymFadeNorm_ = 1.0f;  // audio thread: the gain of the title the cross-fade takes away (review, N1)
     // Speed: the message thread's, the audio thread's copy, and the speed the playbacks are built at (100 with
     // Pitch Follows, which resamples their output instead).
     int ymSpeedC_ = 10000;  // hundredths of a percent
@@ -559,12 +597,23 @@ private:
     double tempoScale_ = 1.0;  // setTempoScale
     double ymProjTune_ = 0;    // audio thread: the project's time since its pass started, in samples at 100 %
     void beginYm(YmSlot& s) noexcept;  // a slot taken replaces the current playback (seek and counters)
+    void adoptYm(YmSlot* s) noexcept;  // a slot taken becomes the current playback
+    bool switchYm(const ParamValues& values, const ymengine::Outputs& out, uint32_t m, uint32_t n) noexcept;
+    Mailbox<YmSlot> ymNextBox_;  // the title queued, retired into ymBox_ once current
+    std::atomic<uint32_t> ymSwitches_{0};
+    bool ymSwitching_ = false;  // audio thread: the queued title renders the rest of the block
+    // Message thread: the title queued, and the switches already taken into ymTune_.
+    std::shared_ptr<const YmTune> ymQueuedTune_;
+    std::shared_ptr<ymio::SndhStream> ymQueuedStream_;
+    int ymQueuedSub_ = 1;
+    uint32_t ymSwitchesSeen_ = 0;
     YmSlot* ymSlot_ = nullptr;  // audio thread
     uint32_t ymPlaySeen_ = 0;   // last ymPlaySerial_ handled by the audio thread
     int ymBass_ = INT32_MIN, ymTreble_ = INT32_MIN;  // STE tone given to the player's chip (INT32_MIN: not yet)
     Mailbox<YmSlot> ymBox_;
     std::atomic<bool> ymOn_{false};
     std::atomic<bool> ymApart_{false};
+    bool ymHeard_ = false;  // audio thread: process() rendered the YM Player's sound, finishYm to apply
     bool ymLater_ = false;  // audio thread: this block's YM Player left to renderYmApart
     PlayerMeters playerQuiet_;  // audio thread: the meters kept while renderYmApart plays
     std::atomic<uint32_t> ymPlaySerial_{0};  // + 1 at each start of playback
@@ -576,6 +625,10 @@ private:
     std::atomic<bool> ymLoop_{false};
     std::atomic<int> ymSkip_{0};        // entries to move by, taken by the audio thread
     std::atomic<uint32_t> ymSkipBase_{0};  // frame of the Song where the entry stepped to starts
+    // ymLocate: bit 63 set while one waits for the audio thread, the pass (8 bits) from bit 48, the entry
+    // (16 bits) from bit 24, the step (24 bits); its frame in ymLocateBase_.
+    std::atomic<uint64_t> ymLocate_{0};
+    std::atomic<uint32_t> ymLocateBase_{0};
     // Seeks: slots posted by the message thread, and the last one the audio thread has reached (taken, the
     // routine of an SNDH at its frame); while they differ, the frame played is the one posted (ymTarget_).
     uint32_t ymPosted_ = 0;

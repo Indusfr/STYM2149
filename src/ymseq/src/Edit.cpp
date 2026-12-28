@@ -290,6 +290,14 @@ bool LaneEditor::stepBusyAt(int c, int row) const noexcept {
     return s >= 0 && relNote(s) == row;
 }
 
+bool LaneEditor::stepHeldAt(int c, int row) const noexcept {
+    if (!inLane(c) || c_.drum) return false;
+    if (const auto hit = voiceStartCovering(c, row)) return hit->start < c;
+    if (l_.pat[u(c)] >= 0) return false;  // a root starts here
+    const int s = noteStart(c);
+    return s >= 0 && s < c && relNote(s) == row;
+}
+
 bool LaneEditor::eraseNoteAt(int c, int row) noexcept {
     if (!inLane(c)) return false;
     if (c_.drum) {

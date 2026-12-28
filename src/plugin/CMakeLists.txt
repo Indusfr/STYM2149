@@ -120,7 +120,7 @@ if(STYM_BUILD_PLAYER)
     VERSION ${PROJECT_VERSION}
     COMPANY_NAME "PRISM"
     COMPANY_COPYRIGHT "Copyright © 2026 Indus / PRISM"
-    COMPANY_WEBSITE "https://github.com/Indusfr/STYM2149-Player"
+    COMPANY_WEBSITE "https://github.com/Indusfr/STYM2149"
     DESCRIPTION "Atari ST YM2149F music player. Programming: Pascal 'Indus' Nowak (with Claude's help)"
     BUNDLE_ID io.github.indusfr.stym2149player
     PLUGIN_MANUFACTURER_CODE Inds

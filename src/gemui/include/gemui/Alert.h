@@ -63,11 +63,17 @@ public:
         // A GEM pop-up button showing the option picked, its menu holding the options, rather than a row of buttons
         // (Indus, 06/12/2026 04:52): option(row, 0) is that button.
         bool popup = false;
+        // An editable text after the label (Indus, 26/12/2026 11:14, the channels' names of the MIDI import):
+        // `fieldChars` characters wide (0: none), `fieldMax` typed at most (0: as wide), `text` its content, then
+        // `after`, drawn before the options. Result::choiceTexts holds the texts.
+        int fieldChars = 0, fieldMax = 0;
+        std::string text, after;
     };
     // Everything the box shows, filled by the caller; the box keeps its own copy (the typed text goes into it).
     struct Spec {
         std::vector<Line> lines;
         std::vector<Choice> choices;
+        std::function<void(size_t row, int index)> onPick;  // each option picked in a choice row
         // Slider row (empty label: none): whole values from sliderMin to sliderMax, sliderValue at opening, then the
         // one picked, which Done receives as its text; sliderText: the value as shown after the slider (the number by
         // default); onSlide: each new value.
@@ -149,6 +155,13 @@ public:
             int max = 0;
         };
         std::vector<Field> fields;
+        // Read-only rows (STYM2149, a playlist title's Information, Indus 24/12/2026 11:51): under the lines,
+        // a column of labels aligned right, then each value from the left, as it is (not translated), wrapped to the
+        // box's width (a word longer than a line cut); 20 px lines.
+        struct Pair {
+            std::string label, value;
+        };
+        std::vector<Pair> pairs;
         // Tabs (STYM2149, the subsongs of an import): under `lines`, a row of radio buttons, one per tab (the
         // one shown with its dot; in reverse video before), the rows wrapping to the box's width), a rule, then the lines of that tab; the box
         // keeps the size of its tallest and widest tab.
@@ -165,6 +178,10 @@ public:
         // shown `scrollLines` at a time (0: all), with a vertical scroll bar at their right and the wheel.
         size_t scrollFrom = 0;
         int scrollLines = 0;
+        // The first `scrollChoices` choice rows shown `choiceRows` at a time (0: all), with a vertical scroll bar at
+        // their right and the wheel (Indus, 26/12/2026 11:15, the 16 channels of a MIDI file).
+        size_t scrollChoices = 0;
+        int choiceRows = 0;
 
         // Confirmation of a destructive action (#confirmWin, gemConfirm): Cancel, the default button, which has the
         // focus, then the action's button (kConfirmOk); Enter and Escape cancel.
@@ -199,6 +216,7 @@ public:
         std::vector<std::string> fields;
         std::vector<std::vector<int>> tabPicks;  // the picks of each tab, empty without tabs
         std::vector<int> sliders;                 // the values of Spec::sliders
+        std::vector<std::string> choiceTexts;     // each choice row's text (Choice::fieldChars; empty: none)
     };
     using Filled = std::function<void(const Result&)>;
 
@@ -242,6 +260,8 @@ public:
     // A button greyed or enabled again while the box is open (Indus, 16/11/2026 08:57: the Replay BIN's Export without
     // a timer the Songs need); a greyed button does nothing, by a click or by its key.
     void setButtonEnabled(size_t i, bool on);
+    // A button's tooltip (English, translated by the desktop): why it is greyed.
+    void setButtonTip(size_t i, std::string tip);
     int focusedButton() const noexcept { return focus_; }
     bool focusRing() const noexcept { return ring_ && focus_ >= 0; }
     // Tabs: the one shown, another one shown (the box laid out again), the button of tab i (tests).
@@ -256,6 +276,7 @@ public:
         for (size_t i = 0; i < spec_.lines.size(); ++i) t += (i ? "\n" : "") + spec_.lines[i].text;
         if (tab_ < int(spec_.tabs.size()))
             for (const Line& l : spec_.tabs[size_t(tab_)].lines) t += "\n" + l.text;
+        for (const Spec::Pair& p : spec_.pairs) t += (t.empty() ? "" : "\n") + p.label + " " + p.value;
         return t;
     }
 
@@ -264,6 +285,12 @@ public:
     int scroll() const noexcept { return scroll_; }
     void scrollTo(int first);
     ScrollBar* scrollBar() noexcept { return bar_ && bar_->visible() ? bar_.get() : nullptr; }
+    // The scrolled choice rows (Spec::choiceRows): the first shown, another first row, their scroll bar
+    // (nullptr when every row fits) and the field of row r (nullptr: none).
+    int choiceScroll() const noexcept { return choiceScroll_; }
+    void scrollChoicesTo(int first);
+    ScrollBar* choiceBar() noexcept { return choiceBar_ && choiceBar_->visible() ? choiceBar_.get() : nullptr; }
+    TextField* choiceField(size_t r) noexcept { return r < choiceFields_.size() ? choiceFields_[r].get() : nullptr; }
 
     void paint(Painter& p) override;
     void paintOver(Painter& p) override;
@@ -313,6 +340,13 @@ private:
 
     Spec spec_;
     std::unique_ptr<ScrollBar> bar_;  // Spec::scrollLines
+    std::unique_ptr<ScrollBar> choiceBar_;  // Spec::choiceRows
+    int choiceScroll_ = 0, choiceScrollMax_ = 0;
+    int choiceFocus_ = -1;  // the choice row whose field last had the focus, given back once in sight (T1)
+    std::vector<std::unique_ptr<TextField>> choiceFields_;  // Choice::fieldChars, nullptr for a row without
+    std::vector<double> choiceSlot_;  // each choice row's place among the rows shown (-1: scrolled out)
+    // The choice rows shown, scrolled ones hidden, and the place of row r.
+    bool choiceShown(size_t r) const noexcept { return r < choiceSlot_.size() && choiceSlot_[r] >= 0; }
     std::unique_ptr<TitleBar> titleBar_;  // Spec::title
     int scroll_ = 0, scrollMax_ = 0;
     Done done_;
@@ -321,6 +355,8 @@ private:
     std::vector<std::unique_ptr<CheckRow>> checkRows_;
     std::vector<std::unique_ptr<TextField>> fields_;
     double checksTop_ = 0, checksX_ = 0, fieldsTop_ = 0, fieldsX_ = 0, fieldLabelW_ = 0;
+    double pairsTop_ = 0, pairsX_ = 0, pairLabelW_ = 0;
+    std::vector<std::vector<std::string>> pairLines_;      // each value's lines, wrapped
     std::vector<std::vector<std::unique_ptr<Button>>> options_;  // option buttons of each choice row
     std::vector<int> picks_;
     std::vector<std::vector<int>> tabPicks_;  // the picks of each tab, those of the tab shown in picks_

@@ -14,12 +14,17 @@
 #include <bit>
 #include <cmath>
 #include <cstring>
+#include <memory>
+#include <optional>
 #include <string_view>
 #include <tuple>
 #include <utility>
 #include <vector>
 
 #include "plugincore/Instruments.h"
+#include "plugincore/Patches.h"
+#include "stymassets/Deflate.h"
+#include "stymassets/Inflate.h"
 #include "ymengine/Engine.h"
 #include "ymseq/Tables.h"
 #include "ymseq/Tracker.h"
@@ -44,8 +49,8 @@ constexpr uint32_t kParm = fourcc("PARM"), kTrkx = fourcc("TRKX"), kGlbx = fourc
                    kView = fourcc("VIEW"), kStfx = fourcc("STFX"), kSlot = fourcc("SLOT"),
                    kDgch = fourcc("DGCH"), kDglp = fourcc("DGLP"), kTgtf = fourcc("TGTF"),
                    kInfo = fourcc("INFO"), kPrst = fourcc("PRST"), kTcol = fourcc("TCOL"), kPtnm = fourcc("PTNM"),
-                   kSess = fourcc("SESS"), kTarp = fourcc("TARP"), kMidm = fourcc("MIDM"), kPbnk = fourcc("PBNK"),
-                   kYstr = fourcc("YSTR");
+                   kSess = fourcc("SESS"), kTarp = fourcc("TARP"), kMidm = fourcc("MIDM"), kCtlp = fourcc("CTLP"), kPbnk = fourcc("PBNK"),
+                   kYstr = fourcc("YSTR"), kLeng = fourcc("LENG");
 
 // Ranges of the kit settings (KITSPEC of the prototype), in the order of the fields a, b, dec, noise, vol of
 // DrumParams. The families without a noise setting (snare, clap, hats) keep it at 0-100, with no effect on the sound.
@@ -186,6 +191,7 @@ void readInfo(Reader& b, TuneTags& g) {
         if (key == "VERS") g.writer = text;
         else if (key == "TITL") g.title = text;
         else if (key == "AUTH") g.composer = text;
+        else if (key == "ARTI") g.author = text;  // 
         else if (key == "YEAR") g.year = text;
         else if (key == "GRUP") g.group = text;
         else if (key == "COMM") g.comment = text;
@@ -1370,6 +1376,7 @@ void sanitize(NonParamState& s) {
         d.dec = clampFinite(d.dec, rg[2].lo, rg[2].hi, dd.dec);
         d.noise = clampFinite(d.noise, rg[3].lo, rg[3].hi, dd.noise);
         d.vol = clampFinite(d.vol, rg[4].lo, rg[4].hi, dd.vol);
+        d.rel = clampFinite(d.rel, 0, ymengine::kDrumRelMsMax, 0);
     }
     for (auto& smp : s.digidrums)
         if (std::any_of(smp.begin(), smp.end(), [](uint8_t v) { return v > 15; })) {
@@ -1514,6 +1521,23 @@ void sanitize(NonParamState& s) {
     }
 }
 
+// An instrument's entry without the settings a new track has: read back onto a new track, they are there.
+json::Value compactInstrument(json::Value e) {
+    static const json::Value kFresh = [] {
+        const auto fresh = std::make_unique<NonParamState>();
+        const PatchEntry d = snapPatch("", defaultValues(), fresh->tracks[0], 0);
+        const json::Value* p = d.find("patch");
+        return p ? *p : json::Value::object();
+    }();
+    const json::Value* patch = e.find("patch");
+    if (!patch || !patch->isObject() || !kFresh.isObject()) return e;
+    json::Value kept = json::Value::object();
+    for (const auto& [key, v] : patch->members())
+        if (const json::Value* d = kFresh.find(key); !d || !(*d == v)) kept.set(key, v);
+    e.set("patch", std::move(kept));
+    return e;
+}
+
 // Chunks in the order of State.h. The optional ones are written only when they differ from the default, so that a
 // project that does not use a feature gives the same bytes as the version before it.
 // KIT, PATN (created patterns), SONG and SNGX (extended Song, written only if an entry is special or marks the
@@ -1526,6 +1550,13 @@ void writeKit(Writer& w, const ymengine::KitParams& kit) {
         w.f64(d.dec);
         w.f64(d.noise);
         w.f64(d.vol);
+    }
+    // The releases and the choke, after the eight instruments, only when one is set: a kit without them
+    // keeps the bytes of the version before.
+    const bool rel = kit.choke || std::any_of(kit.inst.begin(), kit.inst.end(), [](const DrumParams& d) { return d.rel != 0; });
+    if (rel) {
+        for (const DrumParams& d : kit.inst) w.f64(d.rel);
+        w.u8(kit.choke ? 1 : 0);
     }
     w.end(c);
 }
@@ -1635,6 +1666,16 @@ void writeSession(Writer& w, const ymseq::Project& p) {
     for (const int key : off) {
         w.u8(uint8_t(key / ymseq::kTracks));
         w.u8(uint8_t(key % ymseq::kTracks));
+    }
+    // the names of the clips (pattern, track, text), as the notes.
+    std::vector<std::pair<int, const std::string*>> names;
+    for (const auto& [key, name] : p.session.names)
+        if (key >= 0 && key < ymseq::kPatterns * ymseq::kTracks && !name.empty()) names.emplace_back(key, &name);
+    w.u16(uint16_t(names.size()));
+    for (const auto& [key, name] : names) {
+        w.u8(uint8_t(key / ymseq::kTracks));
+        w.u8(uint8_t(key % ymseq::kTracks));
+        text(*name, ymseq::Project::kClipNameMax);
     }
     w.end(c);
 }
@@ -1815,6 +1856,7 @@ void writeInfo(Writer& w, const TuneTags& g) {
     entry("VERS", kStymVersion);
     entry("TITL", g.title);
     entry("AUTH", g.composer);
+    entry("ARTI", g.author);
     entry("YEAR", g.year);
     entry("GRUP", g.group);
     entry("COMM", g.comment);
@@ -1824,7 +1866,48 @@ void writeInfo(Writer& w, const TuneTags& g) {
     w.end(c);
 }
 
+namespace {
+std::vector<uint8_t> encodeChunks(const PluginState& state, StateKind kind, bool take);
+}
+
+// The chunks after the 8-byte header packed with deflate (Indus, 14/12/2026 22:15, « Les fichiers sont
+// beaucoup trop gros pour un ST et les faire tenir sur des disquettes 3,5" »): bit 4 of the flags set, then the
+// unpacked size (u32) and the deflate stream, which a 68000 inflater reads too.
 std::vector<uint8_t> encodeState(const PluginState& state, StateKind kind, bool take) {
+    std::vector<uint8_t> raw = encodeChunks(state, kind, take);
+    if (raw.size() <= kStateHeader) return raw;
+    const std::vector<uint8_t> packed =
+        assets::deflate(std::span<const uint8_t>(raw.data() + kStateHeader, raw.size() - kStateHeader));
+    std::vector<uint8_t> out(raw.begin(), raw.begin() + kStateHeader);
+    out[6] = uint8_t(out[6] | kStateDeflated);
+    const uint32_t n = uint32_t(raw.size() - kStateHeader);
+    for (int i = 0; i < 4; ++i) out.push_back(uint8_t(n >> (8 * i)));
+    out.insert(out.end(), packed.begin(), packed.end());
+    return out;
+}
+
+namespace {
+// LENG: the length of one pass measured when a project or a Song file was saved, after INFO, so that a Player
+// finds it without measuring: frames of 50 Hz, loop frame, the start of each playable entry, a mark a second.
+void writeLength(Writer& w, const std::optional<ProjectLength>& l) {
+    if (!l) return;
+    const size_t c = w.begin(kLeng);
+    w.u32(l->frames);
+    w.u32(l->loopFrame);
+    w.u32(uint32_t(l->starts.size()));
+    for (const uint32_t s : l->starts) w.u32(s);
+    w.u32(uint32_t(l->marks.size()));
+    for (const ProjectLength::Mark& m : l->marks) {
+        w.u32(uint32_t(m.entry));
+        w.u32(uint32_t(m.step));
+        w.u32(uint32_t(m.pass));
+    }
+    w.u32(uint32_t(l->vblRate));
+    w.u32(uint32_t(l->vblHz));
+    w.end(c);
+}
+
+std::vector<uint8_t> encodeChunks(const PluginState& state, StateKind kind, bool take) {
     Writer w;
     w.bytes("STYM");
     w.u16(kStateVersion);
@@ -1840,6 +1923,7 @@ std::vector<uint8_t> encodeState(const PluginState& state, StateKind kind, bool 
             // A Song file keeps its tags, its name and its curves (Indus, 26/11/2026 07:54): the header
             // first, as a project's.
             writeInfo(w, state.extras.tags);
+            writeLength(w, state.length);
             c = w.begin(kSeqs);
             writeSeqSettings(w, state.extras.global, p);
             w.end(c);
@@ -1859,25 +1943,53 @@ std::vector<uint8_t> encodeState(const PluginState& state, StateKind kind, bool 
 
     // The project's header first, so that a reader finds it without going through the rest.
     writeInfo(w, state.extras.tags);
+    writeLength(w, state.length);
 
+    // Only the parameters that differ from their default (Indus, 14/12/2026 22:15, « Les fichiers sont
+    // beaucoup trop gros pour un ST »): a new project writes none.
     c = w.begin(kParm);
-    w.u32(uint32_t(kParamCount));
-    const auto& specs = paramSpecs();
-    for (int i = 0; i < kParamCount; ++i) {
-        const std::string& id = specs[size_t(i)].id;
-        w.u16(uint16_t(id.size()));
-        w.bytes(id);
-        w.f32(state.values[size_t(i)]);
+    {
+        const auto& specs = paramSpecs();
+        static const ParamValues kDefaults = defaultValues();
+        uint32_t count = 0;
+        for (int i = 0; i < kParamCount; ++i) count += state.values[size_t(i)] != kDefaults[size_t(i)];
+        w.u32(count);
+        for (int i = 0; i < kParamCount; ++i) {
+            if (state.values[size_t(i)] == kDefaults[size_t(i)]) continue;
+            const std::string& id = specs[size_t(i)].id;
+            w.u16(uint16_t(id.size()));
+            w.bytes(id);
+            w.f32(state.values[size_t(i)]);
+        }
     }
     w.end(c);
 
+    // Only the tracks whose settings differ from a new project's, each with its number.
     c = w.begin(kTrkx);
-    w.u8(uint8_t(kTracks));
-    for (const TrackParams& t : state.extras.tracks) {
-        const size_t tc = w.size() + 4;
-        w.u32(0);
-        writeTrack(w, t);
-        w.end(tc);
+    {
+        static const std::vector<std::vector<uint8_t>> kFresh = [] {
+            const auto fresh = std::make_unique<NonParamState>();
+            std::vector<std::vector<uint8_t>> v;
+            for (const TrackParams& t : fresh->tracks) {
+                Writer tw;
+                writeTrack(tw, t);
+                v.push_back(tw.take());
+            }
+            return v;
+        }();
+        std::vector<std::pair<int, std::vector<uint8_t>>> kept;
+        for (int t = 0; t < kTracks; ++t) {
+            Writer tw;
+            writeTrack(tw, state.extras.tracks[size_t(t)]);
+            std::vector<uint8_t> bytes = tw.take();
+            if (bytes != kFresh[size_t(t)]) kept.emplace_back(t, std::move(bytes));
+        }
+        w.u8(uint8_t(kept.size()));
+        for (const auto& [t, bytes] : kept) {
+            w.u8(uint8_t(t));
+            w.u32(uint32_t(bytes.size()));
+            w.bytes(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+        }
     }
     w.end(c);
 
@@ -1934,6 +2046,14 @@ std::vector<uint8_t> encodeState(const PluginState& state, StateKind kind, bool 
         w.end(c);
     }
 
+    // The controllers' ports and roles: only when the project has them.
+    if (!state.extras.controllers.empty()) {
+        c = w.begin(kCtlp);
+        w.u32(uint32_t(state.extras.controllers.size()));
+        w.bytes(state.extras.controllers);
+        w.end(c);
+    }
+
     // Instruments of the tracks: chunk written only if a track has one.
     const auto& tins = state.extras.trackInstruments;
     if (std::any_of(tins.begin(), tins.end(), [](uint16_t n) { return n != 0; })) {
@@ -1964,7 +2084,7 @@ std::vector<uint8_t> encodeState(const PluginState& state, StateKind kind, bool 
         w.u16(uint16_t(used));
         for (int k = 0; k < kInstruments; ++k) {
             if (!inst[size_t(k)].used) continue;
-            const std::string text = json::dump(instrumentEntry(inst[size_t(k)]));
+            const std::string text = json::dump(compactInstrument(instrumentEntry(inst[size_t(k)])));
             w.u16(uint16_t(k));
             w.u32(uint32_t(text.size()));
             w.bytes(text);
@@ -2267,6 +2387,22 @@ std::vector<uint8_t> encodeState(const PluginState& state, StateKind kind, bool 
     }
     return w.take();
 }
+}  // namespace
+
+std::vector<uint8_t> unpackState(std::span<const uint8_t> data) {
+    if (data.size() < kStateHeader) return {};
+    std::vector<uint8_t> out(data.begin(), data.begin() + kStateHeader);
+    if (!(out[6] & kStateDeflated)) return {data.begin(), data.end()};
+    if (data.size() < kStateHeader + 4) return {};
+    uint32_t n = 0;
+    for (int i = 0; i < 4; ++i) n |= uint32_t(data[kStateHeader + size_t(i)]) << (8 * i);
+    if (n > kStateUnpackedMax) return {};
+    const std::optional<std::vector<uint8_t>> u = assets::inflate(data.subspan(kStateHeader + 4), n);
+    if (!u || u->size() != n) return {};
+    out[6] = uint8_t(out[6] & ~kStateDeflated);
+    out.insert(out.end(), u->begin(), u->end());
+    return out;
+}
 
 // Filled in place: a DecodeResult weighs over 200 KB, too much for the stack of a host thread.
 static void decodeInto(DecodeResult& res, std::span<const uint8_t> data) {
@@ -2292,6 +2428,23 @@ static void decodeInto(DecodeResult& res, std::span<const uint8_t> data) {
                     std::to_string(kStateVersion) + " at most)";
         return;
     }
+    // Packed: the chunks unpacked first, then read as they are.
+    std::vector<uint8_t> unpacked;
+    if (head & kStateDeflated) {
+        const uint32_t n = r.u32();
+        if (!r.ok() || n > kStateUnpackedMax) {
+            res.error = "truncated header";
+            return;
+        }
+        const auto rest = r.take(r.left());
+        std::optional<std::vector<uint8_t>> u = assets::inflate(rest, n);
+        if (!u || u->size() != n) {
+            res.error = "damaged packed state";
+            return;
+        }
+        unpacked = std::move(*u);
+        r = Reader(unpacked);
+    }
 
     // Chunks in any order. Each body has its own bounded Reader, so a chunk shorter or longer than expected never
     // shifts the next one; only a chunk cut by the end of the blob, or a truncated PARM, refuses the state.
@@ -2315,7 +2468,6 @@ static void decodeInto(DecodeResult& res, std::span<const uint8_t> data) {
         Reader b(body);
         if (tag == kParm) {
             const uint32_t count = b.u32();
-            bool vibOn = false;  // a Vibrato On read
             for (uint32_t i = 0; i < count && b.ok(); ++i) {
                 const uint16_t n = b.u16();
                 const auto id = b.take(n);
@@ -2327,20 +2479,15 @@ static void decodeInto(DecodeResult& res, std::span<const uint8_t> data) {
                     continue;
                 }
                 st.values[size_t(index)] = clampToSpec(paramSpec(index), v);
-                const int field = (index - kGlobalParams) % kTrackParams;
-                vibOn = vibOn || (index >= kGlobalParams && field == int(Track::VibOn));
             }
             if (!b.ok()) {
                 res.error = "truncated PARM chunk";
                 return;
             }
-            // A state from before the switch: the vibrato of its 16 tracks always played, which it keeps
-            // although the switch is now Off by default.
-            if (!vibOn)
-                for (int t = 0; t < 16; ++t) st.values[size_t(paramIndex(t, Track::VibOn))] = 1;
-        } else if (tag == kTrkx) {
+        } else if (tag == kTrkx) {  // the tracks that differ from a new project's, each after its number
             const int count = b.u8();
-            for (int t = 0; t < count && b.ok(); ++t) {
+            for (int k = 0; k < count && b.ok(); ++k) {
+                const int t = b.u8();
                 const uint32_t n = b.u32();
                 const auto tb = b.take(n);
                 if (!b.ok()) break;
@@ -2356,6 +2503,10 @@ static void decodeInto(DecodeResult& res, std::span<const uint8_t> data) {
                 d.dec = b.f64();
                 d.noise = b.f64();
                 d.vol = b.f64();
+            }
+            if (b.has(8 * kDrumSlots + 1)) {  // releases and choke
+                for (DrumParams& d : st.extras.kit.inst) d.rel = b.f64();
+                st.extras.kit.choke = b.u8() != 0;
             }
         } else if (tag == kDigi) {
             const int count = b.u8();
@@ -2538,6 +2689,29 @@ static void decodeInto(DecodeResult& res, std::span<const uint8_t> data) {
             if (b.has(1)) st.extras.target = b.u8();
         } else if (tag == kInfo) {
             readInfo(b, st.extras.tags);
+        } else if (tag == kLeng) {  // kept only whole
+            ProjectLength l;
+            l.frames = b.has(4) ? b.u32() : 0;
+            l.loopFrame = b.has(4) ? b.u32() : 0;
+            const uint32_t ns = b.has(4) ? b.u32() : 0;
+            if (b.has(size_t(ns) * 4)) {
+                l.starts.resize(ns);
+                for (uint32_t& s : l.starts) s = b.u32();
+                const uint32_t nm = b.has(4) ? b.u32() : 0;
+                if (b.has(size_t(nm) * 12)) {
+                    l.marks.resize(nm);
+                    for (ProjectLength::Mark& m : l.marks) {
+                        m.entry = int32_t(b.u32());
+                        m.step = int32_t(b.u32());
+                        m.pass = int32_t(b.u32());
+                    }
+                    if (b.has(8)) {  // the cadence
+                        l.vblRate = int32_t(b.u32());
+                        l.vblHz = int32_t(b.u32());
+                    }
+                    if (l.frames > 0 && b.ok()) st.length = std::move(l);
+                }
+            }
         } else if (tag == kPrst) {  // a Preset
             PresetExtras& x = res.state.preset;
             const uint32_t n = b.has(4) ? b.u32() : 0;
@@ -2782,6 +2956,15 @@ static void decodeInto(DecodeResult& res, std::span<const uint8_t> data) {
                         ss.noCurves.insert(ymseq::Project::SessionState::cellKey(trk, pat));
                 }
             }
+            if (b.has(2)) {
+                const int names = b.u16();
+                for (int k = 0; k < names && b.ok(); ++k) {
+                    const int pat = b.u8(), trk = b.u8();
+                    std::string name = text(ymseq::Project::kClipNameMax);
+                    if (b.ok() && pat < ymseq::kPatterns && trk < kTracks && !name.empty())
+                        ss.names[ymseq::Project::SessionState::cellKey(trk, pat)] = std::move(name);
+                }
+            }
         } else if (tag == kPtnm) {
             const int count = b.u16();
             for (int k = 0; k < count && b.ok(); ++k) {
@@ -2795,6 +2978,9 @@ static void decodeInto(DecodeResult& res, std::span<const uint8_t> data) {
                 pat.color = col <= kTrackColors ? col : 0;
                 pat.name = std::move(name);
             }
+        } else if (tag == kCtlp) {
+            const auto n = b.take(b.u32());
+            if (b.ok()) st.extras.controllers.assign(reinterpret_cast<const char*>(n.data()), n.size());
         } else if (tag == kMidm) {
             st.extras.midiFirst = b.u8() != 0 ? 1 : 0;
             const auto n = b.take(b.u32());

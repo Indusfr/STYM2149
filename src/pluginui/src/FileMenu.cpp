@@ -26,8 +26,10 @@
 #include <algorithm>
 #include <array>
 #include <cctype>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <ctime>
 #include <memory>
@@ -43,6 +45,7 @@
 #include "plugincore/MaxYmExport.h"
 #include "plugincore/MaxYmImport.h"
 #include "plugincore/MidiFiles.h"
+#include "plugincore/Offline.h"
 #include "plugincore/ProjectFiles.h"
 #include "plugincore/RegisterFiles.h"
 #include "plugincore/RegisterImport.h"
@@ -60,9 +63,11 @@
 #include "ymio/Arkos.h"
 #include "ymio/Lzh.h"
 #include "ymio/MaxYm.h"
+#include "ymio/Sndh.h"
 #include "ymio/Mp3.h"
 #include "ymio/Quartet.h"
 #include "ymio/Sc68.h"
+#include "ymio/Stymrepl.h"
 #include "ymio/Syr.h"
 #include "ymio/TTrak.h"
 #include "ymio/YmTracker.h"
@@ -298,7 +303,138 @@ void MainWindow::importMidi() {
             showMessage("The file could not be read.");
             return;
         }
-        loadMidiBytes(*bytes, baseName(path));
+        askMidiImport(*bytes, baseName(path));
+    });
+}
+
+void MainWindow::askMidiImport(const std::string& bytes, const std::string& fileName) {
+    using ymengine::Generator;
+    const std::span<const uint8_t> data(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    const std::optional<ymio::SmfSong> m = ymio::readSmf(data);
+    if (!m || m->notes.empty()) {
+        gemui::Alert::Spec spec;
+        spec.icon = gemui::AlertIcon::Stop;
+        spec.lines = {{"Unsupported MIDI file"}, {""}, {"Expected a standard MIDI file (format 0 or 1) with notes."}};
+        gemui::Alert::open(desk_, std::move(spec));
+        return;
+    }
+    const ymengine::VoiceMode mode = plugin::voiceMode(values_);
+    plugin::MidiImportOptions o;
+    o.track = cur_;
+    o.trackDrums = drumTrack();
+    o.volSubtract = extras_.global.volSubtract;
+    const plugin::MidiPlan plan = plugin::midiImportPlan(*m, mode, o);
+    // The drums' generator: the one the drum channel's track plays, Chipdrum otherwise.
+    const int drumAt = plan.track[size_t(plan.drumChannel)];
+    const Generator now = drumAt >= 0 ? plugin::effectiveGenerator(values_, drumAt) : Generator::Chip;
+    const bool digi = now == Generator::Digidrum;
+    // Length of the file in bars of the sequencer, for the summary.
+    const int reso = std::clamp<int>(extras_.global.resolution, 0, ymseq::kResolutionCount - 1);
+    int sig = ymseq::kDefaultSignature;
+    for (int i = 0; i < ymseq::kSignatureCount; ++i)
+        if (ymseq::kSignatures[size_t(i)].numerator == extras_.global.sigNum &&
+            ymseq::kSignatures[size_t(i)].denominator == extras_.global.sigDen)
+            sig = i;
+    const double spq = m->division / std::max(ymseq::kResolutions[size_t(reso)].stepsPerBeat, 0.25);
+    int64_t endTick = 0;
+    for (const ymio::SmfNote& n : m->notes) endTick = std::max(endTick, n.end);
+    const int bar = std::max(1, ymseq::barSteps(sig, reso));
+    const int64_t bars = std::max<int64_t>(1, (int64_t(std::ceil(double(endTick) / spq)) + bar - 1) / bar);
+    std::vector<int> chans;
+    for (int c = 0; c < 16; ++c)
+        if (plan.notes[size_t(c)] > 0) chans.push_back(c);
+
+    gemui::Alert::Spec spec;
+    spec.icon = gemui::AlertIcon::Question;
+    spec.lines = {{"Import the MIDI file"},
+                  {fileName},
+                  {"Channels: " + std::to_string(chans.size()) + ", bars: " + std::to_string(bars) + ", " +
+                       std::to_string(m->bpm) + " BPM.",
+                   12}};
+    // The tracks a channel may go to: those of the mode.
+    const int count = plugin::trackCount(values_);
+    std::vector<std::string> tracks = {"Off"};
+    for (int t = 0; t < count; ++t) tracks.push_back("Track " + std::to_string(t + 1));
+    // Each channel: its name, editable, that of the file's track (the name the track filled takes, 8 characters
+    // as a track's), its notes, its track; 8 rows at most, then a scroll bar (Indus, 26/12/2026 11:15).
+    for (int c : chans) {
+        std::string label = "Ch " + std::to_string(c + 1);
+        label.resize(5, ' ');
+        const std::string notes = std::to_string(plan.notes[size_t(c)]);
+        const int t = plan.track[size_t(c)];
+        gemui::Alert::Choice ch{label, tracks, t >= 0 && t < count ? t + 1 : 0};
+        ch.popup = true;
+        ch.fieldChars = ch.fieldMax = int(plugin::kTrackNameMax);
+        ch.text = plugin::cleanTrackName(m->names[size_t(c)]);
+        ch.after = std::string(size_t(std::max(0, 5 - int(notes.size()))), ' ') + notes + " notes";
+        spec.choices.push_back(std::move(ch));
+    }
+    spec.scrollChoices = chans.size();
+    spec.choiceRows = 8;
+    const bool drums = plan.notes[size_t(plan.drumChannel)] > 0;
+    if (drums) {
+        gemui::Alert::Choice ch{"Drums played by", {"Chipdrum", "Digidrum"}, digi ? 1 : 0};
+        ch.popup = true;
+        spec.choices.push_back(std::move(ch));
+    }
+    std::vector<std::string> patterns;
+    for (int k = 0; k < ymseq::kPatterns; ++k)
+        patterns.push_back(std::string(1, ymseq::bankLetter(k)) + std::to_string(k % ymseq::kBankSize + 1) +
+                           (k == extras_.seq.current ? " (current)" : ""));
+    {
+        gemui::Alert::Choice ch{"From pattern", patterns, extras_.seq.current};
+        ch.popup = true;
+        spec.choices.push_back(std::move(ch));
+        gemui::Alert::Choice how{"Notes in place", {"Replace", "Merge"}, 0};
+        how.popup = true;
+        spec.choices.push_back(std::move(how));
+    }
+    // The tempo checked unless the current pattern holds notes on a track the file leaves alone; Song
+    // entries only for an empty Song.
+    bool others = false;
+    {
+        const ymseq::Pattern& q = extras_.seq.cur();
+        for (int t = 0; t < plugin::kTracks && !others; ++t)
+            others = std::find(plan.track.begin(), plan.track.end(), t) == plan.track.end() && q.lane(t).hasNotes(q.steps);
+    }
+    const bool songEmpty = extras_.seq.song.entries.empty();
+    // The tracks' names from the channels: not in the 3-channel modes, whose channels the chip names.
+    const bool named = !mode3();
+    spec.checks = {{"Velocities as VOL", true},
+                   {"Tempo of the file (" + std::to_string(m->bpm) + " BPM)", !others},
+                   {songEmpty ? "Song entries (the Song is empty)" : "Song entries (the Song is not empty)",
+                    songEmpty, songEmpty},
+                   {"Pattern length from the file", true},
+                   {named ? "Track names from the channels" : "Track names from the channels (not in 3 channels)",
+                    named, named}};
+    spec.buttons = {"Cancel", "Import"};
+    spec.defaultButton = spec.focusButton = 1;
+    spec.escapeButton = 0;
+    gemui::Alert::open(desk_, std::move(spec), [this, bytes, fileName, chans, drums, o](const gemui::Alert::Result& res) {
+        if (res.button != 1) return;
+        const std::vector<int>& picks = res.picks;
+        const auto check = [&res](size_t k) { return k < res.checks.size() && res.checks[k]; };
+        plugin::MidiImportOptions box = o;
+        box.pick = true;
+        box.channels.fill(-1);
+        size_t i = 0;
+        for (int c : chans) {
+            const int pick = i < picks.size() ? picks[i] : 0;
+            box.channels[size_t(c)] = pick - 1;
+            if (i < res.choiceTexts.size()) box.names[size_t(c)] = plugin::cleanTrackName(res.choiceTexts[i]);
+            ++i;
+        }
+        if (drums) box.drums = i < picks.size() && picks[i++] == 1 ? Generator::Digidrum : Generator::Chipdrum;
+        box.first = i < picks.size() ? picks[i] : -1;
+        ++i;
+        box.merge = i < picks.size() && picks[i] == 1;
+        box.velocities = check(0);
+        box.song = check(2);
+        box.fit = check(3);
+        box.nameTracks = check(4);
+        if (std::none_of(box.channels.begin(), box.channels.end(), [](int t) { return t >= 0; }))
+            return;  // every channel Off: nothing to import
+        loadMidiBytes(bytes, fileName, box, check(1));
     });
 }
 
@@ -312,7 +448,20 @@ bool MainWindow::isMidiFile(std::string_view path) {
 
 // A MIDI file dropped on the window, the Piano Roll's or any other (Indus, 27/10/2026 21:02); a sample
 // dropped on the drawing of the Digidrums or DMA window (Indus, 30/10/2026 02:42).
-bool MainWindow::dropFiles(const std::vector<std::string>& paths, std::optional<gemui::Point> at) {
+bool MainWindow::dropFiles(const std::vector<std::string>& paths, std::optional<gemui::Point> at,
+                           gemui::Modifiers mods) {
+    // A controller to install, wherever it is dropped.
+    const auto controllerFile = [](const std::string& f) {
+        if (f.size() <= 8) return false;
+        std::string ext = f.substr(f.size() - 8);
+        for (char& c : ext) c = char(std::tolower(static_cast<unsigned char>(c)));
+        return ext == ".stymctl";
+    };
+    if (std::any_of(paths.begin(), paths.end(), controllerFile)) {
+        for (const std::string& f : paths)
+            if (controllerFile(f)) importController(f);
+        return true;
+    }
     if (at) {
         const gemui::Widget* w = desk_.widgetAt(*at);
         const auto sample =
@@ -329,6 +478,28 @@ bool MainWindow::dropFiles(const std::vector<std::string>& paths, std::optional<
     }
     // STYM2149 Synth: samples only, dropped on the drawing of a slot; no MIDI file for the patterns, no tune.
     if (host_.synthApp()) return false;
+    // A MIDI file on the lines of the Tracker or the grid of the Piano Roll (Indus, 26/12/2026): its notes
+    // alone, from the track and the step under the pointer.
+    if (at && !player()) {
+        const auto midi = std::find_if(paths.begin(), paths.end(), [](const std::string& f) { return isMidiFile(f); });
+        const gemui::Widget* w = desk_.widgetAt(*at);
+        int track = -1, step = -1;
+        if (midi != paths.end() && w == &tracker_.grid_) {
+            if (const std::optional<TrackerGrid::Hit> h = tracker_.grid_.hitAt(*at); h && h->track >= 0) {
+                track = h->track;
+                step = h->step;
+            }
+        } else if (midi != paths.end() && w == &seq_.grid_) {
+            step = seq_.dropStep(*at);
+            if (step >= 0) track = cur_;
+        }
+        if (track >= 0 && step >= 0) {
+            const std::optional<std::string> bytes = host_.readFile(*midi, plugin::kMidiMaxBytes);
+            if (!bytes) showMessage("The file could not be read.");
+            else dropMidiNotes(*bytes, track, step, mods.shift);
+            return true;
+        }
+    }
     // The Player view: the files the player plays go to the end of the playlist, those of a folder too;
     // the first of them plays when no tune plays.
     if (player()) {
@@ -345,10 +516,11 @@ bool MainWindow::dropFiles(const std::vector<std::string>& paths, std::optional<
         }
         PlayerView::Removed removed;  // the subsongs a playlist file removes
         bool capped = false;          // a folder's subfolders down to kFolderMaxFiles files
-        const std::vector<std::string> tunes = playerView_.expand(paths, &removed, &capped);
+        PlayerView::Loops loops;      // its Loops
+        const std::vector<std::string> tunes = playerView_.expand(paths, &removed, &capped, &loops);
         if (!tunes.empty()) {
             // Playlist files alone: added without playing; tunes: the first plays when none plays.
-            playerView_.addFiles(tunes, !PlayerView::onlyPlaylists(paths), &removed);
+            playerView_.addFiles(tunes, !PlayerView::onlyPlaylists(paths), &removed, &loops);
             if (capped) showMessage(PlayerView::kFolderCapped, gemui::AlertIcon::Note);
             return true;
         }
@@ -360,6 +532,39 @@ bool MainWindow::dropFiles(const std::vector<std::string>& paths, std::optional<
     if (!bytes) showMessage("The file could not be read.");
     else loadMidiBytes(*bytes, baseName(*it));
     return true;
+}
+
+void MainWindow::dropMidiNotes(std::string_view bytes, int track, int step, bool replace) {
+    using ymengine::Generator;
+    const std::span<const uint8_t> data(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    const int reso = std::clamp<int>(extras_.global.resolution, 0, ymseq::kResolutionCount - 1);
+    plugin::MidiNotesOptions options;
+    options.stepsPerQuarter = ymseq::kResolutions[size_t(reso)].stepsPerBeat;
+    options.track = track;
+    options.step = step;
+    options.replace = replace;
+    options.volSubtract = extras_.global.volSubtract;
+    for (int t = 0; t < plugin::kTracks; ++t) {
+        const Generator g = plugin::effectiveGenerator(values_, t);
+        options.drums[size_t(t)] = g == Generator::Chipdrum || g == Generator::Digidrum;
+    }
+    ymseq::Project p = extras_.seq;
+    const std::optional<plugin::MidiNotes> r = plugin::importMidiNotes(data, plugin::voiceMode(values_), p, options);
+    if (!r) {
+        gemui::Alert::Spec spec;
+        spec.icon = gemui::AlertIcon::Stop;
+        spec.lines = {{"Unsupported MIDI file"}, {""}, {"Expected a standard MIDI file (format 0 or 1) with notes."}};
+        gemui::Alert::open(desk_, std::move(spec));
+        return;
+    }
+    const int idx = p.current;
+    if (p.patterns[size_t(idx)].sameContent(extras_.seq.patterns[size_t(idx)]) && extras_.seq.used.test(size_t(idx)))
+        return;
+    seq_.pushUndo();  // one undo step for the whole drop
+    seq_.edit([&p, idx](plugin::NonParamState& s) {
+        s.seq.patterns[size_t(idx)] = p.patterns[size_t(idx)];
+        s.seq.used.set(size_t(idx));
+    });
 }
 
 void MainWindow::loadSampleFile(bool dma, int slot, const std::string& path) {
@@ -386,7 +591,8 @@ void MainWindow::loadSampleFile(bool dma, int slot, const std::string& path) {
     });
 }
 
-void MainWindow::loadMidiBytes(std::string_view bytes, const std::string& fileName) {
+void MainWindow::loadMidiBytes(std::string_view bytes, const std::string& fileName,
+                               std::optional<plugin::MidiImportOptions> box, bool tempo) {
     // midiImport: the file is converted on a copy of the project; if refused, nothing changes. Its steps are those of
     // the sequencer's resolution, its patterns as long as the file in the sequencer's bars.
     using ymengine::Generator;
@@ -398,7 +604,7 @@ void MainWindow::loadMidiBytes(std::string_view bytes, const std::string& fileNa
         if (ymseq::kSignatures[size_t(i)].numerator == extras_.global.sigNum &&
             ymseq::kSignatures[size_t(i)].denominator == extras_.global.sigDen)
             sig = i;
-    plugin::MidiImportOptions options;
+    plugin::MidiImportOptions options = box ? *box : plugin::MidiImportOptions{};
     options.stepsPerQuarter = ymseq::kResolutions[size_t(reso)].stepsPerBeat;
     options.barSteps = ymseq::barSteps(sig, reso);
     // A file with one channel goes to the focused track, as drums on a drum track.
@@ -411,7 +617,7 @@ void MainWindow::loadMidiBytes(std::string_view bytes, const std::string& fileNa
         std::optional<plugin::MidiImport> r = plugin::importMidi(data, mode, *p, options);
         return std::make_pair(std::shared_ptr<const ymseq::Project>(std::move(p)), std::move(r));
     };
-    const auto chip = convert(Generator::Chipdrum);
+    const auto chip = convert(box ? box->drums : Generator::Chipdrum);
     const std::shared_ptr<const ymseq::Project> p = chip.first;
     const std::optional<plugin::MidiImport>& r = chip.second;
     if (!r) {
@@ -430,7 +636,11 @@ void MainWindow::loadMidiBytes(std::string_view bytes, const std::string& fileNa
     const Generator now = drumAt >= 0 ? plugin::effectiveGenerator(values_, drumAt) : Generator::Chip;
     std::function<void()> place;
     std::array<bool, plugin::kTracks> fills = r->on;  // tracks the import fills, whichever generator plays the drums
-    if (!r->percussion || now == Generator::Chipdrum || now == Generator::Digidrum) {
+    if (box) {  // the box chose the drums and the tempo
+        place = [this, p, r = *r, fileName, drums = box->drums, tempo] {
+            applyMidiImport(*p, r, fileName, drums, tempo ? 1 : 0);
+        };
+    } else if (!r->percussion || now == Generator::Chipdrum || now == Generator::Digidrum) {
         place = [this, p, r = *r, fileName, now] {
             applyMidiImport(*p, r, fileName, now == Generator::Digidrum ? Generator::Digidrum : Generator::Chipdrum);
         };
@@ -463,7 +673,7 @@ void MainWindow::loadMidiBytes(std::string_view bytes, const std::string& fileNa
     // 02:06). Cancel, the default button, imports nothing.
     std::vector<int> held;
     for (int t = 0; t < plugin::kTracks; ++t) {
-        if (!fills[size_t(t)]) continue;
+        if (!fills[size_t(t)] || options.merge) continue;  // merged: nothing replaced
         bool notes = false;
         for (int k = r->first; k < r->first + r->patterns && !notes; ++k) {
             const ymseq::Pattern& q = extras_.seq.patterns[size_t(k)];
@@ -504,7 +714,7 @@ void MainWindow::restartImportedSong(bool wasPlaying) {
 }
 
 void MainWindow::applyMidiImport(const ymseq::Project& p, const plugin::MidiImport& r, const std::string& fileName,
-                                 ymengine::Generator drums) {
+                                 ymengine::Generator drums, int tempo) {
     // One undo step for the whole import (the prototype kept only the current pattern, pushUndo): the patterns up to
     // the last one filled.
     UndoEntry e;
@@ -530,7 +740,8 @@ void MainWindow::applyMidiImport(const ymseq::Project& p, const plugin::MidiImpo
         if (r.drum[size_t(t)]) gesture(plugin::paramIndex(t, Track::Generator), float(int(drums)));
         else if (drumNow) gesture(plugin::paramIndex(t, Track::Generator), float(int(ymengine::Generator::Chip)));
     }
-    if (!r.kept) gesture(plugin::paramIndex(plugin::Global::FreeTempo), plugin::midiImportTempo(r));
+    if (tempo < 0 ? !r.kept : tempo > 0)
+        gesture(plugin::paramIndex(plugin::Global::FreeTempo), plugin::midiImportTempo(r));
     // Patterns and Song; the first pattern filled becomes current (while playing, at the end of the loop, like a
     // pattern choice).
     const bool play = seq_.playing();
@@ -546,6 +757,8 @@ void MainWindow::applyMidiImport(const ymseq::Project& p, const plugin::MidiImpo
         importTrackColors(colors, p.patterns, r.first, r.patterns, fileName, false);
         for (int t = 0; t < plugin::kTracks; ++t)
             if (r.on[size_t(t)]) s.trackColors[size_t(t)] = colors[size_t(t)];
+        for (int t = 0; t < plugin::kTracks; ++t)  // the channels' names of the box
+            if (!r.names[size_t(t)].empty()) s.trackNames[size_t(t)] = r.names[size_t(t)];
         s.seq.viewBank = r.first / ymseq::kBankSize;
         changed = s.seq.select(r.first, play);
     });
@@ -554,7 +767,12 @@ void MainWindow::applyMidiImport(const ymseq::Project& p, const plugin::MidiImpo
     if (r.song) restartImportedSong(play);
     gemui::Alert::Spec spec;
     spec.icon = gemui::AlertIcon::Note;
-    for (std::string& l : plugin::midiImportMessage(r, fileName)) spec.lines.push_back({std::move(l)});
+    for (std::string& l : plugin::midiImportMessage(r, fileName)) {
+        // The box's tempo: the line of the tracks kept says what became of it.
+        if (r.kept && tempo > 0 && l == "The other tracks and the tempo stay.") l = "The other tracks stay.";
+        spec.lines.push_back({std::move(l)});
+    }
+    if (!r.kept && tempo == 0) spec.lines.push_back({"The tempo stays."});
     gemui::Alert::open(desk_, std::move(spec));
 }
 
@@ -915,7 +1133,7 @@ std::shared_ptr<const plugin::YmTune> withReplayRate(const plugin::YmTune& tune,
 
 }  // namespace
 
-void MainWindow::loadRegisterBytes(std::string_view bytes, const std::string& fileName, int subsong) {
+void MainWindow::loadRegisterBytes(std::string_view bytes, const std::string& fileName, int subsong, bool known) {
     const std::span<const uint8_t> data(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
     plugin::YmTuneLoad l = plugin::loadYmTune(data, fileName);
     if (!l.tune) {
@@ -930,7 +1148,7 @@ void MainWindow::loadRegisterBytes(std::string_view bytes, const std::string& fi
                              ? tune->frameRate(tune->defaultSubsong())
                              : 50;
     if (declared == 50) {
-        askSubsong(tune, std::string(bytes), fileName, subsong);
+        askSubsong(tune, std::string(bytes), fileName, subsong, known);
         return;
     }
     gemui::Alert::Spec spec;
@@ -944,18 +1162,18 @@ void MainWindow::loadRegisterBytes(std::string_view bytes, const std::string& fi
     spec.defaultButton = 1;
     spec.escapeButton = 0;
     gemui::Alert::open(desk_, std::move(spec),
-                       [this, tune, data = std::string(bytes), fileName, subsong](int button,
+                       [this, tune, data = std::string(bytes), fileName, subsong, known](int button,
                                                                                   const std::vector<int>& picks) {
                            if (button != 1) return;
                            const bool fifty = !picks.empty() && picks[0] == 1;
-                           askSubsong(fifty ? withReplayRate(*tune, 50) : tune, data, fileName, subsong);
+                           askSubsong(fifty ? withReplayRate(*tune, 50) : tune, data, fileName, subsong, known);
                        });
 }
 
 // The subsong to import (value: the slider's, 0 for the file's default); the Several... box comes back here on Cancel
 // (Indus, 13/11/2026 21:41).
 void MainWindow::askSubsong(std::shared_ptr<const plugin::YmTune> tune, const std::string& bytes,
-                            const std::string& fileName, int value) {
+                            const std::string& fileName, int value, bool known) {
     const int subsongs = tune->subsongs();
     // An SNDH saved by maxYMiser: the song of the subsong, read from the file rather than heard.
     std::vector<ymio::MaxYmSong> found;
@@ -981,6 +1199,10 @@ void MainWindow::askSubsong(std::shared_ptr<const plugin::YmTune> tune, const st
         read(1);
         return;
     }
+    if (known) {  // To Studio: the subsong played
+        read(std::clamp(value, 1, subsongs));
+        return;
+    }
     // Several subsongs: which one, on a slider (the file's default first); Listen plays it in the YM Player while the
     // box stays open, and follows the slider (Indus, 04/11/2026 02:39 and 02:42). Closing the box stops it and
     // forgets the tune (it took the place of the YM Player's).
@@ -997,7 +1219,7 @@ void MainWindow::askSubsong(std::shared_ptr<const plugin::YmTune> tune, const st
     spec.sliderMin = 1;
     spec.sliderMax = subsongs;
     spec.sliderValue = std::clamp(value > 0 ? value : tune->defaultSubsong(), 1, subsongs);
-    spec.sliderText = [subsongs](int k) { return std::to_string(k) + " / " + std::to_string(subsongs); };
+    spec.sliderText = [subsongs](int k) { return std::to_string(k) + "/" + std::to_string(subsongs); };
     auto heard = std::make_shared<bool>(false);  // the tune loaded in the YM Player by Listen
     auto play = [this, heard, data = bytes, fileName](int k) {
         if (!*heard || !host_.ymPlayer().loaded) {
@@ -1895,7 +2117,7 @@ void MainWindow::loadArkosBytes(std::span<const uint8_t> data, const std::string
     spec.sliderValue = 1;
     spec.sliderText = [song, subsongs](int k) {
         const std::string& title = song->subsongs[size_t(std::clamp(k, 1, subsongs) - 1)].title;
-        return std::to_string(k) + " / " + std::to_string(subsongs) + (title.empty() ? "" : "  " + title.substr(0, 20));
+        return std::to_string(k) + "/" + std::to_string(subsongs) + (title.empty() ? "" : "  " + title.substr(0, 20));
     };
     gemui::Alert::open(desk_, std::move(spec),
                        [this, song, bytes, subsongs, fileName](int button, const std::string& text) {
@@ -1956,10 +2178,12 @@ void MainWindow::exportMidi(bool song, bool track) {
     Host::FileDialog d;
     if (track) {
         d.title = song ? "Export the song track as MIDI" : "Export the pattern track as MIDI";
-        d.name = std::string(song ? "stym2149-song-ch" : "stym2149-pattern-ch") + std::to_string(only + 1) + ".mid";
+        d.name = titledName(std::string(song ? "stym2149-song-ch" : "stym2149-pattern-ch") + std::to_string(only + 1) + ".mid",
+                            std::string(song ? "" : "-pattern") + "-ch" + std::to_string(only + 1));
     } else {
         d.title = song ? "Export the song as MIDI" : "Export the pattern as MIDI";
-        d.name = song ? "stym2149-song.mid" : "stym2149-pattern.mid";  // prism-ym2149-*.mid of the prototype
+        d.name = titledName(song ? "stym2149-song.mid" : "stym2149-pattern.mid",  // prism-ym2149-*.mid of the prototype
+                            song ? "" : "-pattern");
     }
     d.patterns = "*.mid;*.midi";
     host_.chooseFileToSave(d, [this, song, only](const std::string& chosen) {
@@ -2068,7 +2292,8 @@ void MainWindow::saveAudio(bool stems, bool song, const plugin::WavSettings& ws,
                            : (song ? "Export the song as WAV" : "Export the pattern as WAV");
     d.patterns = stems ? "*.zip" : "*.wav";
     // prism-ym2149-pattern.wav, prism-ym2149-song-stems.zip... of the prototype.
-    d.name = std::string("stym2149-") + (part ? "song-part" : song ? "song" : "pattern") + (stems ? "-stems.zip" : ".wav");
+    d.name = titledName(std::string("stym2149-") + (part ? "song-part" : song ? "song" : "pattern") + (stems ? "-stems.zip" : ".wav"),
+                        std::string(part ? "-part" : song ? "" : "-pattern") + (stems ? "-stems" : ""));
     host_.chooseFileToSave(d, [this, stems, song, ws, range](const std::string& chosen) {
         const std::string path = plugin::ensureExtension(chosen, {stems ? ".zip" : ".wav"});
         if (path.empty()) return;
@@ -2231,6 +2456,20 @@ void MainWindow::exportSongCompressed(plugin::PlayerFormat format, std::pair<int
     });
 }
 
+std::string MainWindow::titledName(const std::string& fallback, const std::string& suffix) const {
+    const std::string& title = extras_.tags.title.empty() ? extras_.seq.song.name : extras_.tags.title;
+    std::string name;
+    for (const char c : title) {
+        if (c == ' ') name += '_';
+        else if (static_cast<unsigned char>(c) >= 32 && !std::strchr("/\\:*?\"<>|", c)) name += c;  // not in a file name
+    }
+    while (!name.empty() && (name.back() == '.' || name.back() == '_')) name.pop_back();  // Windows drops a final dot
+    while (!name.empty() && name.front() == '_') name.erase(name.begin());
+    if (name.empty()) return fallback;
+    const size_t dot = fallback.rfind('.');
+    return name + suffix + (dot == std::string::npos ? std::string() : fallback.substr(dot));
+}
+
 void MainWindow::saveSongCompressed(const plugin::PlayerExportSettings& s, const plugin::PlayerFileTags& tags,
                                     std::pair<int, int> range) {
     // MP3, FLAC, or the WAV of the Song's export with its Length.
@@ -2242,7 +2481,7 @@ void MainWindow::saveSongCompressed(const plugin::PlayerExportSettings& s, const
                                                                 : "Export the selected entries as FLAC")
                    : (mp3 ? "Export the song as MP3" : wav ? "Export the song as WAV" : "Export the song as FLAC");
     d.patterns = "*" + ext;
-    d.name = std::string("stym2149-") + (part ? "song-part" : "song") + ext;
+    d.name = titledName(std::string("stym2149-") + (part ? "song-part" : "song") + ext, part ? "-part" : "");
     host_.chooseFileToSave(d, [this, s, tags, range, mp3, wav, ext](const std::string& chosen) {
         const std::string path = plugin::ensureExtension(chosen, {ext});
         if (path.empty()) return;
@@ -2354,11 +2593,16 @@ static std::vector<int> sndhSongs(const ymseq::Project& p) {
     return order;
 }
 
-// The box of the headers (Indus, 12/11/2026 01:53): SNDH: TITL, COMM, RIPP, YEAR, CONV, !# (the default
-// subsong) and the name of each subsong (!#SN, the Song's name); YM6: its song name and author. Kept in the project;
-// Export goes on to the file, Cancel keeps nothing.
+// The box of the headers (Indus, 12/11/2026 01:53): SNDH: TITL, COMM, RIPP, YEAR, CONV, #! (the default
+// subsong) and the name of each subsong (#!SN, the Song's name; the SNDH 2.2 forms); YM6: its song name and
+// author. Kept in the project; Export goes on to the file, Cancel keeps nothing. Above the fields, for the SNDH, what
+// the file will say without being typed (Indus, 26/12/2026 07:48): its replay timer (TC), its flags (FLAG,
+// those the project shows; the timers of the effects are known at the export, whose alert gives every letter) and the
+// lengths (FRMS: 0 for a Song with a restart point).
 void MainWindow::tuneTagsBox(plugin::RegisterFormat format, std::function<void()> then) {
     const bool sndh = format == plugin::RegisterFormat::Sndh || format == plugin::RegisterFormat::Sc68;
+    // The SC68: its chunks' names (Indus, 26/12/2026 08:28); the SNDH it holds takes the same headers.
+    const bool sc68 = format == plugin::RegisterFormat::Sc68;
     const plugin::TuneTags g = host_.extras().tags;
     const std::vector<int> order = sndh ? sndhSongs(extras_.seq) : std::vector<int>{};
     gemui::Alert::Spec spec;
@@ -2367,30 +2611,86 @@ void MainWindow::tuneTagsBox(plugin::RegisterFormat format, std::function<void()
                   {sndh ? "Kept in the project. Empty: the default (STYM2149 song, converter STYM2149)."
                         : "Kept in the project, shared with the SNDH export.",
                    12}};
-    spec.fields = {{sndh ? "Title (TITL)" : "Song name", g.title, 32, 64},
-                   {sndh ? "Composer (COMM)" : "Author", g.composer, 32, 64}};
+    spec.fields = {{sc68 ? "Title (SCFN)" : sndh ? "Title (TITL)" : "Song name", g.title, 32, 64},
+                   {sc68 ? "Composer (SCCN)" : sndh ? "Composer (COMM)" : "Author", g.composer, 32, 64}};
+    // The SC68's author, SCAN: another than the composer, or empty for the composer (SCCN's default).
+    if (sc68) spec.fields.push_back({"Author (SCAN)", g.author, 32, 64});
     if (sndh) {
-        spec.fields.push_back({"Ripper (RIPP)", g.ripper, 32, 64});
-        spec.fields.push_back({"Year (YEAR)", g.year, 32, 16});
-        spec.fields.push_back({"Converter (CONV)", g.converter.empty() ? std::string("STYM2149") : g.converter, 32, 64});
-        spec.fields.push_back({"Default subsong (!#)", std::to_string(std::clamp<int>(g.defaultSubsong, 1, int(order.size()))), 32, 2});
+        // (The SC68's SCTG of sc68 3, and the SNDH it holds.)
+        spec.fields.push_back({sc68 ? "Ripper (SCTG)" : "Ripper (RIPP)", g.ripper, 32, 64});
+        spec.fields.push_back({sc68 ? "Year (SCTG)" : "Year (YEAR)", g.year, 32, 16});
+        spec.fields.push_back({sc68 ? "Converter (SCTG)" : "Converter (CONV)",
+                               g.converter.empty() ? std::string("STYM2149") : g.converter, 32, 64});
+        spec.fields.push_back({sc68 ? "Default subsong (SCDF)" : "Default subsong (#!)",
+                               std::to_string(std::clamp<int>(g.defaultSubsong, 1, int(order.size()))), 32, 2});
+        std::string lengths, loopCounts, frames;
         for (size_t i = 0; i < order.size(); ++i) {
             const int k = order[i];
             const ymseq::Song& song = k == extras_.seq.songIndex ? extras_.seq.song : extras_.seq.songBank[size_t(k)];
-            spec.fields.push_back({"Subsong " + std::to_string(i + 1) + " (!#SN)", song.name, 32, 64});
+            spec.fields.push_back({"Subsong " + std::to_string(i + 1) + (sc68 ? " (SCMN)" : " (#!SN)"), song.name, 32, 64});
+            const bool loops = std::any_of(song.entries.begin(), song.entries.end(),
+                                           [](const ymseq::SongEntry& e) { return e.restart; });
+            lengths += (i ? ", " : "") + std::to_string(i + 1) + ": " + (loops ? "0 (it loops)" : "its length");
+            loopCounts += (i ? ", " : "") + std::to_string(i + 1) + ": " + (loops ? "-1 (endless)" : "1");
+            frames += (i ? ", " : "") + std::to_string(i + 1);
         }
+        plugin::ParamValues v{};
+        for (int i = 0; i < plugin::kParamCount; ++i) v[size_t(i)] = host_.param(i);
+        const uint32_t hz = std::max<uint32_t>(1, (plugin::vblMilliHz(v) + 500) / 1000);
+        // The flags the project shows (SndhWriter's order): e the STE, g Digidrums, l the Microwire, y, the DMA rates
+        // and S a stereo sample of the slots that hold one.
+        const plugin::ReplayModule m = plugin::replayModule(v, extras_, true);
+        const bool ste = plugin::steMachine(v) != 0;
+        ymio::SndhFlags flags;  // (the timers only known at the export)
+        flags.ste = ste;
+        flags.digi = m.needs.drums;
+        flags.microwire = ste && m.needs.microwire;
+        if (ste && m.needs.dma)
+            for (size_t k = 0; k < extras_.dma.slots.size() && k < extras_.dmaSamples.size(); ++k)
+                if (!extras_.dmaSamples[k].empty()) {
+                    flags.rate[extras_.dma.slots[k].rate & 3] = true;
+                    flags.stereo = flags.stereo || extras_.dma.slots[k].stereo;
+                }
+        const std::string fl = ymio::sndhFlagLetters(flags);
+        std::string what;
+        const auto said = [&what](const std::string& w) { what += (what.empty() ? "" : ", ") + w; };
+        if (flags.ste) said("STE");
+        if (flags.digi) said("Digidrums");
+        if (flags.microwire) said("Microwire");
+        said("YM2149");
+        static const char* const kKhz[4] = {"6.25", "12.5", "25", "50"};
+        for (int r = 0; r < 4; ++r)
+            if (flags.rate[r]) said("DMA " + std::string(kKhz[r]) + " kHz");
+        if (flags.stereo) said("stereo");
+        if (m.needs.timer) said("the timers of the effects at the export");
+        // SCCN (the composer, as SCAN), SCFQ, SCFR and SCTI (each subsong's, at the export), SCLP, SCTY (bit 0 the YM,
+        // 1 the STE's DMA, 4 the LMC1992), and the FLAG of the SNDH inside.
+        if (sc68)
+            spec.pairs = {{"Replay (SCFQ)", std::to_string(hz) + " Hz"},
+                          {"Frames (SCFR)", "subsongs " + frames + ": their frames, at the export"},
+                          {"Time (SCTI)", "their seconds, from SCFR"},
+                          {"Loops (SCLP)", loopCounts},
+                          {"Hardware (SCTY)", ste ? "YM2149, STE DMA, LMC1992" : "YM2149"},
+                          {"Flags (FLAG)", fl + ": " + what}};
+        else
+            spec.pairs = {{"Replay (TC)", std::string("Timer C, ") + std::to_string(hz) + " Hz"},
+                          {"Flags (FLAG)", fl + ": " + what},
+                          {"Length (FRMS)", lengths}};
     }
     spec.buttons = {"Cancel", "Export"};
     spec.defaultButton = 1;
     spec.escapeButton = 0;
     spec.maxWidth = 760;
-    gemui::Alert::open(desk_, std::move(spec), [this, sndh, order, then](const gemui::Alert::Result& r) {
+    gemui::Alert::open(desk_, std::move(spec), [this, sndh, sc68, order, then](const gemui::Alert::Result& r) {
         if (r.button != 1 || r.fields.size() < 2) return;
-        const std::vector<std::string> f = r.fields;
-        host_.editExtras([sndh, order, f](plugin::NonParamState& s) {
+        std::vector<std::string> f = r.fields;
+        if (sc68 && f.size() > 2) f.erase(f.begin() + 2);  // Author (SCAN), after the composer
+        const std::string author = sc68 && r.fields.size() > 2 ? r.fields[2] : std::string();
+        host_.editExtras([sndh, sc68, order, f, author](plugin::NonParamState& s) {
             plugin::TuneTags& t = s.tags;
             t.title = f[0];
             t.composer = f[1];
+            if (sc68) t.author = author;
             if (!sndh || f.size() < 6) return;
             t.ripper = f[2];
             t.year = f[3];
@@ -2414,7 +2714,7 @@ void MainWindow::chooseRegisterFile(plugin::RegisterFormat format) {
     Host::FileDialog d;
     d.title = exportTitle(format, false);
     d.patterns = filePatterns(format);
-    d.name = plugin::registerFileName(format, false);  // prism-ym2149-song.* of the prototype
+    d.name = titledName(plugin::registerFileName(format, false));  // prism-ym2149-song.* of the prototype
     host_.chooseFileToSave(d, [this, format](const std::string& chosen) {
         const std::string path = withExtension(chosen, format);
         if (path.empty()) return;
@@ -2461,15 +2761,18 @@ void MainWindow::exportReplayBin() {
         gemui::Alert::open(desk_, std::move(spec));
         return;
     }
-    const bool ste = plugin::steMachine(v) != 0;
     const std::span<const uint8_t> first = ymio::symModule(m.bytes, chips > 1 ? int(m.bytes[6]) : -1);
     const int songs = ymio::syrU16(first, 8), hz = ymio::syrU16(first, 6);
     const size_t module = m.bytes.size();
-    const size_t lmcLess = !m.needs.microwire ? module
-                           : chips > 1        ? plugin::replaySym(v, *x, false).bytes.size()
-                                              : plugin::replayModule(v, *x, false).bytes.size();
+    // The module without the Microwire's commands, when the Songs send some (the row Microwire unchecked).
+    auto modules = std::make_shared<std::pair<std::vector<uint8_t>, std::vector<uint8_t>>>();
+    modules->first = m.bytes;
+    modules->second = !m.needs.microwire ? m.bytes
+                      : chips > 1        ? plugin::replaySym(v, *x, false).bytes
+                                         : plugin::replayModule(v, *x, false).bytes;
+    const size_t lmcLess = modules->second.size();
     // The rows, in this order (kept in the preferences); One file per PSG in Multi-PSG only.
-    enum Row : size_t { Drums, Dma, Mix, Micro, Poly, Smc, TimerA, TimerB, TimerD, PerPsg, Rows };
+    enum Row : size_t { Drums, Dma, Mix, Micro, Poly, Smc, Tailor, TimerA, TimerB, TimerD, PerPsg, Rows };
     const size_t rows = chips > 1 ? Rows : PerPsg;
     auto pref = [this](const char* key, bool def) {
         return host_.preference(key, def ? "1" : "0") == "1";
@@ -2478,29 +2781,46 @@ void MainWindow::exportReplayBin() {
     spec.icon = gemui::AlertIcon::Question;
     spec.checks.resize(rows);
     auto& c = spec.checks;
-    c[Drums] = {"Digidrums", m.needs.drums || pref("replayBinDrums", false), !m.needs.drums};
-    c[Dma] = {"DMA sound (STE)", m.needs.dma || (ste && pref("replayBinDma", false)), ste && !m.needs.dma};
-    c[Mix] = {"Sample Mix YM", m.needs.ymMix || pref("replayBinMix", false), !m.needs.ymMix};
+    // A part the Songs need is checked and greyed, a part they do not use unchecked and greyed (Indus, 26/12/2026
+    // 07:58-08:01; it could be added before).
+    c[Drums] = {"Digidrums", m.needs.drums, false};
+    c[Dma] = {"DMA sound (STE)", m.needs.dma, false};
+    c[Mix] = {"Sample Mix YM", m.needs.ymMix, false};
     c[Micro] = {"Microwire (LMC1992)", m.needs.microwire && pref("replayBinMicrowire", true), m.needs.microwire};
     // POLY (Indus, 16/11/2026 08:16-08:18): the tracks with a length or a division of their own, left
     // out when none has one.
-    c[Poly] = {"Polymetry (tracks' own lengths, steps)", m.needs.poly || pref("replayBinPoly", false), !m.needs.poly};
+    c[Poly] = {"Polymetry (tracks' own lengths, steps)", m.needs.poly, false};
     c[Smc] = {"Self-modifying code (68000 only)", pref("replayBinSmc", false), true};
-    c[TimerA] = {"MFP timer A", pref("replayBinTimerA", true), true};
-    c[TimerB] = {"MFP timer B", pref("replayBinTimerB", true), true};
-    c[TimerD] = {"MFP timer D", pref("replayBinTimerD", true), true};
+    // The routine assembled for the Songs, with only the parts they use.
+    // (Greyed without the assembler: STYM2149 alone carries it.)
+    const bool canTailor = ymio::stymreplTailor() != nullptr;
+    c[Tailor] = {"Routine made to measure (the parts the Songs use)", canTailor && pref("replayBinTailor", true),
+                 canTailor};
+    // The timers: the user's choice while the Songs move one, none and greyed otherwise.
+    const bool timed = m.needs.timer;
+    c[TimerA] = {"MFP timer A", timed && pref("replayBinTimerA", true), timed};
+    c[TimerB] = {"MFP timer B", timed && pref("replayBinTimerB", true), timed};
+    c[TimerD] = {"MFP timer D", timed && pref("replayBinTimerD", true), timed};
+    // What plays it (Indus, 26/12/2026 07:53): the program, timer C or the VBL; a Multi-PSG Song the program
+    // alone (its slaves wait for the MIDI clock).
+    const int runPref = chips > 1 ? 0 : std::clamp(std::atoi(host_.preference("replayBinRun", "0").c_str()), 0, 2);
+    if (chips == 1)
+        spec.choices = {{"Played by", {"Your program (play at +8)", "Timer C", "VBL"}, runPref, true}};
+    auto run = std::make_shared<int>(runPref);
     // Multi-PSG: one Atari per PSG, kept in step by MIDI; the whole Song in one file that each Atari loads,
     // or one file per PSG, each with that PSG alone, for an Atari with little memory.
     if (chips > 1) c[PerPsg] = {"One file per PSG (Ataris with little memory)", pref("replayBinPerPsg", false), true};
     const bool fx = m.needs.fx;  // the routine with the effects of the notes, when the Songs have some
-    auto options = [fx](const std::vector<bool>& on) {
+    auto options = [fx, run](const std::vector<bool>& on) {
         plugin::ReplayBinOptions o;
         o.fx = fx;
+        o.run = ymio::ReplayRun(*run);
         o.drums = on[Drums];
         o.dma = on[Dma];
         o.ymMix = on[Mix];
         o.microwire = on[Micro];
         o.smc = on[Smc];
+        o.tailored = on[Tailor];
         o.poly = on[Poly];
         o.timers = uint8_t((on[TimerA] ? 1 : 0) | (on[TimerB] ? 2 : 0) | (on[TimerD] ? 4 : 0));
         o.psg = on.size() > PerPsg && on[PerPsg] ? 0 : -1;  // (the first PSG; the export writes each)
@@ -2509,13 +2829,15 @@ void MainWindow::exportReplayBin() {
     const plugin::ReplayNeeds needs = m.needs;
     auto lines = [=](const std::vector<bool>& on) {
         const plugin::ReplayBinOptions o = options(on);
-        const size_t routine = plugin::replayRoutineSize(o), mod = o.microwire ? module : lmcLess;
+        const size_t mod = o.microwire ? module : lmcLess;
+        const size_t routine = plugin::replayRoutineSize(o, o.microwire ? modules->first : modules->second);
         std::vector<gemui::Alert::Line> l = {
             {"Export the song as a Replay BIN"},
             {std::to_string(songs) + (songs > 1 ? " subsongs at " : " subsong at ") + std::to_string(hz) + " Hz, " +
-             std::to_string(ymio::kReplayBinHeader + 10 + routine + mod) + " bytes"},
-            {std::string("Routine ") + ymio::stymreplName(plugin::replayMode(o), o.smc, o.poly, o.fx) + " " + std::to_string(routine) +
-                 " bytes + module " + std::to_string(mod) + " bytes",
+             std::to_string(ymio::kReplayBinHeader + ymio::replayBinStubSize(o.run) + routine + mod) + " bytes"},
+            {std::string("Routine ") + ymio::stymreplName(plugin::replayMode(o), o.smc, o.poly, o.fx) +
+                 " " + std::to_string(routine) + " bytes + module " +
+                 std::to_string(mod) + " bytes",
              12},
             {"Greyed: needed by the Songs, or absent from them.", 12}};
         if (chips > 1) {
@@ -2524,6 +2846,16 @@ void MainWindow::exportReplayBin() {
                                     : "One file for every Atari: the PSG played is its byte at +4 of the module",
                          12});
         }
+        // What plays it.
+        if (o.run == ymio::ReplayRun::TimerC)
+            l.push_back({hz > ymio::kReplayTimerCHz ? "Timer C plays 200 Hz at most: lower the replay rate."
+                         : ymio::kReplayTimerCHz % hz ? "Timer C: init hooks the 200 Hz timer C; the ticks are uneven."
+                                                      : "Timer C: init hooks the 200 Hz timer C, stop unhooks it.",
+                         12});
+        else if (o.run == ymio::ReplayRun::Vbl)
+            l.push_back({hz == 50 ? "VBL: init takes a slot of the VBL queue, stop gives it back."
+                                  : "VBL: the ticks follow the screen's rate unevenly (50, 60 or 71 Hz).",
+                         12});
         // The timers (Indus, 16/11/2026 08:57): Export greyed while the Songs need one that is not checked.
         if (const std::string why = plugin::replayTimersWhy(needs, o.timers); !why.empty()) l.push_back({why, 12});
         else if (!(o.timers & 7)) l.push_back({"No MFP timer: the Songs move none.", 12});
@@ -2540,26 +2872,39 @@ void MainWindow::exportReplayBin() {
     spec.maxWidth = 640;
     // The box outlives this function: onCheck reads it through a pointer kept beside the callback.
     auto boxPtr = std::make_shared<gemui::Alert*>(nullptr);
-    spec.onCheck = [boxPtr, lines, options, needs, rows](size_t, bool) {
+    // Export greyed while the timers checked cannot play the Songs, or timer C cannot reach the replay rate.
+    auto refresh = [boxPtr, lines, options, needs, rows, hz] {
         gemui::Alert* b = *boxPtr;
         if (!b) return;
         std::vector<bool> on;
         for (size_t i = 0; i < rows; ++i) on.push_back(b->checked(i));
         b->setLines(lines(on));
-        b->setButtonEnabled(1, plugin::replayTimersWhy(needs, options(on).timers).empty());
+        const plugin::ReplayBinOptions o = options(on);
+        b->setButtonEnabled(1, plugin::replayTimersWhy(needs, o.timers).empty() &&
+                                   !(o.run == ymio::ReplayRun::TimerC && hz > ymio::kReplayTimerCHz));
     };
-    *boxPtr = &gemui::Alert::open(desk_, std::move(spec), [this, v, x, options, boxPtr, rows, chips](const gemui::Alert::Result& r) {
+    spec.onCheck = [refresh](size_t, bool) { refresh(); };
+    spec.onPick = [refresh, run](size_t, int index) {
+        *run = index;
+        refresh();
+    };
+    *boxPtr = &gemui::Alert::open(desk_, std::move(spec), [this, v, x, options, boxPtr, rows, chips, timed, micro = m.needs.microwire](const gemui::Alert::Result& r) {
         *boxPtr = nullptr;
         if (r.button != 1 || r.checks.size() != rows) return;
         const char* keys[Rows] = {"replayBinDrums",  "replayBinDma",    "replayBinMix",    "replayBinMicrowire", "replayBinPoly",
-                                  "replayBinSmc",    "replayBinTimerA", "replayBinTimerB", "replayBinTimerD",
-                                  "replayBinPerPsg"};
-        for (size_t i = 0; i < rows; ++i) host_.setPreference(keys[i], r.checks[i] ? "1" : "0");
+                                  "replayBinSmc",    "replayBinTailor", "replayBinTimerA", "replayBinTimerB",
+                                  "replayBinTimerD", "replayBinPerPsg"};
+        // (Rows greyed by the Songs keep the choice made last.)
+        for (size_t i = 0; i < rows; ++i)
+            if (i == Smc || i == Tailor || i == PerPsg || (i == Micro && micro) ||
+                ((i == TimerA || i == TimerB || i == TimerD) && timed))
+                host_.setPreference(keys[i], r.checks[i] ? "1" : "0");
+        if (!r.picks.empty()) host_.setPreference("replayBinRun", std::to_string(r.picks[0]));
         const plugin::ReplayBinOptions o = options(r.checks);
         Host::FileDialog d;
         d.title = "Export the song as a Replay BIN";
         d.patterns = "*.bin;*.BIN";
-        d.name = "STYMREPL.BIN";
+        d.name = titledName("STYMREPL.BIN");
         host_.chooseFileToSave(d, [this, v, x, o, chips](const std::string& chosen) {
             const std::string path = plugin::ensureExtension(chosen, {".bin"});
             if (path.empty()) return;
@@ -2620,7 +2965,7 @@ void MainWindow::exportReplayBin() {
                      });
         });
     });
-    if (*boxPtr) (*boxPtr)->setButtonEnabled(1, plugin::replayTimersWhy(needs, options(start).timers).empty());
+    refresh();
 }
 
 // File > Export > Song > maxYMiser: the Song as maxYMiser's routine plays it, in a song and a voiceset of the
@@ -2638,7 +2983,7 @@ void MainWindow::exportMaxYm() {
     Host::FileDialog d;
     d.title = "Export the song for maxYMiser";
     d.patterns = "*.mys;*.MYS";
-    d.name = "STYM2149.MYS";
+    d.name = titledName("STYM2149.MYS");
     host_.chooseFileToSave(d, [this](const std::string& chosen) {
         const std::string path = plugin::ensureExtension(chosen, {".mys"});
         if (path.empty()) return;
@@ -2686,7 +3031,7 @@ void MainWindow::exportYmt() {
     Host::FileDialog d;
     d.title = "Export the song for YM-Tracker";
     d.patterns = "*.ymt;*.YMT";
-    d.name = "STYM2149.ymt";
+    d.name = titledName("STYM2149.ymt");
     host_.chooseFileToSave(d, [this](const std::string& chosen) {
         const std::string path = plugin::ensureExtension(chosen, {".ymt"});
         if (path.empty()) return;
@@ -2730,7 +3075,7 @@ void MainWindow::exportTtrak() {
     Host::FileDialog d;
     d.title = "Export the song for TTrak";
     d.patterns = "*.tpm;*.TPM";
-    d.name = "STYM2149.TPM";
+    d.name = titledName("STYM2149.TPM");
     host_.chooseFileToSave(d, [this](const std::string& chosen) {
         const std::string path = plugin::ensureExtension(chosen, {".tpm"});
         if (path.empty()) return;
@@ -2778,7 +3123,7 @@ void MainWindow::exportArkos() {
     Host::FileDialog d;
     d.title = "Export the song for Arkos Tracker";
     d.patterns = "*.aks;*.AKS";
-    d.name = "STYM2149.aks";
+    d.name = titledName("STYM2149.aks");
     host_.chooseFileToSave(d, [this](const std::string& chosen) {
         const std::string path = plugin::ensureExtension(chosen, {".aks"});
         if (path.empty()) return;
@@ -2824,7 +3169,7 @@ void MainWindow::exportTakeFile(plugin::RegisterFormat format) {
     Host::FileDialog d;
     d.title = exportTitle(format, true);
     d.patterns = filePatterns(format);
-    d.name = plugin::registerFileName(format, true);
+    d.name = titledName(plugin::registerFileName(format, true), "-take");
     host_.chooseFileToSave(d, [this, format, take](const std::string& chosen) {
         const std::string path = withExtension(chosen, format);
         if (path.empty()) return;
@@ -2860,6 +3205,14 @@ void MainWindow::finishRegisters(plugin::RegisterFormat format, const std::strin
                       {std::to_string(f.frames) + (f.frames == 1 ? " frame at " : " frames at ") +
                        std::to_string(f.frameHz) + " Hz, " + duration(f.seconds()) + "."}};
         if (f.truncated) spec.lines.push_back({"The song was longer than one hour and has been cut."});
+        if (!f.flags.empty())  // the FLAG letters written
+            spec.lines.push_back({"Flags (FLAG): " + f.flags, 12});
+        if (!f.seconds68.empty()) {  // the SCTI of each track, from its SCFR
+            std::string t;
+            for (size_t i = 0; i < f.seconds68.size(); ++i)
+                t += (i ? ", " : "") + std::to_string(i + 1) + ": " + std::to_string(f.seconds68[i]) + " s";
+            spec.lines.push_back({"Time (SCTI): " + t, 12});
+        }
         if (!f.load.empty()) {  // the 68000 load of the SNDH or SC68
             spec.lines.push_back({""});
             for (const std::string& n : f.load) spec.lines.push_back({n});
@@ -2941,6 +3294,19 @@ void MainWindow::loadPath(const std::string& path, std::optional<FileKind> want,
         putFile(r);
         // File > Save then writes the file loaded, not the one saved before it (bug review 26/11/2026, 45).
         host_.session().files[size_t(r.kind)] = path;
+        // Its length kept (review, O2): saved again unchanged, the file gets it at once, nothing measured.
+        if (r.length && (r.kind == FileKind::Project || r.kind == FileKind::Song)) {
+            plugin::ParamValues v{};
+            for (int i = 0; i < plugin::kParamCount; ++i) v[size_t(i)] = host_.param(i);
+            if (plugin::lengthFits(*r.length, v)) {
+                auto done = std::make_unique<LengthSave>();
+                done->kind = r.kind;
+                done->path = path;
+                done->plain = bytesToSave(r.kind, v);
+                done->length = r.length;
+                lengthDone_ = std::move(done);
+            }
+        }
         if (r.kind == FileKind::Project) {  // the tab of the project takes the file's name
             projectTitle_ = path;
             layoutProjectIcons();
@@ -3008,22 +3374,46 @@ void MainWindow::saveFile(FileKind kind, bool ask, std::function<void()> saved) 
         preset.digidrums = host_.digidrumLibrary();
         preset.dma = host_.dmaLibrary();
     }
-    const std::vector<uint8_t> bytes = plugin::encodeNativeFile(kind, v, host_.extras(), preset);
+    std::unique_ptr<plugin::NonParamState> withSetup = savedExtras(kind);
+    const plugin::NonParamState& x = withSetup ? *withSetup : host_.extras();
+    std::vector<uint8_t> plain;
+    const std::vector<uint8_t> bytes = savedBytes(kind, v, x, preset, &plain);
     std::string data(bytes.begin(), bytes.end());
+    // Written without its length (a project or a Song not measured yet): measured afterwards.
+    std::shared_ptr<LengthSave> later;
+    if (!plain.empty()) {
+        later = std::make_shared<LengthSave>();
+        later->kind = kind;
+        later->plain = std::move(plain);
+        later->values = v;
+        later->extras = std::make_unique<plugin::NonParamState>(x);
+    }
+    const auto measure = [this, later](const std::string& file) {
+        if (!later) return;
+        auto s = std::make_unique<LengthSave>(std::move(*later));
+        s->path = file;
+        measureSaved(std::move(s));
+    };
     const std::string known = host_.session().files[size_t(kind)];
     if (!ask && !known.empty()) {
-        if (writeFile(known, data) && saved) saved();
+        if (writeFile(known, data)) {
+            measure(known);
+            if (saved) saved();
+        }
         return;
     }
     Host::FileDialog d;
     d.title = "Save " + std::string(kindName(kind)) + " as";
     d.patterns = "*" + std::string(plugin::nativeExtension(kind));
     d.path = known;
-    d.name = plugin::nativeFileName(kind);
-    host_.chooseFileToSave(d, [this, kind, data = std::move(data), saved](const std::string& path) {
+    // A project or a Song under the song's title; the other kinds as before.
+    d.name = kind == plugin::FileKind::Project || kind == plugin::FileKind::Song ? titledName(plugin::nativeFileName(kind))
+                                                                                 : plugin::nativeFileName(kind);
+    host_.chooseFileToSave(d, [this, kind, data = std::move(data), saved, measure](const std::string& path) {
         const std::string file = plugin::ensureExtension(path, {plugin::nativeExtension(kind)});
         if (!file.empty() && writeFile(file, data)) {
             host_.session().files[size_t(kind)] = file;
+            measure(file);
             if (kind == FileKind::Project) {
                 projectTitle_ = file;
                 layoutProjectIcons();
@@ -3031,6 +3421,86 @@ void MainWindow::saveFile(FileKind kind, bool ask, std::function<void()> saved) 
             if (saved) saved();
         }
     });
+}
+
+// A project with its controllers' ports and roles; null: the other kinds, the state as it is.
+std::unique_ptr<plugin::NonParamState> MainWindow::savedExtras(FileKind kind) const {
+    if (kind != FileKind::Project) return nullptr;
+    auto x = std::make_unique<plugin::NonParamState>(host_.extras());
+    x->controllers = controllerSetup();
+    return x;
+}
+
+// The file a Save of a project or a Song would write now, without its length (review, O2).
+std::vector<uint8_t> MainWindow::bytesToSave(FileKind kind, const plugin::ParamValues& v) const {
+    const std::unique_ptr<plugin::NonParamState> x = savedExtras(kind);
+    return plugin::encodeNativeFile(kind, v, x ? *x : host_.extras());
+}
+
+// The bytes of a saved file: a project or a Song with the length of its pass when the last one measured held
+// the same; otherwise without, `plain` given those bytes for measureSaved (empty: nothing to measure).
+std::vector<uint8_t> MainWindow::savedBytes(FileKind kind, const plugin::ParamValues& v, const plugin::NonParamState& x,
+                                            const plugin::PresetExtras& preset, std::vector<uint8_t>* plain) {
+    std::vector<uint8_t> bytes = plugin::encodeNativeFile(kind, v, x, preset);
+    if (kind != FileKind::Project && kind != FileKind::Song) return bytes;
+    if (lengthDone_ && lengthDone_->kind == kind && lengthDone_->plain == bytes) {
+        if (!lengthDone_->length) return bytes;  // too long to measure (kOfflineMaxSeconds): saved without
+        return plugin::encodeNativeFile(kind, v, x, preset, &*lengthDone_->length);
+    }
+    if (plain) *plain = bytes;
+    return bytes;
+}
+
+// A project or a Song just saved without its length: measured on a worker as the Players play it (its Song,
+// or its pattern without one), then the file written again with it if it still holds what was saved. One at a time,
+// the others queued; a later Save of the same file cancels the measure of that file and takes its place.
+void MainWindow::measureSaved(std::unique_ptr<LengthSave> s) {
+    if (s) {
+        std::erase_if(lengthQueue_, [&](const std::unique_ptr<LengthSave>& q) { return q->path == s->path; });
+        if (lengthNow_ && lengthNow_->path == s->path) lengthJob_.cancel();
+        lengthQueue_.push_back(std::move(s));
+    }
+    if (lengthJob_.running() || lengthQueue_.empty()) return;
+    lengthNow_ = std::shared_ptr<LengthSave>(std::move(lengthQueue_.front()));
+    lengthQueue_.pop_front();
+    std::shared_ptr<LengthSave> job = lengthNow_;
+    lengthJob_.start(
+        [job](const std::atomic<bool>& cancel) {
+            // As TunePlayback::playProject gives it to the Player: its first bank of patterns in view.
+            const auto x = std::make_unique<plugin::NonParamState>(*job->extras);
+            x->seq.viewBank = 0;
+            job->length = plugin::measureProject(job->values, *x, !x->seq.song.entries.empty(), cancel);
+            job->cancelled = cancel.load(std::memory_order_relaxed);
+        },
+        [this, job] {
+            lengthNow_.reset();
+            if (!job->cancelled) {  // too long to measure: kept as such, saved without at the next Save
+                const std::optional<std::string> now = host_.readFile(job->path, job->plain.size() + 1);
+                if (job->length && now && now->size() == job->plain.size() &&
+                    std::memcmp(now->data(), job->plain.data(), now->size()) == 0) {
+                    const std::vector<uint8_t> bytes =
+                        plugin::encodeNativeFile(job->kind, job->values, *job->extras, {}, &*job->length);
+                    host_.writeFile(job->path, std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+                }
+                job->extras.reset();
+                lengthDone_ = std::make_unique<LengthSave>(std::move(*job));
+            }
+            measureSaved(nullptr);  // the next one queued
+        });
+}
+
+// The application quits or the plugin closes (Indus, 27/12/2026 12:02, « dans la mesure du possible, attendre
+// la fin de la mesure »): the measures of the files just saved run to their end, and the files get their length, all
+// within kLengthWaitMs (a pass measured about a hundred times faster than it plays: ten minutes of music in about 6 s);
+// past it, the worker is cancelled and the files left stay without (the Players measure them).
+void MainWindow::finishLengths() {
+    const auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(kLengthWaitMs);
+    while (lengthJob_.running()) {
+        const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now());
+        if (left.count() <= 0) break;
+        lengthJob_.finish(int(left.count()));  // its `done` writes the file, then starts the next one queued
+    }
+    lengthQueue_.clear();
 }
 
 // Automatic saves (Indus, 18/11/2026 14:09): every few minutes (Settings > Autosave: Off, 1, 2, 5 by default
@@ -3307,38 +3777,53 @@ void MainWindow::importPlayed() {
     if (!playedImportable(y)) return;
     const std::string path = host_.session().playFile;
     const int subsong = std::max(1, y.subsong);
-    auto run = [this, path, subsong] {
+    // fresh: into a new project tab, made once the file is read. The title played goes on playing and the
+    // Player view stays (Indus, 19/12/2026 08:22): the import is done in the Studio's project behind it, its
+    // boxes over the Player view; a project tab or a STYM2149 file brings its own view, the Player's put back.
+    auto run = [this, path, subsong](bool fresh) {
         const std::optional<std::string> bytes = host_.readFile(path, kMaxFileBytes);
         if (!bytes) {
             showMessage("The file could not be read.");
             return;
         }
-        host_.ymPlay(false);  // the Studio plays its own project
-        chooseView(plugin::kViewStudio);
+        if (fresh) newTab();
+        if (!player()) chooseView(plugin::kViewPlayer);
         if (plugin::isNativeFile(*bytes)) {
             loadPath(path, std::nullopt);
+            if (!player()) chooseView(plugin::kViewPlayer);
             return;
         }
-        // A YM dump, an SNDH, an SC68, a PT3 or a VGM: File > Import > SNDH / SC68 / YM file; the rest is a tracker's.
+        // A YM dump, an SNDH, an SC68, a PT3 or a VGM: File > Import > SNDH / SC68 / YM file, at the subsong played
+        // (its box not asked: its Listen would take the YM Player); the rest is a tracker's.
         const std::span<const uint8_t> data(reinterpret_cast<const uint8_t*>(bytes->data()), bytes->size());
-        if (plugin::loadYmTune(data, baseName(path)).tune) loadRegisterBytes(*bytes, baseName(path), subsong);
+        if (plugin::loadYmTune(data, baseName(path)).tune) loadRegisterBytes(*bytes, baseName(path), subsong, true);
         else loadTrackerBytes(*bytes, path);
     };
-    if (!projectEdited(true)) return run();
-    // The project of the Studio has changes: Save (then the import), Don't save, or Cancel by default.
-    constexpr int kCancel = 0, kDontSave = 1, kSave = 2;
+    if (!projectEdited(true)) return run(false);
+    // The project of the Studio has changes: New project (the default: the import in a new tab, the project kept,
+    // Indus 18/12/2026 15:56), Save (then the import), Don't save, or Cancel (Escape). New project is greyed
+    // in a plugin (a single project) and with 16 projects open.
+    constexpr int kCancel = 0, kDontSave = 1, kSave = 2, kNew = 3;
+    const char* why = !host_.standalone()            ? "The plugin holds a single project"
+                      : projectCount() >= kMaxProjects ? "16 projects open at most"
+                                                       : nullptr;
     gemui::Alert::Spec spec;
     spec.icon = gemui::AlertIcon::Question;
     spec.lines = {{"Import \"" + baseName(path) + "\" into the Studio?"},
                   {"The project of the Studio has changes."},
-                  {"Save it first?"}};
-    spec.buttons = {"Cancel", "Don't save", "Save"};
-    spec.defaultButton = kSave;
+                  {"Save it first, or import into a new project?"}};
+    spec.buttons = {"Cancel", "Don't save", "Save", "New project"};
+    spec.defaultButton = kCancel;  // Indus, 23/12/2026 17:17: Cancel the default, Enter imports nothing
     spec.escapeButton = kCancel;
-    gemui::Alert::open(desk_, std::move(spec), [this, run](int button, const std::vector<int>&) {
-        if (button == kSave) saveFile(FileKind::Project, false, run);
-        else if (button == kDontSave) run();
+    gemui::Alert& box = gemui::Alert::open(desk_, std::move(spec), [this, run](int button, const std::vector<int>&) {
+        if (button == kSave) saveFile(FileKind::Project, false, [run] { run(false); });
+        else if (button == kDontSave) run(false);
+        else if (button == kNew) run(true);
     });
+    if (why) {
+        box.setButtonEnabled(kNew, false);
+        box.setButtonTip(kNew, why);
+    }
 }
 
 }  // namespace stym::pluginui

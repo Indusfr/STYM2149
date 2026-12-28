@@ -15,6 +15,8 @@ add_library(stym_pluginui STATIC
   src/StepSoundWindow.cpp
   src/PolymetryWindow.cpp
   src/MidiMapWindow.cpp
+  src/ControllerSettings.cpp
+  src/PortScout.cpp
   src/SessionWindow.cpp
   src/SurfaceLink.cpp
   src/HelpWindow.cpp

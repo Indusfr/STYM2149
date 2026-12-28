@@ -14,7 +14,7 @@
 . ftr VB CB
 . ftr VBI CBI
 .\}
-.TH "STYM2149-PLAYER-CLI" "1" "2026-12-09" "STYM2149 0.9.0" "STYM2149 manual"
+.TH "STYM2149-PLAYER-CLI" "1" "2026-12-28" "STYM2149 0.9.0" "STYM2149 manual"
 .hy
 .SH NAME
 .PP
@@ -30,6 +30,10 @@ STYM2149 Player\[cq]s window
 [\f[I]options\f[R]]
 .PP
 \f[B]stym2149\-player\-cli\f[R] \f[B]\-\-list\f[R] \f[I]FILE\f[R]\&...
+.PP
+\f[B]stym2149\-player\-cli\f[R] \f[B]\-\-playlist\-out\f[R] \f[I]OUT.m3u\f[R]
+\f[I]FILE\f[R]\&...
+[\f[I]options\f[R]]
 .PP
 \f[B]\[lq]STYM2149 Player\[rq]\f[R] \f[B]\-\-play\f[R] |
 \f[B]\-\-export\f[R] \f[I]OUT\f[R] | \f[B]\-\-list\f[R] \f[I]FILE\f[R]\&...
@@ -49,9 +53,10 @@ Files given without \f[B]\-\-play\f[R], \f[B]\-\-list\f[R] or
 .PP
 \f[I]FILE\f[R] is any file the Player plays: a YM dump (YM2 to YM6,
 YMT), an SNDH, an SC68 file, a maxYMiser, YM\-Tracker, TTrak or Arkos
-Tracker song, an XM, MOD, S3M or OKT module, a STYM2149 project, or a
-playlist (\f[B].m3u\f[R], \f[B].m3u8\f[R]: one path per line, relative
-to the list\[cq]s folder, \f[B]#\f[R] for comments).
+Tracker song, an XM, MOD, S3M or OKT module, a Replay BIN or a .SYR
+module of STYM2149, a STYM2149 project, or a playlist (\f[B].m3u\f[R],
+\f[B].m3u8\f[R]: one path per line, relative to the list\[cq]s folder,
+\f[B]#\f[R] for comments).
 .SH ACTIONS
 .TP
 \f[B]\-\-play\f[R]
@@ -67,6 +72,19 @@ Player\[cq]s Record all names it.
 \f[B]\-\-list\f[R]
 Show each file\[cq]s format, title, author, subsongs, lengths and replay
 rate.
+Several titles (a playlist) are numbered, then counted with their total
+length (a pass of each subsong played; a project\[cq]s length the one
+its file holds, else measured).
+.TP
+\f[B]\-\-no\-length\f[R]
+With \f[B]\-\-list\f[R], measure no project: one saved without its length
+counts as of unknown length.
+.TP
+\f[B]\-\-playlist\-out\f[R] \f[I]OUT\f[R]
+Write the list (the files and playlists given, \f[B]\-\-shuffle\f[R] and
+\f[B]\-\-start\f[R] applied) into the playlist \f[I]OUT\f[R], as the
+Player\[cq]s Save playlist writes it, each title by its full path;
+nothing is played.
 .TP
 \f[B]\-\-help\f[R], \f[B]\-h\f[R]
 Show the options.
@@ -84,6 +102,14 @@ Play each file \f[I]N\f[R] times (1 to 99; 1).
 .TP
 \f[B]\-\-forever\f[R]
 Play the list again and again until Ctrl+C (\f[B]\-\-play\f[R] only).
+.TP
+\f[B]\-\-shuffle\f[R]
+The titles in a random order, each once a round; with
+\f[B]\-\-forever\f[R], drawn again each round.
+.TP
+\f[B]\-\-start\f[R] \f[I]N\f[R]
+The list from its title \f[I]N\f[R] (1 for the first, the playlists
+opened); with \f[B]\-\-shuffle\f[R], that title first.
 .TP
 \f[B]\-\-speed\f[R] \f[I]P\f[R]
 The speed of a tune in percent, the pitch kept (25 to 400; 100).

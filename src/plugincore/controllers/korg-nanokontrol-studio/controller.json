@@ -1,0 +1,225 @@
+{
+  "format": 1,
+  "id": "korg-nanokontrol-studio",
+  "name": "nanoKONTROL Studio",
+  "status": "documentation",
+  "vendor": "KORG",
+  "ports": {
+    "in": [
+      "nanoKONTROL Studio"
+    ],
+    "out": [
+      "nanoKONTROL Studio"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC2",
+      "id": "mixFad@0",
+      "range": true
+    },
+    {
+      "key": "CC13",
+      "id": "mixPan@0",
+      "range": true
+    },
+    {
+      "key": "CC21",
+      "id": "mixMute@0"
+    },
+    {
+      "key": "CC29",
+      "id": "mixSolo@0"
+    },
+    {
+      "key": "CC38",
+      "id": "mixArm@0"
+    },
+    {
+      "key": "CC46",
+      "id": "mixSel@0"
+    },
+    {
+      "key": "CC3",
+      "id": "mixFad@1",
+      "range": true
+    },
+    {
+      "key": "CC14",
+      "id": "mixPan@1",
+      "range": true
+    },
+    {
+      "key": "CC22",
+      "id": "mixMute@1"
+    },
+    {
+      "key": "CC30",
+      "id": "mixSolo@1"
+    },
+    {
+      "key": "CC39",
+      "id": "mixArm@1"
+    },
+    {
+      "key": "CC47",
+      "id": "mixSel@1"
+    },
+    {
+      "key": "CC4",
+      "id": "mixFad@2",
+      "range": true
+    },
+    {
+      "key": "CC15",
+      "id": "mixPan@2",
+      "range": true
+    },
+    {
+      "key": "CC23",
+      "id": "mixMute@2"
+    },
+    {
+      "key": "CC31",
+      "id": "mixSolo@2"
+    },
+    {
+      "key": "CC40",
+      "id": "mixArm@2"
+    },
+    {
+      "key": "CC48",
+      "id": "mixSel@2"
+    },
+    {
+      "key": "CC5",
+      "id": "mixFad@3",
+      "range": true
+    },
+    {
+      "key": "CC16",
+      "id": "mixPan@3",
+      "range": true
+    },
+    {
+      "key": "CC24",
+      "id": "mixMute@3"
+    },
+    {
+      "key": "CC32",
+      "id": "mixSolo@3"
+    },
+    {
+      "key": "CC41",
+      "id": "mixArm@3"
+    },
+    {
+      "key": "CC49",
+      "id": "mixSel@3"
+    },
+    {
+      "key": "CC6",
+      "id": "mixFad@4",
+      "range": true
+    },
+    {
+      "key": "CC17",
+      "id": "mixPan@4",
+      "range": true
+    },
+    {
+      "key": "CC25",
+      "id": "mixMute@4"
+    },
+    {
+      "key": "CC33",
+      "id": "mixSolo@4"
+    },
+    {
+      "key": "CC42",
+      "id": "mixArm@4"
+    },
+    {
+      "key": "CC50",
+      "id": "mixSel@4"
+    },
+    {
+      "key": "CC8",
+      "id": "mixFad@5",
+      "range": true
+    },
+    {
+      "key": "CC18",
+      "id": "mixPan@5",
+      "range": true
+    },
+    {
+      "key": "CC26",
+      "id": "mixMute@5"
+    },
+    {
+      "key": "CC34",
+      "id": "mixSolo@5"
+    },
+    {
+      "key": "CC43",
+      "id": "mixArm@5"
+    },
+    {
+      "key": "CC51",
+      "id": "mixSel@5"
+    },
+    {
+      "key": "CC9",
+      "id": "mixFad@6",
+      "range": true
+    },
+    {
+      "key": "CC19",
+      "id": "mixPan@6",
+      "range": true
+    },
+    {
+      "key": "CC27",
+      "id": "mixMute@6"
+    },
+    {
+      "key": "CC35",
+      "id": "mixSolo@6"
+    },
+    {
+      "key": "CC44",
+      "id": "mixArm@6"
+    },
+    {
+      "key": "CC52",
+      "id": "mixSel@6"
+    },
+    {
+      "key": "CC12",
+      "id": "mixFad@7",
+      "range": true
+    },
+    {
+      "key": "CC20",
+      "id": "mixPan@7",
+      "range": true
+    },
+    {
+      "key": "CC28",
+      "id": "mixMute@7"
+    },
+    {
+      "key": "CC36",
+      "id": "mixSolo@7"
+    },
+    {
+      "key": "CC45",
+      "id": "mixArm@7"
+    },
+    {
+      "key": "CC53",
+      "id": "mixSel@7"
+    }
+  ]
+}

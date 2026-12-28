@@ -7,7 +7,9 @@
 // Deliberate deviations from AtariAudio: maximal noise LFSR, state reset to zero,
 // registers R14/R15 kept for read-back.
 #pragma once
+#include <array>
 #include <cstdint>
+#include <utility>
 #include "ymcore/ChipConfig.h"
 
 namespace stym::ymcore {
@@ -84,6 +86,16 @@ public:
     // 5-bit levels A | B << 5 | C << 10 of the last step, after the mixer and mutes.
     uint16_t levels() const noexcept { return levels_; }
 
+    // The writes of the volume registers R8-R10 since the previous call, the envelope's mode left out: how many per
+    // voice and the volumes written (bit k: volume k); then reset. A routine that plays a sample writes them hundreds
+    // of times a frame with many volumes; the Player's VOICES tell a Digidrum by them (Indus, 23/12/2026 09:04,
+    // in the place of the levels heard, which an envelope also goes through).
+    struct VolumeWrites {
+        std::array<uint32_t, 3> count{};
+        std::array<uint16_t, 3> values{};
+    };
+    VolumeWrites takeVolumeWrites() noexcept { return std::exchange(volWrites_, VolumeWrites{}); }
+
     // Artificial mute per voice: bit v = voice v muted (like AtariAudio MuteVoices).
     void setVoiceMute(uint32_t muteMask) noexcept;
 
@@ -110,6 +122,7 @@ private:
     int32_t envPos_ = 0;
     uint32_t enableMask_ = 0x7fff;  // voices not muted by setVoiceMute
     uint16_t levels_ = 0;
+    VolumeWrites volWrites_;  // takeVolumeWrites
     uint8_t regs_[kRegisterCount] = {};
 };
 

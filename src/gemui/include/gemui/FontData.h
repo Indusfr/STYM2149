@@ -12,8 +12,8 @@ namespace stym::gemui::fontdata {
 // close box, size box, full-screen box, check mark), then two characters of the Atari ST encoding that the prototype
 // takes from its fallback font: musical note ♪ (103) and bullet • (104), then the AZERTY and QWERTZ key
 // legends of the keyboard drawing: ù, ², Ö, Ä, Ü, ß, ´ (105-111), then the accented letters and signs of the
-// Atari ST encoding for the translated tooltips (112-150).
-inline constexpr int kGlyphCount = 151;
+// Atari ST encoding for the translated tooltips (112-150), then the infinity sign ∞ (151, « Per title » of the Player).
+inline constexpr int kGlyphCount = 152;
 // Characters of the fallback font, from index kFallbackFirst: their code points, in order.
 inline constexpr int kFallbackFirst = 103;
 inline constexpr int kLatinFirst = 112;  // accented letters of the tooltips: measurements of the GEM font
@@ -35,7 +35,7 @@ struct Size {
     int shift[kQuarters];
 };
 
-// GEM's 8×8 and 6×6 system fonts: small texts. The same 151 characters; one-byte rows, bit 7 = column 0, the
+// GEM's 8×8 and 6×6 system fonts: small texts. The same 152 characters; one-byte rows, bit 7 = column 0, the
 // last row for the descenders, the one before just above the baseline.
 inline constexpr int k8x8MaxPx = 12;  // 8×8 font from 8 to 12 px
 inline constexpr int k8x8Rows = 8;

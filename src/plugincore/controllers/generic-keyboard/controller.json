@@ -1,0 +1,115 @@
+{
+  "format": 1,
+  "id": "generic-keyboard",
+  "name": "Generic keyboard",
+  "status": "documentation",
+  "vendor": "",
+  "script": "controller.lua",
+  "ports": {
+    "in": [],
+    "out": []
+  },
+  "map": [
+    {
+      "key": "CC70",
+      "id": "knob@0",
+      "range": true
+    },
+    {
+      "key": "CC71",
+      "id": "knob@1",
+      "range": true
+    },
+    {
+      "key": "CC72",
+      "id": "knob@2",
+      "range": true
+    },
+    {
+      "key": "CC73",
+      "id": "knob@3",
+      "range": true
+    },
+    {
+      "key": "CC74",
+      "id": "knob@4",
+      "range": true
+    },
+    {
+      "key": "CC75",
+      "id": "knob@5",
+      "range": true
+    },
+    {
+      "key": "CC76",
+      "id": "knob@6",
+      "range": true
+    },
+    {
+      "key": "CC77",
+      "id": "knob@7",
+      "range": true
+    },
+    {
+      "key": "CC21",
+      "id": "knob@0",
+      "range": true
+    },
+    {
+      "key": "CC22",
+      "id": "knob@1",
+      "range": true
+    },
+    {
+      "key": "CC23",
+      "id": "knob@2",
+      "range": true
+    },
+    {
+      "key": "CC24",
+      "id": "knob@3",
+      "range": true
+    },
+    {
+      "key": "CC25",
+      "id": "knob@4",
+      "range": true
+    },
+    {
+      "key": "CC26",
+      "id": "knob@5",
+      "range": true
+    },
+    {
+      "key": "CC27",
+      "id": "knob@6",
+      "range": true
+    },
+    {
+      "key": "CC28",
+      "id": "knob@7",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad@c",
+      "range": true
+    },
+    {
+      "key": "CC115",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "CC116",
+      "id": "cmd:stop"
+    },
+    {
+      "key": "CC117",
+      "id": "cmd:record"
+    },
+    {
+      "key": "CC118",
+      "id": "cmd:loop"
+    }
+  ]
+}

@@ -1,8 +1,10 @@
 {
   "format": 1,
   "id": "novation-launch-control-xl",
-  "name": "Launch Control XL",
+  "name": "Launch Control XL (MK1, MK2)",
+  "status": "documentation",
   "vendor": "Novation",
+  "script": "controller.lua",
   "ports": {
     "in": [
       "Launch Control XL"
@@ -13,84 +15,244 @@
   },
   "map": [
     {
-      "key": "CC77",
-      "id": "mixFad0",
+      "key": "CC13",
+      "id": "mixSend@0",
       "range": true
     },
     {
       "key": "CC49",
-      "id": "mixPan0",
+      "id": "mixPan@0",
       "range": true
     },
     {
-      "key": "CC78",
-      "id": "mixFad1",
+      "key": "CC77",
+      "id": "mixFad@0",
+      "range": true
+    },
+    {
+      "key": "CC14",
+      "id": "mixSend@1",
       "range": true
     },
     {
       "key": "CC50",
-      "id": "mixPan1",
+      "id": "mixPan@1",
       "range": true
     },
     {
-      "key": "CC79",
-      "id": "mixFad2",
+      "key": "CC78",
+      "id": "mixFad@1",
+      "range": true
+    },
+    {
+      "key": "CC15",
+      "id": "mixSend@2",
       "range": true
     },
     {
       "key": "CC51",
-      "id": "mixPan2",
+      "id": "mixPan@2",
       "range": true
     },
     {
-      "key": "CC80",
-      "id": "mixFad3",
+      "key": "CC79",
+      "id": "mixFad@2",
+      "range": true
+    },
+    {
+      "key": "CC16",
+      "id": "mixSend@3",
       "range": true
     },
     {
       "key": "CC52",
-      "id": "mixPan3",
+      "id": "mixPan@3",
       "range": true
     },
     {
-      "key": "CC81",
-      "id": "mixFad4",
+      "key": "CC80",
+      "id": "mixFad@3",
+      "range": true
+    },
+    {
+      "key": "CC17",
+      "id": "mixSend@4",
       "range": true
     },
     {
       "key": "CC53",
-      "id": "mixPan4",
+      "id": "mixPan@4",
       "range": true
     },
     {
-      "key": "CC82",
-      "id": "mixFad5",
+      "key": "CC81",
+      "id": "mixFad@4",
+      "range": true
+    },
+    {
+      "key": "CC18",
+      "id": "mixSend@5",
       "range": true
     },
     {
       "key": "CC54",
-      "id": "mixPan5",
+      "id": "mixPan@5",
       "range": true
     },
     {
-      "key": "CC83",
-      "id": "mixFad6",
+      "key": "CC82",
+      "id": "mixFad@5",
+      "range": true
+    },
+    {
+      "key": "CC19",
+      "id": "mixSend@6",
       "range": true
     },
     {
       "key": "CC55",
-      "id": "mixPan6",
+      "id": "mixPan@6",
       "range": true
     },
     {
-      "key": "CC84",
-      "id": "mixFad7",
+      "key": "CC83",
+      "id": "mixFad@6",
+      "range": true
+    },
+    {
+      "key": "CC20",
+      "id": "mixSend@7",
       "range": true
     },
     {
       "key": "CC56",
-      "id": "mixPan7",
+      "id": "mixPan@7",
       "range": true
+    },
+    {
+      "key": "CC84",
+      "id": "mixFad@7",
+      "range": true
+    },
+    {
+      "key": "Note41",
+      "id": "mixSel@0",
+      "channel": 9
+    },
+    {
+      "key": "Note73",
+      "id": "mixTrk@0",
+      "channel": 9
+    },
+    {
+      "key": "Note42",
+      "id": "mixSel@1",
+      "channel": 9
+    },
+    {
+      "key": "Note74",
+      "id": "mixTrk@1",
+      "channel": 9
+    },
+    {
+      "key": "Note43",
+      "id": "mixSel@2",
+      "channel": 9
+    },
+    {
+      "key": "Note75",
+      "id": "mixTrk@2",
+      "channel": 9
+    },
+    {
+      "key": "Note44",
+      "id": "mixSel@3",
+      "channel": 9
+    },
+    {
+      "key": "Note76",
+      "id": "mixTrk@3",
+      "channel": 9
+    },
+    {
+      "key": "Note57",
+      "id": "mixSel@4",
+      "channel": 9
+    },
+    {
+      "key": "Note89",
+      "id": "mixTrk@4",
+      "channel": 9
+    },
+    {
+      "key": "Note58",
+      "id": "mixSel@5",
+      "channel": 9
+    },
+    {
+      "key": "Note90",
+      "id": "mixTrk@5",
+      "channel": 9
+    },
+    {
+      "key": "Note59",
+      "id": "mixSel@6",
+      "channel": 9
+    },
+    {
+      "key": "Note91",
+      "id": "mixTrk@6",
+      "channel": 9
+    },
+    {
+      "key": "Note60",
+      "id": "mixSel@7",
+      "channel": 9
+    },
+    {
+      "key": "Note92",
+      "id": "mixTrk@7",
+      "channel": 9
+    },
+    {
+      "key": "Note105",
+      "id": "cmd:mixModeSelect",
+      "channel": 9
+    },
+    {
+      "key": "Note106",
+      "id": "cmd:mixModeMute",
+      "channel": 9
+    },
+    {
+      "key": "Note107",
+      "id": "cmd:mixModeSolo",
+      "channel": 9
+    },
+    {
+      "key": "Note108",
+      "id": "cmd:mixModeArm",
+      "channel": 9
+    },
+    {
+      "key": "CC104",
+      "id": "cmd:prevTrack",
+      "channel": 9
+    },
+    {
+      "key": "CC105",
+      "id": "cmd:nextTrack",
+      "channel": 9
+    },
+    {
+      "key": "CC106",
+      "id": "cmd:mixBankLeft",
+      "channel": 9
+    },
+    {
+      "key": "CC107",
+      "id": "cmd:mixBankRight",
+      "channel": 9
     }
   ]
 }

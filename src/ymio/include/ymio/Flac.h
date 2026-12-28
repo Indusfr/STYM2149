@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "ymio/ByteSink.h"
@@ -27,10 +28,39 @@ namespace stym::ymio {
 // set).
 struct AudioTags {
     std::string title, artist, genre;
+    // ReplayGain (Indus, 18/12/2026 16:28): REPLAYGAIN_TRACK_GAIN and _PEAK (`trackGain`), REPLAYGAIN_ALBUM_GAIN
+    // and _PEAK (`albumGain`) written with values of a fixed width (replayGainText, replayPeakText), 0 dB and a peak of
+    // 1, filled in once known: the track's by the writer after the render (setReplayGain), the album's in the files
+    // written (patchReplayGain).
+    bool trackGain = false, albumGain = false;
 };
 
 // The tag text as written: printable ASCII, '?' for the other bytes (a UTF-8 character counts once).
 std::string tagText(const std::string& s);
+
+// ReplayGain's values as written, always as wide: a gain "-05.20 dB" (−99.99 to +99.99 dB), a peak "0.987654" (0 to
+// 9.999999, linear, 1 = full scale).
+inline constexpr const char* kTrackGainKey = "REPLAYGAIN_TRACK_GAIN";
+inline constexpr const char* kTrackPeakKey = "REPLAYGAIN_TRACK_PEAK";
+inline constexpr const char* kAlbumGainKey = "REPLAYGAIN_ALBUM_GAIN";
+inline constexpr const char* kAlbumPeakKey = "REPLAYGAIN_ALBUM_PEAK";
+std::string replayGainText(double db);
+std::string replayPeakText(double peak);
+// The key/value pairs of `tags`' ReplayGain, in the order written, with their values of 0 dB and 1.
+std::vector<std::pair<std::string, std::string>> replayGainFields(const AudioTags& tags);
+// Writes the album's (`album`) or the track's gain and peak over the values that follow their keys in the bytes of a
+// FLAC or MP3 file (the key, then '=' in a Vorbis comment or '\0' in an ID3v2 TXXX frame): false if a key is not found
+// in its first 64 KiB.
+bool patchReplayGain(std::span<uint8_t> bytes, bool album, double db, double peak);
+// The same as places and texts (an offset in the file, the text written there), for a file patched in place from its
+// head (review, O1); empty if a key is not found.
+std::vector<std::pair<size_t, std::string>> replayGainPatches(std::span<const uint8_t> head, bool album, double db,
+                                                              double peak);
+// Where a writer put the track's values (sink positions; 0: none written).
+struct ReplayGainSlots {
+    uint64_t gain = 0, peak = 0;
+    bool write(ByteSink& sink, double db, double top) const;  // over them (the peak `top`), the position kept
+};
 
 // Streaming FLAC encoder over a ByteSink: construct, write() the render in pieces, then finish(). Used from one
 // thread at a time (the export worker); the sink must outlive the writer and is committed by the caller.
@@ -49,6 +79,9 @@ public:
     int bits() const noexcept { return bits_; }
     // TPDF dither of a 16-bit file, as a 16-bit WAV's (B-6 of the review of 25/11/2026); nothing in 24 bits.
     void setDither(bool on) noexcept { dither_.on = on; }
+    // After finish(): the track's ReplayGain over its values, when the tags asked for them. False if the sink
+    // failed.
+    bool setReplayGain(double db, double peak) { return slots_.write(sink_, db, peak); }
 
 private:
     bool encodeBlock();  // encodes left_/right_ as one FLAC frame and writes it
@@ -57,6 +90,7 @@ private:
     int bits_;
     uint32_t rate_;
     uint64_t streamInfo_ = 0;  // position of STREAMINFO's 34 bytes
+    ReplayGainSlots slots_;    // the track's ReplayGain values
     uint64_t frames_ = 0;      // frames given to write()
     uint32_t frameNumber_ = 0;  // FLAC frame counter, written in each frame header (UTF-8 coded)
     uint32_t minFrame_ = 0, maxFrame_ = 0;  // bytes of the smallest and largest FLAC frames

@@ -85,7 +85,7 @@ void SongChip::mouseDrag(const gemui::MouseEvent& e) {
 void SongChip::mouseUp(const gemui::MouseEvent& e) {
     // pointerup of the page first, then the click of the block (no selection after a drag). The drop rebuilds the list:
     // the blocks are never destroyed, only hidden, so this block stays valid.
-    const bool moved = w_.dragEnd();
+    const bool moved = w_.dragEnd(e.mods.shift);
     if (moved) {
         gemui::MouseEvent away = e;
         away.pos = {bounds().x - 1, bounds().y - 1};  // released "elsewhere": no click
@@ -125,6 +125,7 @@ void SongPatButton::mouseCancel() {
     if (w_) {
         w_->patDrag_ = w_->patDrop_ = -1;
         w_->patMoved_ = false;
+        w_->hoverOther({-1 << 20, -1 << 20});  // the other window's bar goes
         w_->repaint();
     }
     Button::mouseCancel();
@@ -894,10 +895,12 @@ void SongWindow::paintOver(gemui::Painter& p) {
     auto shownChip = [&](int i) { return i >= 0 && i < n && chips_[size_t(i)]->visible(); };
     if (shownChip(cur_)) frame(chips_[size_t(cur_)]->bounds(), 4);
     // A pattern dragged from its button: a 3 px bar where its entry goes.
-    if (patMoved_ && patDrop_ >= 0 && n > 0 && shownChip(std::min(patDrop_, n - 1))) {
-        const Rect r = chips_[size_t(std::min(patDrop_, n - 1))]->bounds();
-        p.fill({patDrop_ < n ? r.x - 5 : r.right() + 2, r.y - 2, 3, r.h + 4}, gemui::colors::kBlack);
-    }
+    // An entry dragged from another window: the same bar.
+    for (const int at : {patMoved_ ? patDrop_ : -1, extDrop_})
+        if (at >= 0 && n > 0 && shownChip(std::min(at, n - 1))) {
+            const Rect r = chips_[size_t(std::min(at, n - 1))]->bounds();
+            p.fill({at < n ? r.x - 5 : r.right() + 2, r.y - 2, 3, r.h + 4}, gemui::colors::kBlack);
+        }
     // .ssel: 4 px at 1 px from the block.
     for (int i : sel_)
         if (shownChip(i)) frame(grow(chips_[size_t(i)]->bounds(), 5), 4);
@@ -1511,28 +1514,66 @@ void SongWindow::patDragMove(gemui::Point at) {
         if (std::abs(at.x - patAt_.x) + std::abs(at.y - patAt_.y) <= 5) return;
         patMoved_ = true;
     }
-    // Over an entry: before it; elsewhere below the rule: after the last one; above it: nowhere.
-    int drop = chipAt(at);
-    if (drop < 0 && bounds().contains(at) && at.y > sep_.bounds().y) drop = song().size();
+    hoverOther(at);
+    const int drop = otherDrop_ >= 0 ? -1 : dropIndexAt(at);
     if (drop != patDrop_) {
         patDrop_ = drop;
         repaint();
     }
 }
 
+// Over an entry: before it; elsewhere below the rule: after the last one; above it or outside: nowhere.
+int SongWindow::dropIndexAt(gemui::Point at) const {
+    if (!isOpen() || !bounds().contains(at)) return -1;
+    const int i = chipAt(at);
+    if (i >= 0) return i;
+    return at.y > sep_.bounds().y ? song().size() : -1;
+}
+
+void SongWindow::showDrop(int at) {
+    if (at == extDrop_) return;
+    extDrop_ = at;
+    repaint();
+}
+
+// A drag from this window over another one that shows the Song: it comes in front and shows where the entry
+// goes (MainWindow::songDragOver).
+void SongWindow::hoverOther(gemui::Point at) { otherDrop_ = m_.songDragOver(at, this); }
+
+void SongWindow::dropEntry(int from, int pat, int at, bool move) {
+    const int n = song().size();
+    if (at < 0 || at > n || (from < 0 && pat < 0) || from >= n) return;
+    if (move && from >= 0 && (at == from || at == from + 1)) return;  // where it is already
+    int placed = at;
+    edit([&](ymseq::Song& s) {
+        if (from < 0) {
+            s.entries.insert(s.entries.begin() + at, ymseq::SongEntry{pat, 1, 0});
+            return;
+        }
+        // A copy carries the entry's settings and its curves (as Copy and Paste).
+        const std::vector<ymseq::SongEntry> items = s.copy({from});
+        s.entries.insert(s.entries.begin() + at, items.begin(), items.end());
+        if (move) {
+            const int old = from < at ? from : from + int(items.size());
+            s.entries.erase(s.entries.begin() + old);
+            if (from < at) placed = at - 1;
+        }
+    });
+    cur_ = placed;
+    selectOnly(placed);
+    refresh();
+}
+
 bool SongWindow::patDragEnd() {
     const bool moved = patMoved_;
-    const int pat = patDrag_, drop = patDrop_;
+    const int pat = patDrag_, drop = patDrop_, other = otherDrop_;
     patDrag_ = patDrop_ = -1;
     patMoved_ = false;
+    hoverOther({-1 << 20, -1 << 20});
     repaint();
     if (!moved) return false;
-    if (pat >= 0 && drop >= 0 && drop <= song().size()) {
-        edit([&](ymseq::Song& s) { s.entries.insert(s.entries.begin() + drop, ymseq::SongEntry{pat, 1, 0}); });
-        cur_ = drop;
-        selectOnly(drop);
-        refresh();
-    }
+    if (pat >= 0 && drop >= 0) dropEntry(-1, pat, drop, false);
+    else if (pat >= 0 && other >= 0) dropEntry(-1, pat, other, false);  // dropped on another window
     return true;
 }
 
@@ -1552,7 +1593,8 @@ void SongWindow::dragMove(gemui::Point at) {
         repaint();
     }
     // pointerover: the block passed over becomes the target; the grabbed block and empty space do not change it.
-    const int i = chipAt(at);
+    hoverOther(at);
+    const int i = otherDrop_ >= 0 ? -1 : chipAt(at);
     if (i >= 0 && i != dragFrom_ && i != dragDrop_) {
         dragDrop_ = i;
         repaint();
@@ -1561,12 +1603,18 @@ void SongWindow::dragMove(gemui::Point at) {
 
 // Drop: the block (or the selection it belongs to) moves to the target's place, one undo step; true if it moved, so
 // that the click that follows does not select.
-bool SongWindow::dragEnd() {
+bool SongWindow::dragEnd(bool shift) {
     const bool moved = dragMoved_;
-    const int from = dragFrom_, drop = dragDrop_;
+    const int from = dragFrom_, drop = dragDrop_, other = otherDrop_;
     dragFrom_ = dragDrop_ = -1;
     dragMoved_ = false;
+    hoverOther({-1 << 20, -1 << 20});
     repaint();
+    // Dropped on another window: a copy of the entry there, Shift: the entry itself.
+    if (moved && from >= 0 && other >= 0) {
+        dropEntry(from, -1, other, shift);
+        return true;
+    }
     if (moved && from >= 0 && drop >= 0 && drop != from) {
         // The block (or the whole selection it belongs to) moves to the place of the target block.
         ymseq::Song next = song();
@@ -1591,6 +1639,7 @@ bool SongWindow::dragEnd() {
 void SongWindow::dragCancel() {
     dragFrom_ = dragDrop_ = -1;
     dragMoved_ = false;
+    hoverOther({-1 << 20, -1 << 20});
     repaint();
 }
 

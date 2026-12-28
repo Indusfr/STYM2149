@@ -213,6 +213,7 @@ enum class Global : uint16_t {
     ReverbBMix,
     ReverbBPre,
     FxCompare,
+    Output,  // level of the application's outputs, after everything
     Count
 };
 

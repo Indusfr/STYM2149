@@ -2,6 +2,7 @@
   "format": 1,
   "id": "korg-nanokontrol2",
   "name": "nanoKONTROL2",
+  "status": "documentation",
   "vendor": "KORG",
   "ports": {
     "in": [
@@ -14,83 +15,179 @@
   "map": [
     {
       "key": "CC0",
-      "id": "mixFad0",
+      "id": "mixFad@0",
       "range": true
     },
     {
       "key": "CC16",
-      "id": "mixPan0",
+      "id": "mixPan@0",
       "range": true
     },
     {
+      "key": "CC32",
+      "id": "mixSolo@0"
+    },
+    {
+      "key": "CC48",
+      "id": "mixMute@0"
+    },
+    {
+      "key": "CC64",
+      "id": "mixArm@0"
+    },
+    {
       "key": "CC1",
-      "id": "mixFad1",
+      "id": "mixFad@1",
       "range": true
     },
     {
       "key": "CC17",
-      "id": "mixPan1",
+      "id": "mixPan@1",
       "range": true
     },
     {
+      "key": "CC33",
+      "id": "mixSolo@1"
+    },
+    {
+      "key": "CC49",
+      "id": "mixMute@1"
+    },
+    {
+      "key": "CC65",
+      "id": "mixArm@1"
+    },
+    {
       "key": "CC2",
-      "id": "mixFad2",
+      "id": "mixFad@2",
       "range": true
     },
     {
       "key": "CC18",
-      "id": "mixPan2",
+      "id": "mixPan@2",
       "range": true
     },
     {
+      "key": "CC34",
+      "id": "mixSolo@2"
+    },
+    {
+      "key": "CC50",
+      "id": "mixMute@2"
+    },
+    {
+      "key": "CC66",
+      "id": "mixArm@2"
+    },
+    {
       "key": "CC3",
-      "id": "mixFad3",
+      "id": "mixFad@3",
       "range": true
     },
     {
       "key": "CC19",
-      "id": "mixPan3",
+      "id": "mixPan@3",
       "range": true
     },
     {
+      "key": "CC35",
+      "id": "mixSolo@3"
+    },
+    {
+      "key": "CC51",
+      "id": "mixMute@3"
+    },
+    {
+      "key": "CC67",
+      "id": "mixArm@3"
+    },
+    {
       "key": "CC4",
-      "id": "mixFad4",
+      "id": "mixFad@4",
       "range": true
     },
     {
       "key": "CC20",
-      "id": "mixPan4",
+      "id": "mixPan@4",
       "range": true
     },
     {
+      "key": "CC36",
+      "id": "mixSolo@4"
+    },
+    {
+      "key": "CC52",
+      "id": "mixMute@4"
+    },
+    {
+      "key": "CC68",
+      "id": "mixArm@4"
+    },
+    {
       "key": "CC5",
-      "id": "mixFad5",
+      "id": "mixFad@5",
       "range": true
     },
     {
       "key": "CC21",
-      "id": "mixPan5",
+      "id": "mixPan@5",
       "range": true
     },
     {
+      "key": "CC37",
+      "id": "mixSolo@5"
+    },
+    {
+      "key": "CC53",
+      "id": "mixMute@5"
+    },
+    {
+      "key": "CC69",
+      "id": "mixArm@5"
+    },
+    {
       "key": "CC6",
-      "id": "mixFad6",
+      "id": "mixFad@6",
       "range": true
     },
     {
       "key": "CC22",
-      "id": "mixPan6",
+      "id": "mixPan@6",
       "range": true
     },
     {
+      "key": "CC38",
+      "id": "mixSolo@6"
+    },
+    {
+      "key": "CC54",
+      "id": "mixMute@6"
+    },
+    {
+      "key": "CC70",
+      "id": "mixArm@6"
+    },
+    {
       "key": "CC7",
-      "id": "mixFad7",
+      "id": "mixFad@7",
       "range": true
     },
     {
       "key": "CC23",
-      "id": "mixPan7",
+      "id": "mixPan@7",
       "range": true
+    },
+    {
+      "key": "CC39",
+      "id": "mixSolo@7"
+    },
+    {
+      "key": "CC55",
+      "id": "mixMute@7"
+    },
+    {
+      "key": "CC71",
+      "id": "mixArm@7"
     },
     {
       "key": "CC41",
@@ -105,11 +202,27 @@
       "id": "cmd:record"
     },
     {
+      "key": "CC43",
+      "id": "cmd:prevPattern"
+    },
+    {
+      "key": "CC44",
+      "id": "cmd:nextPattern"
+    },
+    {
       "key": "CC58",
-      "id": "cmd:prevTrack"
+      "id": "cmd:mixBankLeft"
     },
     {
       "key": "CC59",
+      "id": "cmd:mixBankRight"
+    },
+    {
+      "key": "CC61",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC62",
       "id": "cmd:nextTrack"
     }
   ]

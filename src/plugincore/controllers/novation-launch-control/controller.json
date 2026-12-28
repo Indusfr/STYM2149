@@ -1,0 +1,173 @@
+{
+  "format": 1,
+  "id": "novation-launch-control",
+  "name": "Launch Control (factory template 1)",
+  "status": "documentation",
+  "vendor": "Novation",
+  "ports": {
+    "in": [
+      "Launch Control"
+    ],
+    "out": [
+      "Launch Control"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC21",
+      "id": "mixSend@0",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC22",
+      "id": "mixSend@1",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC23",
+      "id": "mixSend@2",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC24",
+      "id": "mixSend@3",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC25",
+      "id": "mixSend@4",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC26",
+      "id": "mixSend@5",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC27",
+      "id": "mixSend@6",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC28",
+      "id": "mixSend@7",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC41",
+      "id": "mixPan@0",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC42",
+      "id": "mixPan@1",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC43",
+      "id": "mixPan@2",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC44",
+      "id": "mixPan@3",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC45",
+      "id": "mixPan@4",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC46",
+      "id": "mixPan@5",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC47",
+      "id": "mixPan@6",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "CC48",
+      "id": "mixPan@7",
+      "range": true,
+      "channel": 9
+    },
+    {
+      "key": "Note9",
+      "id": "mixTrk@0",
+      "channel": 9
+    },
+    {
+      "key": "Note10",
+      "id": "mixTrk@1",
+      "channel": 9
+    },
+    {
+      "key": "Note11",
+      "id": "mixTrk@2",
+      "channel": 9
+    },
+    {
+      "key": "Note12",
+      "id": "mixTrk@3",
+      "channel": 9
+    },
+    {
+      "key": "Note25",
+      "id": "mixTrk@4",
+      "channel": 9
+    },
+    {
+      "key": "Note26",
+      "id": "mixTrk@5",
+      "channel": 9
+    },
+    {
+      "key": "Note27",
+      "id": "mixTrk@6",
+      "channel": 9
+    },
+    {
+      "key": "Note28",
+      "id": "mixTrk@7",
+      "channel": 9
+    },
+    {
+      "key": "CC114",
+      "id": "cmd:prevTrack",
+      "channel": 9
+    },
+    {
+      "key": "CC115",
+      "id": "cmd:nextTrack",
+      "channel": 9
+    },
+    {
+      "key": "CC116",
+      "id": "cmd:mixBankLeft",
+      "channel": 9
+    },
+    {
+      "key": "CC117",
+      "id": "cmd:mixBankRight",
+      "channel": 9
+    }
+  ]
+}

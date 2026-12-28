@@ -43,55 +43,67 @@ struct Spec {
 };
 struct InstSpec {
     std::string_view name, note;  // button label; note name that plays it on a Chipdrum track (in its tooltip)
-    int count = 0;                // rows used (4 or 5)
+    int count = 0;                // rows used (5 or 6)
     std::array<Spec, KitWindow::kMaxRows> rows;
 };
+constexpr Spec kRel{"rel", "Release", 0, int(ymengine::kDrumRelMsMax), &DrumParams::rel};  // before Vol
 constexpr Spec kVol{"vol", "Vol", 0, 100, &DrumParams::vol};  // last row of every instrument
 constexpr std::array<InstSpec, ymengine::kDrumSlots> kInst = {{
-    {"Kick", "C", 5,
+    {"Kick", "C", 6,
      {{{"pitch", "Pitch", 25, 90, &DrumParams::a},
        {"sweep", "Sweep", 20, 300, &DrumParams::b},
        {"dec", "Decay", 4, 20, &DrumParams::dec},
        {"noise", "Noise", 0, 100, &DrumParams::noise},
+       kRel,
        kVol}}},
-    {"Snare", "C#", 4,
+    {"Snare", "C#", 5,
      {{{"body", "Body", 80, 400, &DrumParams::a},
        {"tone", "Tone", 0, 70, &DrumParams::b},
        {"dec", "Decay", 6, 30, &DrumParams::dec},
+       kRel,
        kVol}}},
-    {"Clap", "D", 4,
+    {"Clap", "D", 5,
      {{{"space", "Space", 6, 20, &DrumParams::a},
        {"color", "Color", 15, 80, &DrumParams::b},
        {"tail", "Tail", 10, 60, &DrumParams::dec},
+       kRel,
        kVol}}},
-    {"Hat", "D#", 4,
+    {"Hat", "D#", 5,
      {{{"metal", "Metal", 0, 100, &DrumParams::a},
        {"tune", "Tune", 60, 160, &DrumParams::b},
        {"dec", "Decay", 15, 120, &DrumParams::dec},
+       kRel,
        kVol}}},
-    {"Open Hat", "E", 4,
+    {"Open Hat", "E", 5,
      {{{"metal", "Metal", 0, 100, &DrumParams::a},
        {"tune", "Tune", 60, 160, &DrumParams::b},
        {"dec", "Decay", 3, 30, &DrumParams::dec},
+       kRel,
        kVol}}},
-    {"Closed Hat", "F", 4,
+    {"Closed Hat", "F", 5,
      {{{"metal", "Metal", 0, 100, &DrumParams::a},
        {"tune", "Tune", 60, 160, &DrumParams::b},
        {"dec", "Decay", 30, 250, &DrumParams::dec},
+       kRel,
        kVol}}},
-    {"Tom 1", "F#", 5,
+    {"Tom 1", "F#", 6,
      {{{"pitch", "Pitch", 60, 200, &DrumParams::a},
        {"sweep", "Sweep", 20, 150, &DrumParams::b},
        {"dec", "Decay", 4, 20, &DrumParams::dec},
        {"noise", "Noise", 0, 100, &DrumParams::noise},
+       kRel,
        kVol}}},
-    {"Tom 2", "G", 5,
+    {"Tom 2", "G", 6,
      {{{"pitch", "Pitch", 80, 260, &DrumParams::a},
        {"sweep", "Sweep", 20, 150, &DrumParams::b},
        {"dec", "Decay", 4, 20, &DrumParams::dec},
        {"noise", "Noise", 0, 100, &DrumParams::noise},
+       kRel,
        kVol}}},
 }};
+
+constexpr const char* kChokeTip =
+    "Choke: a Closed Hat hit lets the Open Hat still ringing go, over the Open Hat's release (a short fade without one)";
 
 // KITHELP: what each parameter sets.
 std::string_view help(std::string_view key) {
@@ -107,6 +119,9 @@ std::string_view help(std::string_view key) {
     if (key == "metal") return "Metallic content: high gives a ringing cymbal";
     if (key == "tune") return "Pitch of the metallic ring";
     if (key == "vol") return "Level of this drum in the kit";
+    if (key == "rel")
+        return "Release in ms: 0 plays the whole hit whatever the note; above 0, the hit rings while the note or the "
+               "step holds it, then fades out over this time";
     return {};
 }
 
@@ -174,7 +189,9 @@ void KitWindow::build() {
         body_.add(r.slider);
         body_.add(r.value);
     }
-    for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&sep_, &play_, &reset_, &bank_, &hint_, &name_})
+    choke_.setTip(kChokeTip);
+    for (gemui::Widget* w :
+         std::initializer_list<gemui::Widget*>{&choke_, &sep_, &play_, &reset_, &bank_, &hint_, &name_})
         body_.add(*w);    // OK and Cancel (Indus, 18/11/2026, point 9), outside the body, which is inert off a Chipdrum track.
     okCancel_.build(*this, "kit", "Cancel: put back the drum kit as it was when the window opened, then close it",
                     {},  // OK: the snapshot forgotten, the window closed (its onClose syncs the window buttons)
@@ -219,9 +236,18 @@ void KitWindow::wire() {
             return true;
         };
     }
+    choke_.onChange = [this](bool on) { setChoke(on); };
     play_.onClick = [this] { audition(); };
     reset_.onClick = [this] { resetInst(); };
     bank_.onClick = [this] { kitMenu(bank_); };
+}
+
+bool KitWindow::chokeOf(int k) noexcept {
+    return k == int(ymengine::DrumSlot::OpenHat) || k == int(ymengine::DrumSlot::ClosedHat);
+}
+void KitWindow::setChoke(bool on) {
+    if (m_.extras_.kit.choke == on) return;
+    editKit(true, [on](KitParams& kit) { kit.choke = on; });
 }
 
 // Audition: a command to the engine on the audio thread, which plays the instrument once.
@@ -342,6 +368,8 @@ void KitWindow::refresh() {
         if (m_.dragging_ != &r.slider) r.slider.setValue(v);
         if (!r.value.editing()) r.value.setText(std::to_string(v));
     }
+    choke_.setVisible(chokeOf(k));
+    choke_.setChecked(m_.extras_.kit.choke);
     name_.setText("Kit: " + kitLabel(m_.extras_.kit));
     layout();
 }
@@ -362,7 +390,7 @@ void KitWindow::layout() {
     const double bottomW = play_.naturalWidth() + reset_.naturalWidth() + bank_.naturalWidth() +
                            hint_.naturalWidth() + name_.naturalWidth() + 4 * kPad;
     const double rowW = kLabelW + kPad + kRangeW + kPad + kCols * gemui::Font::advance(16);
-    double contentW = std::max({instW, bottomW, rowW});
+    double contentW = std::max({instW, bottomW, rowW, choke_.naturalWidth()});
     if (!on) contentW = std::max(contentW, off_.naturalWidth());
 
     double y = oy + 32;  // under the frame (6) and the 26 px title bar
@@ -395,6 +423,11 @@ void KitWindow::layout() {
         r.slider.setBox({sx, y, x + contentW - valW - kPad - sx, 16});
         r.value.setBox({x + contentW - valW, y, valW, 16});
         y += 16;
+    }
+    if (chokeOf(inst())) {  // the choke of the hats, under their settings
+        y += kRowGap;
+        choke_.setBox({x, y, choke_.naturalWidth(), double(choke_.naturalHeight())});
+        y += choke_.naturalHeight();
     }
 
     // 2 px rule up to the edges of the window (margin 8px -8px), then the row of buttons.
@@ -432,7 +465,8 @@ std::optional<Rect> KitWindow::rectOf(std::string_view id) const {
     };
     const Named named[] = {{"kitOff", &off_},     {"kitBody", &body_}, {"kitPlay", &play_},
                            {"kitReset", &reset_}, {"kitBank", &bank_}, {"kitName", &name_},
-                           {"kitCancel", &okCancel_.cancelButton()}, {"kitOk", &okCancel_.okButton()}};
+                           {"kitCancel", &okCancel_.cancelButton()}, {"kitOk", &okCancel_.okButton()},
+                           {"kitChoke", &choke_}};
     for (const Named& n : named)
         if (id == n.id) return n.w->visible() ? std::optional<Rect>(n.w->bounds()) : std::nullopt;
     return std::nullopt;

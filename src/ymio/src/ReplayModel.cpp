@@ -74,6 +74,8 @@ bool ReplayModel::init(int song, bool onePass, int timers) noexcept {
         }
     }
     voices_ = {};
+    held_ = {};
+    heldMask_ = 0;
     cache_ = {};
     regs_ = {};
     phys13_ = 0;
@@ -294,6 +296,13 @@ void ReplayModel::touch(int ch) noexcept {
 
 void ReplayModel::voiceOff(int ch) noexcept {
     if (ch == drumCh_) drumCh_ = -1;
+    if ((heldMask_ >> ch) & 1) {  // the hit is over: the note it took the channel from plays on
+        heldMask_ = uint8_t(heldMask_ & ~(1 << ch));
+        voices_[size_t(ch)] = held_[size_t(ch)];
+        if (voices_[size_t(ch)].gen) voices_[size_t(ch)].fxStart = true;  // its timer starts again
+        touch(ch);
+        return;
+    }
     voices_[size_t(ch)].state = Off;
     applyChip(ch);
     envAfterEnd();
@@ -306,6 +315,7 @@ void ReplayModel::loadItem(bool first) noexcept {
     const int bpm = u16(at + 2);
     const int flags = u16(at + 4);
     if (flags & 2) cmdBpm_ = flags >> 8;  // after a jump back, the BPM rows' tempo before it
+    if (const int sp = (flags >> 3) & 31; sp) speed_ = sp;  // and in Ticks the speed of the Sxx before it
     if (bpm) cmdBpm_ = 0;
     entryBpm_ = bpm;
     if ((flags & 1) && !first) {  // NoteOff entry (songNoteOff): the notes released, the tracks at rest
@@ -437,6 +447,14 @@ void ReplayModel::trackStep(int t, const Fields& x, int32_t d) noexcept {
     // A Digidrum on the track's channel: the track gives up its step, its commands reach no voice (its Cxx leaves
     // the hit).
     const bool drum = t == drumCh_;
+    // The note the hit keeps: a tied step goes on with it, its GAT ending it; any other drops it.
+    if (drum && ((heldMask_ >> t) & 1)) {
+        if (x.note >= 0 || !x.tie) heldMask_ = uint8_t(heldMask_ & ~(1 << t));
+        else if (x.gat >= 0 && !late) {
+            L.gateOn = true;
+            L.gateAcc = stepAcc_ + gateTime(uint32_t(x.gat), d, sample16_);
+        }
+    }
     // laneSwitches(): a new lane starts with the vibrato and the table of the track.
     if (int(L.start) != L.last) {
         L.vibOff = L.modOff = false;
@@ -671,6 +689,7 @@ void ReplayModel::dmaStep(int k, const Fields& f, int32_t d) noexcept {
         L.tiedHold = false;
     }
     L.cutOn = false;
+    L.rtgOn = false;  // a step ends the RTG of the one before
     if (f.sync >= 0) sync_ = f.sync;
     // Dxx: the note, the tie or the release of the step at tick xx; its Cxx counts from the row.
     if (f.delay > 0 && (int32_t(f.delay) << 16) < d) {
@@ -686,6 +705,7 @@ void ReplayModel::dmaStep(int k, const Fields& f, int32_t d) noexcept {
         v.on = false;
         L.gateOn = false;
         L.tiedHold = false;
+        L.rtgOn = false;
     } else if (f.cut > 0 && (int32_t(f.cut) << 16) < d) {
         L.cutOn = true;
         L.cutAcc = stepAcc_ + (int32_t(f.cut) << 16) - sample16_;
@@ -719,6 +739,16 @@ void ReplayModel::dmaNote(int k, const Fields& f) noexcept {
     if (f.note >= 0) {
         L.ins = f.ins >= 0 ? f.ins : u16(size_t(dma_) + 10 + 2 * size_t(k));
         dmaAttack(k, f.note, f.vol);
+        // RTG: the note struck again every step / hits, at the volume table of its hits (the high nibble).
+        L.rtgOn = f.rtg > 0;
+        if (L.rtgOn) {
+            const int hits = std::min(f.rtg, 3) + 1;
+            L.rtgLeft = hits - 1;
+            L.rtgPeriod = std::max<int32_t>(1, stepDuration_ / hits);
+            L.rtgAcc = stepAcc_ + L.rtgPeriod - sample16_;
+            L.rtgNote = f.note;
+            L.rtgVol = f.vol;
+        }
         L.tiedHold = f.tie;
         L.gateOn = !f.tie;
         const uint32_t g = f.gat >= 0 ? uint32_t(f.gat) : u16(size_t(dma_) + 26 + 2 * size_t(k));
@@ -728,7 +758,7 @@ void ReplayModel::dmaNote(int k, const Fields& f) noexcept {
             L.gateOn = true;
             L.gateAcc = stepAcc_ + gateTime(uint32_t(f.gat), stepDuration_, sample16_);
         }
-        v.vol = u8(size_t(dma_) + 42 + 16 * size_t(k) + size_t(f.vol));
+        v.vol = u8(size_t(dma_) + 42 + 16 * size_t(k) + size_t(f.vol)) & 15;
     } else {
         L.tiedHold = false;
         dmaRelease(k);
@@ -745,7 +775,7 @@ void ReplayModel::dmaAttack(int k, int note, int vol) noexcept {
     v.pos = 0;
     v.frac = 0;
     v.step = u32(size_t(u16(v.snd + 10)) + 4 * size_t(note));
-    v.vol = u8(size_t(dma_) + 42 + 16 * size_t(k) + size_t(vol));
+    v.vol = u8(size_t(dma_) + 42 + 16 * size_t(k) + size_t(vol)) & 15;
 }
 // The release of a note: a looped sound stops, a sound without loop plays to its end.
 void ReplayModel::dmaRelease(int k) noexcept {
@@ -766,6 +796,7 @@ void ReplayModel::dmaMixTick(bool played) noexcept {
             v.on = false;
             L.gateOn = false;
             L.tiedHold = false;
+            L.rtgOn = false;  // 
         }
     }
     dmaAcc_ += u32(size_t(dma_) + 2);
@@ -842,7 +873,8 @@ void ReplayModel::drumHit(const Fields& f, int32_t d, int32_t whole) noexcept {
         return;
     }
     const size_t rec = size_t(drums_) + 2 + size_t(f.note) * kSyrDrumSize;
-    const int ch = u8(rec + 16) < 3 ? u8(rec + 16) : digiCh_;
+    // An Hxx on the hit's line wins over the sample's own channel.
+    const int ch = f.src <= 0 && u8(rec + 16) < 3 ? u8(rec + 16) : digiCh_;
     if (!drums_ || f.note >= u16(drums_) || !((timers_ >> ch) & 1)) return;  // no timer for the channel: no hit
     // Digidrum priority Note: the track of the channel holds a note in this row, which plays.
     if ((u8(51) & 1) && ((rowNotes_ >> ch) & 1)) return;
@@ -852,6 +884,14 @@ void ReplayModel::drumHit(const Fields& f, int32_t d, int32_t whole) noexcept {
     }
     echoRelease(ch, stepAcc_);
     Voice& v = voices_[size_t(ch)];
+    // A hit that takes the channel of a note held by a track keeps that note, given back at the hit's end; a hit
+    // after a hit keeps the note the first one took. In Ticks only.
+    if (u8(song_) == 0 && v.state == On && !v.echo && v.gen != kSyrGenDrum) {
+        held_[size_t(ch)] = v;
+        heldMask_ = uint8_t(heldMask_ | 1 << ch);
+    } else if (!(v.gen == kSyrGenDrum && v.state != Off)) {
+        heldMask_ = uint8_t(heldMask_ & ~(1 << ch));
+    }
     v = Voice{};
     v.state = On;
     v.age = ++stamp_;
@@ -1542,7 +1582,9 @@ void ReplayModel::frame(int ch) noexcept {
         ov = u8(rec + 8);
         if (++v.ornFrm >= u8(snd + 7)) {
             v.ornFrm = 0;
-            if (++v.ornPos >= len) v.ornPos = (v.flags & kSyrLoop) ? 0 : len - 1;
+            // The step's link (Syr.h): +1 step, 0 at a held last step, back to the loop point at the end of a looped
+            // table (its loop point, not its first step), as the routine follows it.
+            v.ornPos += int16_t(u16(rec)) / int(kSyrTableStep);
         }
         // A table of the bank: its pitch, PER and FIX in place of the sound's, at its own step (every
         // sound of a module with the bank has a table).
@@ -1684,8 +1726,11 @@ ymengine::RegisterFrame ReplayModel::played() noexcept {
             kind = 4, best = D.gateAcc;
         // The step of a DMA track that waits for its Dxx: before the next step (the routine plays it at
         // the end of the tick, or before that step is read: its voice is heard from the next buffer on).
-        for (int t = kSyrDmaTrack0; t < kSyrDmaTrack0 + kSyrDmaTracks; ++t)
-            if (const Lane& D = lanes_[size_t(t)]; D.dlyOn && D.dlyAcc <= 0 && D.dlyAcc < best) kind = 9, track = t, best = D.dlyAcc;
+        for (int t = kSyrDmaTrack0; t < kSyrDmaTrack0 + kSyrDmaTracks; ++t) {
+            const Lane& D = lanes_[size_t(t)];
+            if (D.dlyOn && D.dlyAcc <= 0 && D.dlyAcc < best) kind = 9, track = t, best = D.dlyAcc;
+            if (D.rtgOn && D.rtgAcc <= 0 && D.rtgAcc < best) kind = 10, track = t, best = D.rtgAcc;  // 
+        }
         // The repeats of the echo: after the sequencer's events of the same time. Their times, from
         // periods rounded down, come a little early where the engine's (rounded up to its samples) fall on the
         // step's: the sequencer's within kEchoTie after them go first.
@@ -1721,6 +1766,23 @@ ymengine::RegisterFrame ReplayModel::played() noexcept {
                 release(lastCh_, kSyrRelFade, uint32_t(-best));
                 touch(lastCh_);
             }
+            continue;
+        }
+        if (kind == 10) {  // a hit of RTG on a DMA track: the sound from its start, at the hits' volume
+            Lane& D = lanes_[size_t(track)];
+            const int k = track - kSyrDmaTrack0;
+            if (D.cutOn && D.cutAcc <= best) {  // (its Cxx came first: the voice is over)
+                D.rtgOn = false;
+                continue;
+            }
+            if (D.gateOn && D.gateAcc < best) {  // (its gate came first: released, then struck again)
+                D.gateOn = false;
+                dmaRelease(k);
+            }
+            dmaAttack(k, D.rtgNote, D.rtgVol);
+            dmaV_[size_t(k)].vol = u8(size_t(dma_) + 42 + 16 * size_t(k) + size_t(D.rtgVol)) >> 4;
+            if (--D.rtgLeft > 0) D.rtgAcc += D.rtgPeriod;
+            else D.rtgOn = false;
             continue;
         }
         if (kind == 9) {  // the step of a row delayed by Dxx, at its tick
@@ -1779,7 +1841,9 @@ ymengine::RegisterFrame ReplayModel::played() noexcept {
         } else if (kind == 2) {
             L.gateOn = false;
             L.arpNote = -1;  // 
-            if (v.state == On && !v.echo) {
+            if (track == drumCh_) {  // a hit on the channel: the note it keeps ends, the hit plays on
+                heldMask_ = uint8_t(heldMask_ & ~(1 << track));
+            } else if (v.state == On && !v.echo) {
                 release(track, kSyrRelFade, uint32_t(-best));
                 touch(track);
             }
@@ -1808,6 +1872,11 @@ ymengine::RegisterFrame ReplayModel::played() noexcept {
     // The VBL frames of the voices, A to C.
     for (int ch = 0; ch < 3; ++ch) {
         Voice& v = voices_[size_t(ch)];
+        if (((heldMask_ >> ch) & 1) && held_[size_t(ch)].vblOn) {  // the held note's table goes on
+            std::swap(v, held_[size_t(ch)]);
+            frame(ch);
+            std::swap(v, held_[size_t(ch)]);
+        }
         if (v.state != Off && v.vblOn) frame(ch);
         applyChip(ch);
     }

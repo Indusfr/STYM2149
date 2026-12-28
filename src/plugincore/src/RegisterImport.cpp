@@ -56,6 +56,7 @@
 #include "plugincore/Instruments.h"
 #include "plugincore/Mapping.h"
 #include "plugincore/SongCapture.h"
+#include "plugincore/YmTune.h"
 #include "ymcore/Ym2149.h"
 #include "ymengine/Dma.h"
 #include "ymengine/Pitch.h"
@@ -3381,6 +3382,7 @@ std::optional<RegisterTune> captureTune(const ymio::SndhFile& f, int subsong, ui
     RegisterTune t;
     t.title = f.info.title;
     t.author = f.info.composer;
+    t.artist = f.info.artist;  // (an SC68's SCAN)
     t.year = f.info.year;
     t.ripper = f.info.ripper;
     t.converter = f.info.converter;
@@ -4063,6 +4065,29 @@ std::optional<RegisterTune> registerTune(const ymio::SndhFile& f, int subsong, u
     return t;
 }
 
+uint32_t measureTuneLength(const YmTune& tune, int subsong, const std::atomic<bool>* cancel) {
+    if (const uint32_t known = tune.frames(subsong); known > 0 || !tune.sndh || !tune.measured) return known;
+    TuneMeasure& m = *tune.measured;
+    if (subsong < 1 || size_t(subsong) > m.state.size()) return 0;
+    const size_t i = size_t(subsong - 1);
+    if (m.state[i].load(std::memory_order_acquire) == TuneMeasure::NoLoop) return 0;
+    m.state[i].store(TuneMeasure::Measuring, std::memory_order_release);
+    const std::optional<RegisterTune> t = registerTune(*tune.sndh, subsong, sndhImportFrames(*tune.sndh, subsong), cancel);
+    if (cancel && cancel->load(std::memory_order_relaxed)) {
+        m.state[i].store(TuneMeasure::None, std::memory_order_release);  // measured again when asked again
+        return 0;
+    }
+    if (!t || t->loopFrame < 0 || t->frames.empty()) {
+        m.state[i].store(TuneMeasure::NoLoop, std::memory_order_release);
+        return 0;
+    }
+    const auto frames = uint32_t(t->frames.size());
+    m.loop[i].store(uint32_t(std::min<size_t>(size_t(t->loopFrame), t->frames.size() - 1)), std::memory_order_release);
+    m.frames[i].store(frames, std::memory_order_release);
+    m.state[i].store(TuneMeasure::Measured, std::memory_order_release);
+    return frames;
+}
+
 // The subsong's length in ticks from its tags (FRMS, or TIME × the tick rate), otherwise the default length; capped.
 uint32_t sndhImportFrames(const ymio::SndhFile& f, int subsong) {
     const uint32_t rate = uint32_t(std::max(1, f.tickRate(subsong)));
@@ -4471,9 +4496,11 @@ ChipStep chipStepOf(const Note& x, const Step& st, int d, bool octave, const Chi
     if (best < 0 || std::abs(semis) > ymengine::kOrnamentSemis) return out;
     return {semis, 0};
 }
-// A sound whose PER row may hold a chip vibrato: a table alone, no free vibrato on LFO 1.
+// A sound whose PER row may hold a chip vibrato: a table alone, no free vibrato on LFO 1. Not a SID whose square holds
+// the note (squareHold): its PER row moves the timer alone, and the engine plays a chip vibrato on the square (Indus,
+// 25/12/2026 19:18, STresSTeST's timer a few cents under the note, read as a vibrato, moved the square by 3).
 bool chipVibSound(const Sound& s) noexcept {
-    return s.loop.empty() && s.chain.empty() && !s.lfo.on && !s.table.empty();
+    return s.loop.empty() && s.chain.empty() && !s.lfo.on && !s.table.empty() && !s.squareHold;
 }
 // The PER row of a note in units of the vibrato (fixed, or doubled by octave), kNoUnit on the steps without tone; empty
 // where a step is not a whole number of units, or the row holds nothing to explain.
@@ -5040,6 +5067,7 @@ RegisterImportResult convert(const RegisterTune& t, const Chips& chips, std::vec
     r.title = t.title;
     r.tags.title = t.title;
     r.tags.composer = t.author;
+    r.tags.author = t.artist;
     r.tags.year = t.year;
     r.tags.ripper = t.ripper;
     r.tags.converter = t.converter;
@@ -5309,6 +5337,13 @@ RegisterImportResult convert(const RegisterTune& t, const Chips& chips, std::vec
         for (size_t cy = 1; cy <= chipCycles.size(); ++cy) chipCycles[cy - 1].free = running[cy] < synced[cy];
     }
     std::vector<int64_t> vibOrigin(size_t(voices), 0);
+    // The voices whose note goes on across the loop point: only theirs holds on from the end into the loop (a
+    // note ending right at the end, where nothing crosses the loop, rang one frame into it).
+    std::vector<bool> heldAtLoop(size_t(voices), false);
+    if (tl.loopFrame > 0)
+        for (const Note& x : notes)
+            if (x.start < tl.loopFrame && tl.loopFrame < x.end && x.voice >= 0 && x.voice < voices)
+                heldAtLoop[size_t(x.voice)] = true;
     for (size_t i = 0; i < notes.size(); ++i) {
         const Note& x = notes[i];
         const Note* next = i + 1 < notes.size() && notes[i + 1].voice == x.voice ? &notes[i + 1] : nullptr;
@@ -5352,7 +5387,7 @@ RegisterImportResult convert(const RegisterTune& t, const Chips& chips, std::vec
         // Held to the next step only when the next note attacks right at its start (which stops this one there);
         // otherwise GAT.
         // A note that plays on past the end of a tune that loops goes on into the loop: held.
-        const bool wraps = tl.loopFrame > 0 && rest == tl.len(last) && x.end >= tl.start.back();
+        const bool wraps = tl.loopFrame > 0 && rest == tl.len(last) && x.end >= tl.start.back() && heldAtLoop[size_t(x.voice)];
         const bool natural = rest == tl.len(last) && ((next && next->step == last + 1 && next->delay == 0) || wraps);
         // It sounds into the step where the next note attacks late (Dxx), up to that attack (its table holds the
         // silent frames before it): that step is the next note's, whose attack ends this one.
@@ -6433,12 +6468,23 @@ RegisterImportResult importRegisters(const RegisterTune& t, const RegisterGrid& 
             return std::any_of(notes.begin(), notes.end(),
                                [&](const Note& x) { return x.start < same && x.start < f && f < x.end; });
         };
+        // At the new loop no note may cross at all (Indus, 11/12/2026 18:00, Platoon's subsong 1, its loop
+        // moved from frame 32 to 128 while voice B's note from 120 went on to 136: its copy at the end, cut there,
+        // became another sound, and the second pass lost the noise of its last 8 frames).
+        auto crossedAny = [&](int f) {
+            return std::any_of(notes.begin(), notes.end(), [&](const Note& x) { return x.start < f && f < x.end; });
+        };
+        // Where every step within half the period has one crossing, the first that no held note of before the end
+        // crosses (alone).
         if (crossed(t.loopFrame)) {
             const int period = n - t.loopFrame;
+            bool clean = false;
+            for (const int f : tl.start)
+                if (f > t.loopFrame && f - t.loopFrame < period / 2 && f < n && !crossedAny(f)) clean = true;
             for (const int f : tl.start) {
                 if (f <= t.loopFrame) continue;
                 if (f - t.loopFrame >= period / 2 || f >= n) break;
-                if (crossed(f)) continue;
+                if (clean ? crossedAny(f) : crossed(f)) continue;
                 const size_t from = size_t(t.loopFrame), d = size_t(f - t.loopFrame);
                 RegisterTune u = t;
                 u.frames.insert(u.frames.end(), t.frames.begin() + std::ptrdiff_t(from),

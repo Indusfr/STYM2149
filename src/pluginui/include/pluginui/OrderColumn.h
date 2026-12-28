@@ -68,6 +68,11 @@ public:
     std::string tipAt(gemui::Point p) const override;
     int entryAt(gemui::Point p) const;  // -1: none
     int first = 0;                      // first entry shown
+    // Drag and drop of entries from another window: the place between two lines nearest p (0 to the Song's
+    // size), -1 outside the list or in Session; the bar that shows it.
+    int dropAt(gemui::Point p) const;
+    void showDrop(int at);
+    int drop = -1;
 
     // T2 (Indus, 25/11/2026 09:17): in Session, a small grid of the session in the list's place, the scenes
     // (the patterns created) one per line, a square per column of the Tracker: a click launches the clip (on a

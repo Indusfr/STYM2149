@@ -264,7 +264,14 @@ std::string replayTimersWhy(const ReplayNeeds& needs, uint8_t timers) {
     return {};
 }
 
-size_t replayRoutineSize(const ReplayBinOptions& o) noexcept {
+size_t replayRoutineSize(const ReplayBinOptions& o, std::span<const uint8_t> module) {
+    const ymio::StymreplTailorFn tailor = o.tailored ? ymio::stymreplTailor() : nullptr;
+    if (tailor && !module.empty()) {
+        const std::span<const uint8_t> first = ymio::symModule(module, ymio::isSym(module) ? int(module[6]) : -1);
+        const std::vector<uint8_t> code = tailor(module, replayMode(o), o.smc, o.poly || ymio::stymreplPolyFor(first),
+                                                 o.fx || ymio::stymreplFxFor(first), nullptr);
+        if (!code.empty()) return code.size();
+    }
     return ymio::stymrepl(replayMode(o), o.smc, o.poly, o.fx).size();
 }
 
@@ -293,6 +300,8 @@ ReplayBinFile exportReplayBin(const ParamValues& values, const NonParamState& ex
     info.poly = o.poly;
     info.fx = o.fx;
     info.timers = o.timers;
+    info.run = o.run;  // 
+    info.tailored = o.tailored;  // 
     ymio::ReplaySndhResult r = ymio::replayBin(m.bytes, info);
     if (r.data.empty()) {
         out.error = r.error;

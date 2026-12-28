@@ -1,0 +1,63 @@
+{
+  "format": 1,
+  "id": "akai-mpd218",
+  "name": "MPD218 (preset 1)",
+  "status": "documentation",
+  "vendor": "Akai",
+  "ports": {
+    "in": [
+      "MPD218"
+    ],
+    "out": [
+      "MPD218"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC3",
+      "id": "knob@0",
+      "range": true
+    },
+    {
+      "key": "CC9",
+      "id": "knob@1",
+      "range": true
+    },
+    {
+      "key": "CC12",
+      "id": "knob@2",
+      "range": true
+    },
+    {
+      "key": "CC13",
+      "id": "knob@3",
+      "range": true
+    },
+    {
+      "key": "CC14",
+      "id": "knob@4",
+      "range": true
+    },
+    {
+      "key": "CC15",
+      "id": "knob@5",
+      "range": true
+    }
+  ],
+  "grid": {
+    "rows": 4,
+    "cols": 4,
+    "channel": 10,
+    "notes": {
+      "first": 36,
+      "rowStep": 4
+    },
+    "colors": {
+      "off": 0,
+      "clip": 127,
+      "playing": 127,
+      "queued": 127,
+      "stopping": 127
+    }
+  }
+}

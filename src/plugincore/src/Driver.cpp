@@ -405,8 +405,9 @@ void Driver::prepare(const Setup& setup, const ParamValues& values, const Snapsh
     latency_.store(slot_->engine.latencySamples());
     prepared_.store(true, std::memory_order_release);
     // YM Player: new chip with the new settings, which resumes the current playback (audio thread stopped).
-    ymRenderKey_ = playerKey(values);  // its chain locked on machine 1
-    ymRender_ = engineConfig(ymRenderKey_, values, setup_.sampleRate, 0).render;
+    const ParamValues pv = playerValues(values);  // the Player view's Computer
+    ymRenderKey_ = playerKey(pv);  // its chain locked on machine 1
+    ymRender_ = engineConfig(ymRenderKey_, pv, setup_.sampleRate, 0).render;
     ymRender_.side = true;  // the stereo width
     // A playback posted while the audio was stopped, taken as takeYm() does: a new chip resumes the current playback,
     // a new tune starts its counters again.
@@ -472,15 +473,25 @@ void Driver::publish(const Snapshot& snapshot) {
     snapshots_.post(std::make_unique<Snapshot>(*latest_));
 }
 
+ParamValues Driver::playerValues(const ParamValues& values) const noexcept {
+    ParamValues v = values;
+    if (const int c = ymComputer_.load(std::memory_order_relaxed); c >= 0) {
+        v[size_t(paramIndex(Global::Computer))] = float(std::clamp(c, 0, 1));
+        clockFollowsComputer(v, 0);  // its Chip clock follows, as the menu's
+    }
+    return v;
+}
+
 void Driver::service(const ParamValues& values) {
     snapshots_.collect();
     built_.collect();
     ymBox_.collect();
     if (prepared()) {
         // YM Player: chain, resampling or rate changed → new chip that resumes playback.
-        const ConfigKey key = playerKey(values);  // its chain locked on machine 1
+        const ParamValues pv = playerValues(values);  // the Player view's Computer
+        const ConfigKey key = playerKey(pv);  // its chain locked on machine 1
         ymRenderKey_ = key;
-        ymRender_ = engineConfig(key, values, setup_.sampleRate, 0).render;
+        ymRender_ = engineConfig(key, pv, setup_.sampleRate, 0).render;
         ymRender_.side = true;
         if (ymTune_ && (key.chain != ymKey_.chain || key.resampling != ymKey_.resampling || key.mix != ymKey_.mix ||
                        setup_.sampleRate != ymRate_))
@@ -1067,7 +1078,7 @@ bool Driver::controlChange(ParamValues& values, int cc, int v, int channel, uint
         // The 16 tracks of the prototype (value / 8); in 32, 48 and 64 ch, value × tracks / 128.
         nv = float(v * (studioMode(voiceMode(values)) ? studioTracks(voiceMode(values)) : 16) / 128 + 1);
         break;
-    case 7: index = paramIndex(Global::Master), nv = float(jsRound(double(v) / 127.0 * 100.0)); break;
+    case 7: index = paramIndex(Global::Output), nv = float(jsRound(double(v) / 127.0 * 100.0)); break;
     default: return false;  // the others are not assigned
     }
 
@@ -1088,6 +1099,9 @@ void Driver::midi(ParamValues& values, const MidiEvent& e, uint32_t at, const Ou
                   ParamListener* listener) noexcept {
     switch (e.command) {  // interface commands
     case UiCommand::None: break;
+    // Made a MIDI event by the processor before the block: one reaching here unconverted has no bytes and is
+    // dropped below (review of 17/12/2026).
+    case UiCommand::ControllerMidi: break;
     case UiCommand::SeqPlay:  // data[2] bit 0: from the Song entry data[0] | data[1] << 8; bit 1: from
                               // where the Song stopped; bits 2-3: bars of count-in
         queue(at, e.data[2] & 1 ? qSeqPlayFrom : qSeqPlay, -1, e.data[2] >> 1 & 1, e.data[2] >> 2 & 3,
@@ -1137,7 +1151,8 @@ void Driver::midi(ParamValues& values, const MidiEvent& e, uint32_t at, const Ou
     case UiCommand::DrumPad: {  // a grid's pad: through the Velocity curve, as a pad of the Drum pads channel
         const int pad = std::min<int>(e.data[0], ymengine::kDrumPads - 1);
         if (e.data[1] == 0) queue(at, qPadOff, -1, pad, 0, 0);
-        else if (action_ == Action::None) queue(at, qPadOn, -1, pad, curvedVelocity(values, e.data[1] & 0x7f), 0);
+        else if (action_ == Action::None && !playerShown())
+            queue(at, qPadOn, -1, pad, curvedVelocity(values, e.data[1] & 0x7f), 0);
         return;
     }
     case UiCommand::Session: {  // bit 7 of the third byte: launched with Alt
@@ -1164,6 +1179,9 @@ void Driver::midi(ParamValues& values, const MidiEvent& e, uint32_t at, const Ou
     const int ch = st & 0x0f;
     const int d1 = e.size > 1 ? e.data[1] & 0x7f : 0;
     const int d2 = e.size > 2 ? e.data[2] & 0x7f : 0;
+    // The Player view: the keys play nothing, the main window's sound not being shown (Indus, 27/12/2026);
+    // their releases still end the notes held when the view came.
+    if ((st & 0xf0) == 0x90 && d2 > 0 && playerShown()) return;
     // Velocity of a controller's note-on and its pressure through their curves; the on-screen keyboard plays
     // as it is.
     const int vel = e.screen ? d2 : curvedVelocity(values, d2);
@@ -1319,6 +1337,8 @@ void Driver::midi(ParamValues& values, const MidiEvent& e, uint32_t at, const Ou
 // on a new chip (output settings changed), which takeYm() resumes where the old one is; otherwise a new playback
 // from the start, with a new serial.
 void Driver::postYm(bool continues, uint32_t fade, bool keepFade) {
+    ymSync();     // a switch to the title queued taken first
+    ymUnqueue();  // which another post makes stale
     auto slot = std::make_unique<YmSlot>();
     slot->serial = continues ? ymSerial_ : ++ymSerial_;
     slot->continues = continues;
@@ -1354,14 +1374,28 @@ void Driver::postYm(bool continues, uint32_t fade, bool keepFade) {
 std::unique_ptr<OfflineRender> Driver::projectRender() const {
     const PlayerProject& p = *ymProject_;
     const auto source = p.song ? OfflineRender::Source::Song : OfflineRender::Source::Pattern;
-    if (!ymPlayerApp_) return std::make_unique<OfflineRender>(source, setup_.sampleRate, p.values, p.extras);
+    // Without its own Soft Clip: the host applies it after its Output (review; ymSoftClips).
+    if (!ymPlayerApp_) {
+        auto r = std::make_unique<OfflineRender>(source, setup_.sampleRate, p.values, p.extras);
+        r->setSoftClip(false);
+        return r;
+    }
     // The STYM2149 Player: Timer MFP, Quantize to VBL On.
     // The copy of the state on the heap: it weighs over 200 KB, too much for a 1 MB stack (MSVC).
     ParamValues values = p.values;
     const auto extras = std::make_unique<NonParamState>(p.extras);
     values[size_t(paramIndex(Global::Timer))] = 0;
     extras->global.quantizeVbl = true;
-    return std::make_unique<OfflineRender>(source, setup_.sampleRate, values, *extras);
+    auto r = std::make_unique<OfflineRender>(source, setup_.sampleRate, values, *extras);
+    r->setSoftClip(false);
+    return r;
+}
+
+// Audio thread: the project played by the YM Player asks for the Soft Clip (16 to 64 ch, its Soft clip on), which
+// the host applies after its Output (review); a tune never.
+bool Driver::ymSoftClips() const noexcept {
+    const OfflineRender* r = ymSlot_ ? ymSlot_->project.get() : nullptr;
+    return r && r->softClips();
 }
 
 uint32_t Driver::takeFade() noexcept {
@@ -1372,7 +1406,62 @@ uint32_t Driver::takeFade() noexcept {
     return fade;
 }
 
+// Message thread: the next title, built now, to play at the end of the tune heard without a gap (No fade,
+// without Loop); dropped by any other post (a load, a seek, a new speed: the view queues it again).
+void Driver::ymQueue(std::shared_ptr<const YmTune> tune, int subsong) {
+    ymSync();
+    ymUnqueue();
+    if (!tune || !ymTune_) return;
+    auto slot = std::make_unique<YmSlot>();
+    slot->serial = ymSerial_ + 1;
+    slot->post = ymPosted_ + 1;
+    slot->playback = std::make_unique<YmPlayback>(tune, subsong, ymRender_, nullptr, ymInnerSpeed(), ymVblMilli());
+    ymQueuedStream_ = slot->playback->stream();
+    ymQueuedTune_ = std::move(tune);
+    ymQueuedSub_ = subsong;
+    ymNextBox_.post(std::move(slot));
+}
+
+void Driver::ymUnqueue() noexcept {
+    YmSlot* s = ymNextBox_.take();
+    if (!s && ymQueuedTune_) {
+        // Taken by the audio thread since the last ymSync (review of 24/12/2026, B4): it plays, so it is the tune
+        // loaded; its switch counted as seen, whether the audio thread has counted it yet or not.
+        adoptQueued();
+        ++ymSwitchesSeen_;
+        return;
+    }
+    delete s;  // not taken: the audio thread has not switched to it
+    ymQueuedTune_ = nullptr;
+    ymQueuedStream_ = nullptr;
+}
+
+// Message thread: the audio thread switched to the title queued: it becomes the tune loaded, at its start.
+bool Driver::ymSync() {
+    const uint32_t n = ymSwitches_.load(std::memory_order_acquire);
+    if (n == ymSwitchesSeen_) return false;
+    ymSwitchesSeen_ = n;
+    if (!ymQueuedTune_) return false;
+    adoptQueued();
+    return true;
+}
+
+void Driver::adoptQueued() noexcept {
+    ymProject_ = nullptr;
+    ymTune_ = std::move(ymQueuedTune_);
+    ymSubsong_ = ymQueuedSub_;
+    ymStream_ = std::move(ymQueuedStream_);
+    ymSerial_ = ymSerial_ + 1;
+    ++ymPosted_;
+    ymLastPost_ = {};
+    ymTarget_ = 0;
+    ymKey_ = ymRenderKey_;
+    ymRate_ = setup_.sampleRate;
+}
+
 void Driver::ymLoad(std::shared_ptr<const YmTune> tune) {
+    ymSync();
+    ymUnqueue();
     const uint32_t fade = takeFade();
     ymOn_.store(false, std::memory_order_release);
     ymFailed_.store(false, std::memory_order_relaxed);
@@ -1385,6 +1474,8 @@ void Driver::ymLoad(std::shared_ptr<const YmTune> tune) {
 }
 
 void Driver::ymLoadProject(std::shared_ptr<const PlayerProject> project) {
+    ymSync();
+    ymUnqueue();
     const uint32_t fade = takeFade();
     ymOn_.store(false, std::memory_order_release);
     ymFailed_.store(false, std::memory_order_relaxed);
@@ -1459,12 +1550,16 @@ void Driver::ymRewind() {
     if (!ymTune_ && !ymProject_) return;
     ymFailed_.store(false, std::memory_order_relaxed);
     ymEnded_.store(false, std::memory_order_relaxed);
-    ymFadeReset_.store(true, std::memory_order_release);
-    postYm(false);
+    // a fade in asked for (Begin at the end of a fade out) is taken by the new start instead.
+    if (ymFadeInReq_.load(std::memory_order_acquire) == 0) ymFadeReset_.store(true, std::memory_order_release);
+    // With the playlist's cross-fade: the start over the playback heard.
+    postYm(false, takeFade());
     ymPlay(true);
 }
 
 void Driver::ymSubsong(int subsong) {
+    ymSync();
+    ymUnqueue();
     if (!ymTune_) return;
     ymSubsong_ = std::clamp(subsong, 1, ymTune_->subsongs());
     ymFailed_.store(false, std::memory_order_relaxed);
@@ -1501,6 +1596,16 @@ void Driver::ymSeek(uint64_t frame) {
     ymBox_.post(std::move(slot));
 }
 
+void Driver::ymLocate(uint32_t frame, int entry, int step, int pass) {
+    if (!ymProject_) return;
+    ymLocateBase_.store(frame, std::memory_order_relaxed);
+    ymLocate_.store(uint64_t(1) << 63 | uint64_t(std::clamp(pass, 0, 255)) << 48 |
+                        uint64_t(std::clamp(entry, 0, 65535)) << 24 | uint64_t(std::clamp(step, 0, 0xffffff)),
+                    std::memory_order_release);
+    ymFadeReset_.store(true, std::memory_order_release);
+    ymPlay(true);
+}
+
 uint64_t Driver::ymFramesPlayed() const noexcept {
     return ymReached_.load(std::memory_order_acquire) != ymPosted_ ? ymTarget_
                                                                    : ymFrames_.load(std::memory_order_relaxed);
@@ -1526,6 +1631,8 @@ void Driver::ymSkip(int d, std::span<const uint32_t> starts) {
 }
 
 void Driver::ymClose() {
+    ymSync();
+    ymUnqueue();
     ymOn_.store(false, std::memory_order_release);
     ymEnded_.store(false, std::memory_order_relaxed);
     ymTune_ = nullptr;
@@ -1595,6 +1702,11 @@ void Driver::takeYm() noexcept {
     if (!ymBox_.canRetire(2)) return;
     YmSlot* s = ymBox_.take();
     if (!s) return;
+    adoptYm(s);
+}
+
+// Audio thread: slot s, taken, becomes the current playback (the one before handed back to the message thread).
+void Driver::adoptYm(YmSlot* s) noexcept {
     beginYm(*s);
     ymPassStart_ = ymPassBase_ = 0;
     ymProjTune_ = 0;
@@ -1639,11 +1751,11 @@ void Driver::takeYm() noexcept {
     ymBass_ = ymTreble_ = INT32_MIN;
 }
 
-// Output of the tune instead of the engine's: mono, output law of the engine in 3 channels (gain3 × volume × 1.2,
-// tanh saturation according to the setting), like the YM Player output of the prototype (tanh(Σ × master × 1.2)).
+// Output of the tune instead of the engine's: output law of the engine in 3 channels, linear: the Master at
+// 100 % makes the three channels at their highest level full scale, as on a real ST; the Soft Clip at the very end.
 double Driver::tuneGain(const ParamValues& values) const noexcept {
-    // The player outputs mixing-table units / 32768: × 32768 / kMixTable[31] makes one channel at its highest level 1.
-    return 32768.0 / double(ymcore::tables::kMixTable[31]) * globalFor(values).master * 1.2;
+    // The player outputs mixing-table units / 32768: × 32768 / its top makes the three channels at 31 equal to 1.
+    return 32768.0 / double(ymcore::tables::kMixTable[32 * 32 * 32 - 1]) * globalFor(values).master;
 }
 
 // Audio thread, after the engine's render: the YM Player's sound, when a tune or project plays, replaces the main
@@ -1684,17 +1796,18 @@ void Driver::renderYm(const ParamValues& values, const Outputs& out, uint32_t n)
             heard = true;
         }
     }
-    // Volume: on what the player plays, ramped from the last block's.
-    const float target = ymVolume_.load(std::memory_order_relaxed);
-    if (heard && out.left && n > 0 && (target != 1.0f || ymGain_ != 1.0f)) {
+    // Normalize: the title's gain, gliding to a new one over about 0.3 s (a title just measured).
+    const float norm = ymNormalize_.load(std::memory_order_relaxed);
+    if (heard && out.left && n > 0 && (norm != 1.0f || ymNormGain_ != 1.0f)) {
         float* right = out.right && out.right != out.left ? out.right : nullptr;
+        const float k = 1.0f - std::exp(-1.0f / (0.1f * float(std::max<uint32_t>(setup_.sampleRate, 8000))));
         for (uint32_t i = 0; i < n; ++i) {
-            const float g = ymGain_ + (target - ymGain_) * float(i + 1) / float(n);
-            out.left[i] *= g;
-            if (right) right[i] *= g;
+            ymNormGain_ += (norm - ymNormGain_) * k;
+            out.left[i] *= ymNormGain_;
+            if (right) right[i] *= ymNormGain_;
         }
+        if (std::fabs(ymNormGain_ - norm) < 1e-4f * norm) ymNormGain_ = norm;
     }
-    ymGain_ = target;
     // Fade out/in: a linear gain after the volume.
     if (ymFadeReset_.exchange(false, std::memory_order_acq_rel)) {
         ymEnv_ = 1.0f;
@@ -1711,6 +1824,26 @@ void Driver::renderYm(const ParamValues& values, const Outputs& out, uint32_t n)
         }
         if (ymEnv_ >= 1.0f && ymEnvStep_ > 0) ymEnvStep_ = 0.0f;
     }
+    // The volume and the speaker come after the oscilloscope and the meters have taken the sound (finishYm).
+    ymHeard_ = heard;
+}
+
+// After the oscilloscope, the spectrum and the meters (Indus, 19/12/2026 10:40, « seul le son doit être
+// coupé »): the Player's Volume and Mute, then the speaker of a monitor, on the sound only; they show the title at its
+// level whatever the volume.
+void Driver::finishYm(const ymengine::Outputs& out, uint32_t n) noexcept {
+    const bool heard = std::exchange(ymHeard_, false);
+    // Volume: on what the player plays, ramped from the last block's.
+    const float target = ymVolume_.load(std::memory_order_relaxed);
+    if (heard && out.left && n > 0 && (target != 1.0f || ymGain_ != 1.0f)) {
+        float* right = out.right && out.right != out.left ? out.right : nullptr;
+        for (uint32_t i = 0; i < n; ++i) {
+            const float g = ymGain_ + (target - ymGain_) * float(i + 1) / float(n);
+            out.left[i] *= g;
+            if (right) right[i] *= g;
+        }
+    }
+    ymGain_ = target;
     // Speaker of a monitor, after the volume: louder, its amplifier saturates more.
     if (heard)
         monitor_.process(MonitorSpeaker::Model(ymMonitor_.load(std::memory_order_relaxed)), out.left, out.right, n);
@@ -1792,8 +1925,11 @@ void Driver::renderYmFade(const ParamValues& values, const Outputs& out, uint32_
         if (out.click) std::fill(out.click, out.click + n, 0.0f);
     }
     YmSlot& f = *ymFade_;
+    // Normalize (review, N1): the title fading out keeps its own gain, the one reached when the fade began;
+    // the whole output is brought to the new title's after this, so the old one is weighted by their ratio.
+    if (ymFadePos_ == 0) ymFadeNorm_ = ymNormGain_;
+    const float keep = ymFadeNorm_ / std::max(ymNormGain_, 1e-3f);
     const double gain = tuneGain(values);
-    const bool clip = globalFor(values).softClip;
     const bool loop = ymLoop_.load(std::memory_order_relaxed);
     constexpr double kQuarter = 1.5707963267948966;  // π / 2
     for (uint32_t done = 0; done < n;) {
@@ -1811,8 +1947,8 @@ void Driver::renderYmFade(const ParamValues& values, const Outputs& out, uint32_
             if (k > 0) p->render(fl, fr, k, offline_);  // stereo
             std::fill(fr + k, fr + m, 0.0f);
             for (uint32_t i = 0; i < m; ++i) {
-                fl[i] = float(clip ? std::tanh(double(fl[i]) * gain) : double(fl[i]) * gain);
-                fr[i] = float(clip ? std::tanh(double(fr[i]) * gain) : double(fr[i]) * gain);
+                fl[i] = float(double(fl[i]) * gain);
+                fr[i] = float(double(fr[i]) * gain);
             }
         } else if (OfflineRender* r = f.project.get()) {
             for (uint32_t got = 0; got < m;) {
@@ -1827,11 +1963,12 @@ void Driver::renderYmFade(const ParamValues& values, const Outputs& out, uint32_
         for (uint32_t i = 0; i < m; ++i) {
             const double t = std::min(1.0, double(ymFadePos_ + done + i) / double(std::max<uint32_t>(ymFadeLen_, 1)));
             const float in = float(std::sin(t * kQuarter)), away = float(std::cos(t * kQuarter));
+            const float a = away * keep;
             if (right == out.left) {
-                out.left[done + i] = out.left[done + i] * in + (fl[i] + fr[i]) * 0.5f * away;
+                out.left[done + i] = out.left[done + i] * in + (fl[i] + fr[i]) * 0.5f * a;
             } else {
-                out.left[done + i] = out.left[done + i] * in + fl[i] * away;
-                right[done + i] = right[done + i] * in + fr[i] * away;
+                out.left[done + i] = out.left[done + i] * in + fl[i] * a;
+                right[done + i] = right[done + i] * in + fr[i] * a;
             }
         }
         done += m;
@@ -1925,15 +2062,11 @@ bool Driver::renderYmCurrent(const ParamValues& values, const Outputs& out, uint
         std::copy(p->scopes()[c].begin(), p->scopes()[c].end(), pm.scope[c].begin());
     pm.scopePos = p->scopePos();
     pm.scopes = true;
-    const GlobalParams g = globalFor(values);
     const double gain = tuneGain(values);
     pm.dmaGain = float(gain);
     for (float* c : {out.left, right}) {
         if (!c) continue;
-        if (g.softClip)
-            for (uint32_t i = 0; i < n; ++i) c[i] = float(std::tanh(double(c[i]) * gain));
-        else
-            for (uint32_t i = 0; i < n; ++i) c[i] = float(double(c[i]) * gain);
+        for (uint32_t i = 0; i < n; ++i) c[i] = float(double(c[i]) * gain);  // linear
     }
     for (float* t : out.track)
         if (t) std::fill(t, t + n, 0.0f);
@@ -1951,10 +2084,37 @@ bool Driver::renderYmCurrent(const ParamValues& values, const Outputs& out, uint
     if (p->finished()) {
         ymFailed_.store(true, std::memory_order_relaxed);
         ymOn_.store(false, std::memory_order_release);
+    } else if (ended && switchYm(values, out, m, n)) {
+        // The next title queued (Indus, 24/12/2026 09:26, point 1: No fade without a gap): it plays from
+        // the sample after this one's last, in the same block.
     } else if (ended) {
         ymEnded_.store(true, std::memory_order_release);
         ymOn_.store(false, std::memory_order_release);
     }
+    return true;
+}
+
+// Audio thread: at the end of the tune heard, after its `m` samples of the block's `n`, the playback queued by
+// ymQueue becomes the current one and renders the rest of the block; false when none is queued (or the retired queue
+// is full), and the tune ends as before.
+bool Driver::switchYm(const ParamValues& values, const Outputs& out, uint32_t m, uint32_t n) noexcept {
+    if (ymSwitching_ || !ymBox_.canRetire(2)) return false;
+    YmSlot* s = ymNextBox_.take();
+    if (!s) return false;
+    adoptYm(s);
+    ymSwitches_.fetch_add(1, std::memory_order_acq_rel);
+    if (m >= n) return true;
+    Outputs o = out;
+    o.left = out.left ? out.left + m : nullptr;
+    o.right = out.right ? out.right + m : nullptr;
+    for (float*& c : o.track)
+        if (c) c += m;
+    for (float*& c : o.chip)
+        if (c) c += m;
+    if (o.click) o.click += m;
+    ymSwitching_ = true;  // one switch per block
+    renderYmCurrent(values, o, n - m);
+    ymSwitching_ = false;
     return true;
 }
 
@@ -1973,6 +2133,13 @@ bool Driver::renderYmProject(OfflineRender& r, const Outputs& out, uint32_t n) n
         ymPassStart_ = r.position();
         ymProjTune_ = 0;
         ymPassBase_ = uint64_t(ymSkipBase_.load(std::memory_order_relaxed)) * r.sampleRate() / 50;
+    }
+    // The position slider: from the step of the entry its mark gives, the position counted from its frame.
+    if (const uint64_t l = ymLocate_.exchange(0, std::memory_order_acq_rel); l >> 63 && r.songEntries() > 0) {
+        r.songLocate(int(l >> 24 & 0xffff), int(l & 0xffffff), int(l >> 48 & 0xff));
+        ymPassStart_ = r.position();
+        ymProjTune_ = 0;
+        ymPassBase_ = uint64_t(ymLocateBase_.load(std::memory_order_relaxed)) * r.sampleRate() / 50;
     }
     float* right = out.right ? out.right : out.left;
     uint32_t done = 0;
@@ -2195,6 +2362,7 @@ void Driver::renderYmApart(const ParamValues& values, const ymengine::Outputs& o
     // stay the project's (Indus, 27/11/2026 04:04).
     playerQuiet_ = playerMeters_;
     renderYm(values, out, n);
+    finishYm(out, n);
     playerMeters_ = playerQuiet_;
 }
 

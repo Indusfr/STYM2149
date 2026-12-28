@@ -18,6 +18,8 @@ stym2149-player-cli - play, list or export Atari ST music without the STYM2149 P
 
 **stym2149-player-cli** **\-\-list** *FILE*...
 
+**stym2149-player-cli** **\-\-playlist-out** *OUT.m3u* *FILE*... [*options*]
+
 **"STYM2149 Player"** **\-\-play** | **\-\-export** *OUT* | **\-\-list** *FILE*... [*options*]  (Linux, macOS)
 
 # DESCRIPTION
@@ -30,7 +32,8 @@ On Linux and macOS, the STYM2149 Player application given the same options does 
 Files given without **\-\-play**, **\-\-list** or **\-\-export** open the window with them.
 
 *FILE* is any file the Player plays: a YM dump (YM2 to YM6, YMT), an SNDH, an SC68 file, a maxYMiser, YM-Tracker,
-TTrak or Arkos Tracker song, an XM, MOD, S3M or OKT module, a STYM2149 project, or a playlist (**.m3u**, **.m3u8**:
+TTrak or Arkos Tracker song, an XM, MOD, S3M or OKT module, a Replay BIN or a .SYR module of STYM2149, a STYM2149
+project, or a playlist (**.m3u**, **.m3u8**:
 one path per line, relative to the list's folder, **#** for comments).
 
 # ACTIONS
@@ -43,7 +46,16 @@ one path per line, relative to the list's folder, **#** for comments).
     files, into the folder *OUT*, each file named as the Player's Record all names it.
 
 **\-\-list**
-:   Show each file's format, title, author, subsongs, lengths and replay rate.
+:   Show each file's format, title, author, subsongs, lengths and replay rate. Several titles (a playlist) are
+    numbered, then counted with their total length (a pass of each subsong played; a project's length the one its
+    file holds, else measured).
+
+**\-\-no-length**
+:   With **\-\-list**, measure no project: one saved without its length counts as of unknown length.
+
+**\-\-playlist-out** *OUT*
+:   Write the list (the files and playlists given, **\-\-shuffle** and **\-\-start** applied) into the playlist *OUT*,
+    as the Player's Save playlist writes it, each title by its full path; nothing is played.
 
 **\-\-help**, **-h**
 :   Show the options.
@@ -61,6 +73,12 @@ one path per line, relative to the list's folder, **#** for comments).
 
 **\-\-forever**
 :   Play the list again and again until Ctrl+C (**\-\-play** only).
+
+**\-\-shuffle**
+:   The titles in a random order, each once a round; with **\-\-forever**, drawn again each round.
+
+**\-\-start** *N*
+:   The list from its title *N* (1 for the first, the playlists opened); with **\-\-shuffle**, that title first.
 
 **\-\-speed** *P*
 :   The speed of a tune in percent, the pitch kept (25 to 400; 100). A project plays at its tempo.

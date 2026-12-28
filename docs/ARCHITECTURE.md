@@ -205,13 +205,15 @@ linear) or `Float` with a custom range (geometric for `envPeriod`).
 
 `encodeState` / `decodeState` (`State.cpp:603`, `:832`); the full field layout is documented at the top of
 `State.h`, and field by field in `docs/FILE_FORMAT.md`. Little-endian: `"STYM"`, `u16` version
-(`kStateVersion = 1`), `u16` flags (bits 0-3: `StateKind`, 0 for the host's state), then chunks
-`fourcc, u32 length, body`, written in this order:
+(`kStateVersion = 1`), `u16` flags (bits 0-3: `StateKind`, 0 for the host's state; bit 4: packed),
+then chunks `fourcc, u32 length, body`, written in this order. Since the chunks are packed with deflate
+(`assets::deflate`, read by `assets::inflate`; `unpackState` gives them back) after a u32 of their unpacked size,
+and `PARM`, `TRKX` and the `INST` entries hold only what differs from a new project:
 
 | Chunk | Written | Content |
 |---|---|---|
-| `PARM` | always | Count, then per parameter its ID string and `f32` value: state is matched by ID, not index |
-| `TRKX` | always | Per-track non-parameter fields (ornament, arpeggio, Digidrum pad and the Digidrum of each pad, DMA slot…), each track with its own length |
+| `PARM` | always | Count, then per parameter that differs from its default its ID string and `f32` value: state is matched by ID, not index |
+| `TRKX` | always | Per-track non-parameter fields (ornament, arpeggio, Digidrum pad and the Digidrum of each pad, DMA slot…), only the tracks that differ from a new project's, each with its number and its own length |
 | `GLBX` | always | Global non-parameter fields |
 | `KIT ` | always | Chipdrum kit, 8 × 5 `f64` |
 | `DIGI` | always | Digidrum samples, 4-bit values packed two per byte |

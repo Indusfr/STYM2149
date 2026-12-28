@@ -24,8 +24,19 @@ The reference implementation is `src/plugincore/src/State.cpp` (`encodeState`, `
 |-------:|-----------|--------------------------------------------------------------------------|
 |      0 | 4 × u8    | Magic `"STYM"` (`53 54 59 4D`)                                           |
 |      4 | u16       | Format version: 1                                                        |
-|      6 | u16       | Flags. Bits 0 to 3: kind of the content (below). Bits 4 to 15: reserved, 0 |
-|      8 | chunks    | Chunks until the end of the file                                         |
+|      6 | u16       | Flags. Bits 0 to 3: kind of the content (below). Bit 4: packed. Bits 5 to 15: reserved, 0 |
+|      8 | chunks    | Chunks until the end of the file; when packed, see below                 |
+
+**Packed** (bit 4 set, written by every save, Indus, 14/12/2026: « Les fichiers sont beaucoup trop gros
+pour un ST et les faire tenir sur des disquettes 3,5" »): at offset 8, a u32 gives the size of the chunks unpacked,
+then a raw deflate stream (RFC 1951, no zlib or gzip header) holds them. A reader unpacks the stream, checks that it
+gives exactly that size, then reads the chunks as below. The stream uses only the standard deflate blocks, so a
+68000 inflater reads it. A reader also accepts the chunks unpacked (bit 4 clear).
+
+Saved compact as well: `PARM` holds only the parameters that differ from their default, `TRKX` only the
+tracks whose settings differ from a new project's, and each `INST` entry only the patch settings that differ from a
+new track's. The demo songs fell from 99-280 KB to 4-93 KB (Red Quartz: 119 547 to 12 397 bytes), a new project to
+under 1 KB.
 
 Kind of the content (bits 0 to 3 of the flags):
 
@@ -34,7 +45,7 @@ Kind of the content (bits 0 to 3 of the flags):
 |     0 | Host state, or a project file | `.stym`    | all of them (below); a project file has no `RECD` or `RSYN` |
 |     0 | Configuration (standalone)    | `.stymcfg` | the host state, `RECD` and `RSYN` included        |
 |     1 | Pattern                       | `.stympat` | `PATN`, with the pattern alone as pattern 0       |
-|     2 | Song                          | `.stymsng` | `INFO` (the tags), `SEQS`, `PATN` (the created patterns), `SONG`, `SNGX`, `SNGS` (every Song with its name), `AUTO` (their curves) |
+|     2 | Song                          | `.stymsng` | `INFO` (the tags), `LENG`, `SEQS`, `PATN` (the created patterns), `SONG`, `SNGX`, `SNGS` (every Song with its name), `AUTO` (their curves) |
 |     3 | Chipdrum kit                  | `.stymkit` | `KIT `                                           |
 |     4 | Preset | `.stympre` | those of a project file with the patterns, Songs, curves and tags of a new project, then `PRST` |
 
@@ -55,11 +66,31 @@ Each chunk is:
 Chunks are written in the order of the list below. Optional chunks are written only when their content differs from
 the default, so a project that does not use a feature gives the same bytes as the version before that feature.
 
+### LENG: the length of one pass (project and Song files only, optional)
+
+Written after `INFO` in a project or a Song file saved by STYM2149, once the length is measured (in the background, a
+moment after the Save; the file is written again with it when it still holds what was saved; quitting waits for it, 10 s at most). It is the length the
+Players give it: its Song from its first entry, Loop jumps unrolled, or its current pattern once without a Song. Never
+in the host's state, a pattern, a kit or a preset. A reader without it measures the project, as before.
+
+| Type      | Field                                                 |
+|-----------|-------------------------------------------------------|
+| u32       | Length of one pass, in frames of 50 Hz (more than 0)  |
+| u32       | Frame where its loop point is first reached           |
+| u32       | Count of the playable Song entries, then per entry:   |
+| u32       | the frame where it is first reached                   |
+| u32       | Count of the marks (one a second), then per mark:     |
+| 3 × i32   | its Song entry, its step over the entry's repeats, the pass of the jump around it |
+| 2 × u32   | The replay tick it was measured at: the parameters VBL rate and VBL Hz |
+
+A chunk cut short is ignored whole (one without the replay tick reads as measured at 50 Hz). A Song file is played over
+the current project's parameters: its length is taken only when that project has the same replay tick, else measured.
+
 ### PARM: parameter values
 
 | Type      | Field                                                 |
 |-----------|-------------------------------------------------------|
-| u32       | Parameter count                                       |
+| u32       | Count of the parameters written: only those that differ from their default |
 | per parameter: | |
 | u16       | Length of the identifier                              |
 | N × u8    | Identifier, UTF-8 (such as `master`, `t01_level`)     |
@@ -72,8 +103,9 @@ gives missing parameters their default and clamps every value to its range.
 
 | Type      | Field                                  |
 |-----------|----------------------------------------|
-| u8        | Track count (64; 32, and 16 before that, in earlier versions)      |
+| u8        | Count of the tracks written: only those whose fields differ from a new project's |
 | per track: | |
+| u8        | Track number (0 to 63)                 |
 | u32       | Length of the track's fields           |
 | fields    | Below                                  |
 
@@ -117,7 +149,8 @@ as the sample of the track's position.
 8 instruments × 5 `f64`, in the order Kick, Snare, Clap, Hat, Open hat, Closed hat, Tom 1, Tom 2. The five values of
 an instrument depend on its family: kick and toms (pitch, sweep, decay, noise, volume), snare (body, tone, decay,
 volume), clap (space, colour, tail, volume), hats (metal, tune, decay, volume). Units and ranges are those of the
-Drum Kit window. The fourcc ends with a space: `KIT `.
+Drum Kit window. Then, only when one of them is set: 8 × `f64` releases in ms (0 to 999, same order) and a
+`u8` choke (1: a Closed Hat hit lets the Open Hat go). The fourcc ends with a space: `KIT `.
 
 ### DIGI: Digidrum samples as played
 
@@ -323,7 +356,7 @@ Written only when an instrument exists.
 | per instrument: | |
 | u16       | Slot (0 to 1023; u8 0 to 254 earlier, 127 earlier, 32 before) |
 | u32       | Length of the text                                                     |
-| N × u8    | The instrument as compact JSON, in the format of a Patches library entry (name included) |
+| N × u8    | The instrument as compact JSON, in the format of a Patches library entry (name included); its `patch` holds only the settings that differ from a new track's |
 
 ### TSEQ: instrument sequences and sound settings of the tracks (optional)
 
@@ -525,7 +558,7 @@ Written only when one is set, in the headers box of the SNDH and YM6 exports. Ea
 | u8 + text | Ripper (SNDH RIPP)                                                        |
 | u8 + text | Year (SNDH YEAR)                                                          |
 | u8 + text | Converter (SNDH CONV; empty: STYM2149)                                    |
-| u8        | Default subsong (SNDH !#), 1-based                                        |
+| u8        | Default subsong (SNDH #!), 1-based                                |
 
 ### SLOT: count of the slots shown (optional)
 

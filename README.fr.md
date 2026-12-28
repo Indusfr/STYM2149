@@ -110,7 +110,15 @@ Paquets : `packaging/linux/make_tarball.sh`, `make_player_tarball.sh` et `make_s
 - [Guide d'architecture](docs/ARCHITECTURE.md) (en anglais), [format de fichier](docs/FILE_FORMAT.md) (en anglais), [contrôleurs MIDI](docs/CONTROLLERS.fr.md)
 - Manuels PDF : [français](docs/MANUAL.fr.pdf), [English](docs/MANUAL.pdf) ; pages man dans `docs/man`
 - [Comparatif avec ymVST, YM520, Plogue chipsounds et AYUNA](docs/comparison/comparison.fr.md), état au 8 décembre 2026 ([PDF](docs/comparison/comparison.fr.pdf) ; [English](docs/comparison/comparison.md))
-- [Journal des modifications](CHANGELOG.md)
+- [Feuille de route](ROADMAP.fr.md) ([English](ROADMAP.md)), [journal des modifications](CHANGELOG.md)
+
+## Pas de garantie
+
+STYM2149 est un logiciel libre et gratuit, fourni tel quel, sans aucune garantie (articles 15 et 16 de la GNU
+AGPLv3) : aucune fonction n'est garantie, contrôleurs MIDI compris. La plupart des fichiers de contrôleurs ont été
+écrits d'après les guides de leurs constructeurs ; l'état de chacun est dans le
+[manuel des contrôleurs MIDI](docs/CONTROLLERS.fr.md), 4.1. Les noms de produits sont des marques de leurs
+propriétaires ; STYM2149 n'a aucun lien avec eux.
 
 ## Licence
 

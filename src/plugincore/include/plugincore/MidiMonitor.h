@@ -34,6 +34,10 @@ inline MonitorMessage monitorMessage(const uint8_t* data, int size) noexcept {
     return m;
 }
 
+// The bytes of a SysEx kept whole for the monitor's copy, export and bubble, F0 and F7 included; a longer
+// one keeps its first kSysExKept.
+constexpr int kSysExKept = 1024;
+
 // Length of a SysEx in bytes, F0 and F7 included.
 inline int sysExLength(const MonitorMessage& m) noexcept { return m[7] | m[8] << 8; }
 

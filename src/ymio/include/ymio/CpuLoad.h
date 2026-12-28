@@ -28,6 +28,7 @@ struct CpuLoad {
     bool cut = false;      // the Song longer than kCpuLoadMaxVbls: its first VBLs
     uint64_t total = 0;    // cycles over the VBLs measured
     uint32_t worst = 0;    // the busiest VBL
+    bool hooked = false;   // a Replay BIN played by timer C or the VBL: its hook not counted
     uint32_t average() const noexcept { return vbls ? uint32_t(total / vbls) : 0; }
     // The lines of the end-of-export alert.
     std::vector<std::string> lines() const;

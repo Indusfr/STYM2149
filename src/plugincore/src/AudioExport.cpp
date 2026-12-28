@@ -11,13 +11,16 @@
 #include <bitset>
 #include <cmath>
 #include <condition_variable>
+#include <cstring>
 #include <deque>
 #include <mutex>
 #include <span>
 #include <thread>
 
 #include "plugincore/Mapping.h"
+#include "plugincore/MonitorSpeaker.h"
 #include "plugincore/Parallel.h"
+#include "plugincore/RegisterImport.h"
 #include "ymcore/Ym2149.h"
 #include "ymio/Flac.h"
 #include "ymio/Mp3.h"
@@ -95,6 +98,17 @@ std::optional<std::vector<int>> playedTracks(OfflineRender::Source source, const
 }
 
 // isolate() of the prototype: only that track audible, even when muted (its level and pan stay).
+// Raw: the values of an export not as heard, the STE's Bass, Treble (every machine's) and Glide flat.
+ParamValues heardValues(const ParamValues& values, const PlayerExportSettings& s) {
+    ParamValues v = values;
+    if (s.asHeard) return v;
+    for (int chip = 0; chip < ymengine::kMaxChips; ++chip)
+        for (const MachineField f : {MachineField::Bass, MachineField::Treble})
+            v[size_t(paramIndex(machineParam(chip, f)))] = 0.0f;
+    v[size_t(paramIndex(Global::SteGlide))] = 0.0f;
+    return v;
+}
+
 ParamValues isolated(const ParamValues& values, int track) {
     ParamValues v = values;
     for (int t = 0; t < kTracks; ++t)
@@ -111,8 +125,24 @@ constexpr uint32_t kPlayerChunk = 1024;  // samples rendered per step of a tune
 // The file of the YM Player's export, in the format chosen.
 class PlayerFile {
 public:
-    PlayerFile(ymio::ByteSink& sink, const PlayerExportSettings& s, uint32_t rate, const ymio::AudioTags& tags)
+    PlayerFile(ymio::ByteSink& sink, const PlayerExportSettings& s, uint32_t rate, ymio::AudioTags tags)
         : format_(s.format), wavFormat_(s.wav) {
+        // Normalize: ReplayGain's tags whatever Tags says (they are not the title's), or a gain on the audio.
+        tags.trackGain = s.normalize == PlayerNormalize::Tags && s.format != PlayerFormat::Wav;
+        tags.albumGain = tags.trackGain && s.albumTags;
+        replayGain_ = tags.trackGain;
+        gain_ = s.gainDb != 0 ? float(std::pow(10.0, s.gainDb / 20.0)) : 1.0f;
+        // Settings' Speaker, as the Player plays it: after the render, before Normalize's gain.
+        if (s.speaker > MonitorSpeaker::kDirect && s.speaker < MonitorSpeaker::kModels) {
+            speaker_ = MonitorSpeaker::Model(s.speaker);
+            monitor_ = std::make_unique<MonitorSpeaker>();
+            monitor_->prepare(rate);
+            monitor_->start(speaker_);  // filtered from the first sample, no fade in (review of 24/12/2026)
+        }
+        if (s.measure || replayGain_) {
+            meter_ = std::make_shared<LoudnessMeter>();
+            meter_->prepare(rate);
+        }
         switch (s.format) {
         case PlayerFormat::Wav:
             wav_.emplace(sink, s.wav, rate);
@@ -138,6 +168,25 @@ public:
         return format_ == PlayerFormat::Wav ? ymio::wavMaxFrames(wavFormat_) : UINT64_MAX;
     }
     bool write(std::span<const float> l, std::span<const float> r) {
+        // Settings' Speaker, then the gain of Normalize's Audio, on one copy of the frames (review of
+        // 24/12/2026, O2); then the loudness and the peak of what is written.
+        if (monitor_ || gain_ != 1.0f) {
+            gl_.assign(l.begin(), l.end());
+            gr_.assign(r.begin(), r.end());
+            if (monitor_)
+                monitor_->process(speaker_, gl_.data(), gr_.data(), uint32_t(std::min(gl_.size(), gr_.size())));
+            if (gain_ != 1.0f) {
+                for (float& x : gl_) x *= gain_;
+                for (float& x : gr_) x *= gain_;
+            }
+            l = gl_;
+            r = gr_;
+        }
+        if (meter_) {
+            const size_t n = std::min(l.size(), r.size());
+            meter_->add(l.data(), r.data(), uint32_t(n));
+            for (size_t i = 0; i < n; ++i) peak_ = std::max({peak_, std::fabs(l[i]), std::fabs(r[i])});
+        }
         if (wav_) return wav_->write(l, r);
         if (!startEncoder()) return encode(l, r);
         std::unique_lock<std::mutex> lock(mutex_);
@@ -151,8 +200,19 @@ public:
         if (wav_) return wav_->finish();
         const bool written = stop();
         if (!written) return false;
-        if (flac_) return flac_->finish();
-        return mp3_->finish();
+        if (!(flac_ ? flac_->finish() : mp3_->finish())) return false;
+        if (!replayGain_) return true;
+        // ReplayGain's track gain and peak over their places in the tags.
+        const Loudness l = loudness();
+        return flac_ ? flac_->setReplayGain(replayGain(l), l.peak) : mp3_->setReplayGain(replayGain(l), l.peak);
+    }
+    Loudness loudness() const noexcept { return meter_ ? Loudness{meter_->integrated(), peak_} : Loudness{}; }
+    double gainDb() const noexcept { return gain_ != 1.0f ? 20.0 * std::log10(double(gain_)) : 0.0; }
+    // The result's loudness, meter and gain.
+    void report(AudioExport& out) const {
+        out.loudness = loudness();
+        out.meter = meter_;
+        out.gain = replayGain_ ? replayGain(out.loudness) : gainDb();
     }
 
 private:
@@ -215,6 +275,13 @@ private:
     std::optional<ymio::WavWriter> wav_;
     std::optional<ymio::FlacWriter> flac_;
     std::optional<ymio::Mp3Writer> mp3_;
+    // Normalize
+    std::shared_ptr<LoudnessMeter> meter_;
+    float peak_ = 0, gain_ = 1.0f;
+    bool replayGain_ = false;
+    std::vector<float> gl_, gr_;
+    std::unique_ptr<MonitorSpeaker> monitor_;  // Speaker, none for Direct
+    MonitorSpeaker::Model speaker_ = MonitorSpeaker::kDirect;
 };
 
 uint64_t secondsFrames(double seconds, uint32_t rate) noexcept {
@@ -459,7 +526,9 @@ bool sndhPlaysSamples(const ymio::SndhFile& file, int subsong, const std::atomic
     return played > 0 && 2 * heard >= played;
 }
 
-std::optional<AudioExport> exportTune(std::shared_ptr<const YmTune> tune, int subsong, const ParamValues& values,
+namespace {
+
+std::optional<AudioExport> renderTune(std::shared_ptr<const YmTune> tune, int subsong, const ParamValues& values,
                                       const PlayerExportSettings& settings, ymio::ByteSink& sink,
                                       const std::atomic<bool>* cancel) {
     AudioExport out;
@@ -482,6 +551,12 @@ std::optional<AudioExport> exportTune(std::shared_ptr<const YmTune> tune, int su
         if (fromStart) p->loopFromStart();
         return p;
     };
+    // A subsong whose tags give no length: measured first, where one pass or whole passes are wanted, so that
+    // the export lasts the tune's real length (the Player's own measure, done already, is reused).
+    if (tune->frames(subsong) == 0 && (!settings.loop || settings.loops > 0)) {
+        measureTuneLength(*tune, subsong, cancel);
+        if (cancelled(cancel)) return std::nullopt;
+    }
     std::unique_ptr<YmPlayback> p = start();
     const uint64_t pass = p->passSamples();  // tune time; p->hostSamples(pass) at its speed
     // Tags: a subsong of a tune that has several titled "<title> #<subsong>" (Indus, 05/11/2026 16:05); an
@@ -506,6 +581,9 @@ std::optional<AudioExport> exportTune(std::shared_ptr<const YmTune> tune, int su
         if (tune->ym && !fromStart && tune->ym->frameCount > 0) {
             const uint64_t fc = tune->ym->frameCount, lf = std::min<uint64_t>(tune->ym->loopFrame, fc - 1);
             again = pass * (fc - lf) / fc;
+        } else if (const uint64_t ml = tune->measuredLoop(subsong), fr = tune->frames(subsong);
+                   tune->sndh && !fromStart && ml > 0 && ml < fr) {
+            again = pass * (fr - ml) / fr;  // an SNDH measured: its loop, the routine going on
         }
         passes = p->hostSamples(pass + uint64_t(settings.loops - 1) * again);
     }
@@ -516,9 +594,10 @@ std::optional<AudioExport> exportTune(std::shared_ptr<const YmTune> tune, int su
     const uint64_t total = std::min(wanted, max);
     out.truncated = wanted > max;
     const uint64_t fade = std::min(total, secondsFrames(settings.fade, rate));
-    // Driver::renderYm's output law: one channel at its highest level is 1, × master × 1.2, saturated by tanh.
+    // Driver::renderYm's output law: the three channels at their highest level are 1 at the Master's 100 %,
+    // linear, without a Soft clip, as the machine the tune was written for.
     const ymengine::GlobalParams g = toGlobal(values, ymengine::GlobalParams{});
-    const double gain = 32768.0 / double(ymcore::tables::kMixTable[31]) * g.master * 1.2;
+    const double gain = 32768.0 / double(ymcore::tables::kMixTable[32 * 32 * 32 - 1]) * g.master;
     // An SNDH from its start: a new routine from the init at the end of each pass (a YM dump loops in its player).
     const bool restart = fromStart && tune->sndh && pass > 0;
     // Stereo: an SNDH's STE DMA sound on its left and right channels.
@@ -534,8 +613,7 @@ std::optional<AudioExport> exportTune(std::shared_ptr<const YmTune> tune, int su
         p->render(buf.data(), bufR.data(), n, true);
         for (std::vector<float>* c : {&buf, &bufR})
             for (uint32_t i = 0; i < n; ++i) {
-                const double v = double((*c)[i]) * gain;
-                (*c)[i] = float(g.softClip ? std::tanh(v) : v);
+                (*c)[i] = float(double((*c)[i]) * gain);
             }
         const std::span<float> x(buf.data(), n), xr(bufR.data(), n);
         fadeOut(x, done, total, fade);
@@ -551,10 +629,11 @@ std::optional<AudioExport> exportTune(std::shared_ptr<const YmTune> tune, int su
     out.failed = out.failed || !sink.ok();
     out.files = out.failed ? 0 : 1;
     out.seconds = double(done) / rate;
+    file.report(out);
     return out;
 }
 
-std::optional<AudioExport> exportProject(OfflineRender::Source source, const ParamValues& values,
+std::optional<AudioExport> renderProject(OfflineRender::Source source, const ParamValues& values,
                                          const NonParamState& extras, const PlayerExportSettings& settings,
                                          const PlayerFileTags& tags, ymio::ByteSink& sink,
                                          const std::atomic<bool>* cancel) {
@@ -661,6 +740,296 @@ std::optional<AudioExport> exportProject(OfflineRender::Source source, const Par
     out.failed = out.failed || !sink.ok();
     out.files = out.failed ? 0 : 1;
     out.seconds = double(done) / rate;
+    file.report(out);
+    return out;
+}
+
+// What a first render measures, without a file: a 32-bit float WAV written nowhere, no tags.
+PlayerExportSettings measured(PlayerExportSettings s) {
+    s.format = PlayerFormat::Wav;
+    s.wav = ymio::WavFormat::Float32;
+    s.dither = false;
+    s.tags = false;
+    s.normalize = PlayerNormalize::Off;
+    s.gainDb = 0;
+    s.measure = true;
+    return s;
+}
+
+// Normalize's Audio: a first render measures, the second writes with the gain.
+template <typename Render>
+std::optional<AudioExport> normalized(const PlayerExportSettings& settings, ymio::ByteSink& sink,
+                                      const std::atomic<bool>* cancel, Render&& render) {
+    if (settings.normalize != PlayerNormalize::Audio) return render(settings, sink);
+    ymio::NullSink none;
+    const std::optional<AudioExport> first = render(measured(settings), none);
+    if (!first || first->failed) return first;
+    if (cancelled(cancel)) return std::nullopt;
+    PlayerExportSettings s = settings;
+    s.normalize = PlayerNormalize::Off;
+    s.gainDb = loudnessGain(first->loudness, settings.target,
+                            settings.format == PlayerFormat::Mp3 ? kNormalizeCeilingMp3 : kNormalizeCeiling);
+    return render(s, sink);
+}
+
+}  // namespace
+
+double loudnessGain(const Loudness& l, double target, double ceiling) noexcept {
+    if (l.silent()) return 0;
+    return std::min({target - double(l.lufs), kNormalizeMaxGain, ceiling - 20.0 * std::log10(double(l.peak))});
+}
+
+double peakGain(const Loudness& l, double ceiling) noexcept {
+    if (l.silent()) return 0;
+    return std::min(kNormalizeMaxGain, ceiling - 20.0 * std::log10(double(l.peak)));
+}
+
+double replayGain(const Loudness& l) noexcept { return l.silent() ? 0 : kReplayGainReference - double(l.lufs); }
+
+Loudness albumLoudness(const std::vector<std::shared_ptr<const LoudnessMeter>>& meters,
+                       const std::vector<float>& peaks) {
+    LoudnessMeter all;
+    all.prepare(48000);
+    for (const auto& m : meters)
+        if (m) all.merge(*m);
+    Loudness l;
+    l.lufs = all.integrated();
+    for (float p : peaks) l.peak = std::max(l.peak, p);
+    return l;
+}
+
+std::optional<AudioExport> exportTune(std::shared_ptr<const YmTune> tune, int subsong, const ParamValues& values,
+                                      const PlayerExportSettings& settings, ymio::ByteSink& sink,
+                                      const std::atomic<bool>* cancel) {
+    return normalized(settings, sink, cancel, [&](const PlayerExportSettings& s, ymio::ByteSink& to) {
+        return renderTune(tune, subsong, heardValues(values, s), s, to, cancel);
+    });
+}
+
+std::optional<AudioExport> exportProject(OfflineRender::Source source, const ParamValues& values,
+                                         const NonParamState& extras, const PlayerExportSettings& settings,
+                                         const PlayerFileTags& tags, ymio::ByteSink& sink,
+                                         const std::atomic<bool>* cancel) {
+    return normalized(settings, sink, cancel, [&](const PlayerExportSettings& s, ymio::ByteSink& to) {
+        return renderProject(source, heardValues(values, s), extras, s, tags, to, cancel);
+    });
+}
+
+std::optional<Loudness> measureTuneLoudness(std::shared_ptr<const YmTune> tune, int subsong, const ParamValues& values,
+                                            double seconds, const std::atomic<bool>* cancel) {
+    PlayerExportSettings s;
+    s.loop = true;  // `seconds` of it, its loop going on
+    s.seconds = seconds;
+    ymio::NullSink none;
+    const std::optional<AudioExport> r = renderTune(std::move(tune), subsong, values, measured(s), none, cancel);
+    if (!r) return std::nullopt;
+    return r->loudness;
+}
+
+std::optional<Loudness> measureProjectLoudness(OfflineRender::Source source, const ParamValues& values,
+                                               const NonParamState& extras, double seconds,
+                                               const std::atomic<bool>* cancel) {
+    PlayerExportSettings s;
+    s.loop = true;
+    s.seconds = seconds;
+    ymio::NullSink none;
+    const std::optional<AudioExport> r = renderProject(source, values, extras, measured(s), {}, none, cancel);
+    if (!r) return std::nullopt;
+    return r->loudness;
+}
+
+
+namespace {
+
+// A title of a Mix rendered as a 32-bit float stereo WAV: its frames kept, left and right apart, without the file
+// itself (review, O2: a 10-minute title once in memory, not twice). The bytes before the data chunk (the
+// header, patched at the end) are kept to find it; the data, written in order, become frames.
+class FloatFramesSink final : public ymio::ByteSink {
+public:
+    FloatFramesSink(std::vector<float>& l, std::vector<float>& r) : l_(l), r_(r) {
+        l_.clear();
+        r_.clear();
+    }
+    bool write(std::span<const uint8_t> bytes) override {
+        size_t i = 0;
+        for (; i < bytes.size() && pos_ < data_; ++i, ++pos_) {  // the header
+            if (pos_ < head_.size()) head_[size_t(pos_)] = bytes[i];
+            else head_.push_back(bytes[i]);
+            if (data_ == UINT64_MAX) findData();
+        }
+        if (i < bytes.size()) {
+            if (pos_ != size_) return ok_ = false;  // the data are written once, in order
+            for (; i < bytes.size(); ++i, ++pos_) {
+                part_[n_++] = bytes[i];
+                if (n_ == 8) {
+                    float a, b;
+                    std::memcpy(&a, part_, 4);
+                    std::memcpy(&b, part_ + 4, 4);
+                    l_.push_back(a);
+                    r_.push_back(b);
+                    n_ = 0;
+                }
+            }
+        }
+        size_ = std::max(size_, pos_);
+        return ok_;
+    }
+    bool seek(uint64_t position) override {
+        if (position > size_) ok_ = false;
+        else pos_ = position;
+        return ok_;
+    }
+    uint64_t position() const override { return pos_; }
+    uint64_t size() const override { return size_; }
+    bool ok() const override { return ok_; }
+    bool commit() override { return ok_; }
+    bool found() const noexcept { return data_ != UINT64_MAX; }
+
+private:
+    // The RIFF chunks after "RIFF" <size> "WAVE": the data chunk's first byte once its header is in.
+    void findData() {
+        size_t at = 12;
+        while (at + 8 <= head_.size()) {
+            const uint32_t n = uint32_t(head_[at + 4]) | uint32_t(head_[at + 5]) << 8 | uint32_t(head_[at + 6]) << 16 |
+                               uint32_t(head_[at + 7]) << 24;
+            if (std::equal(head_.begin() + ptrdiff_t(at), head_.begin() + ptrdiff_t(at + 4), "data")) {
+                data_ = at + 8;
+                return;
+            }
+            at += 8 + size_t(n) + (n & 1);
+        }
+    }
+    std::vector<float>& l_;
+    std::vector<float>& r_;
+    std::vector<uint8_t> head_;
+    uint64_t pos_ = 0, size_ = 0, data_ = UINT64_MAX;
+    uint8_t part_[8] = {};
+    int n_ = 0;
+    bool ok_ = true;
+};
+
+}  // namespace
+
+std::optional<AudioExport> exportMix(const std::vector<PlayerMixTitle>& titles, const PlayerExportSettings& settings,
+                                     int perTitle, double crossfade, MixJoin how, ymio::ByteSink& sink,
+                                     const std::atomic<bool>* cancel, std::atomic<size_t>* done) {
+    AudioExport out;
+    const uint32_t rate = playerExportRate(settings);
+    PlayerExportSettings whole = settings;  // the mix: one track, its own ReplayGain with Tags
+    whole.albumTags = false;
+    whole.gainDb = 0;
+    if (whole.normalize == PlayerNormalize::Audio) whole.normalize = PlayerNormalize::Off;
+    PlayerFile file(sink, whole, rate, playerTags(settings, PlayerFileTags{}));
+    if (!file.ok()) {
+        out.failed = true;
+        return out;
+    }
+    // Each title as the playlist plays it: its passes (Per title) or one pass, rendered at the mix's rate, unfaded.
+    PlayerExportSettings one = settings;
+    one.format = PlayerFormat::Wav;
+    one.wav = ymio::WavFormat::Float32;
+    one.dither = false;
+    one.rate = rate;
+    one.tags = false;
+    one.fade = 0;
+    one.normalize = PlayerNormalize::Off;  // each title normalized below, in the audio
+    one.gainDb = 0;
+    one.albumTags = false;
+    one.speaker = 0;  // Speaker once, on the mix
+    const uint64_t max = file.maxFrames();
+    const uint64_t join = secondsFrames(crossfade, rate);
+    const bool apart = how != MixJoin::Cross;  // the tail faded out, then the next one after it
+    const double ceiling = settings.format == PlayerFormat::Mp3 ? kNormalizeCeilingMp3 : kNormalizeCeiling;  // N2
+    constexpr double kQuarter = 1.5707963267948966;  // π / 2, the player's Cross-fade (Driver::renderYm)
+    std::vector<float> tl, tr;  // the end of the title before, not written yet: what the next one joins
+    std::vector<float> l, r;
+    uint64_t written = 0;
+    auto put = [&](std::span<const float> a, std::span<const float> b) {
+        const size_t n = size_t(std::min<uint64_t>(a.size(), max - std::min(max, written)));
+        if (n < a.size()) out.truncated = true;
+        written += n;
+        return n == 0 || file.write(a.first(n), b.first(n));
+    };
+    for (size_t k = 0; k < titles.size(); ++k) {
+        if (cancelled(cancel)) return std::nullopt;
+        FloatFramesSink frames(l, r);
+        const int passes = titles[k].passes >= 0 ? titles[k].passes : perTitle;  // its own Loops
+        one.loop = settings.loop && passes > 0;
+        one.loops = one.loop ? passes : 0;
+        const std::optional<AudioExport> got = titles[k].render(one, frames, cancel);
+        if (!got) return std::nullopt;
+        if (done) done->fetch_add(1, std::memory_order_relaxed);
+        if (got->failed || !frames.found() || l.empty()) continue;  // a title not rendered: left out
+        if (settings.normalize != PlayerNormalize::Off) {
+            // Normalize: each title to the target before the join, as the playlist plays it.
+            LoudnessMeter m;
+            m.prepare(rate);
+            m.add(l.data(), r.data(), uint32_t(l.size()));
+            float peak = 0;
+            for (size_t i = 0; i < l.size(); ++i) peak = std::max({peak, std::fabs(l[i]), std::fabs(r[i])});
+            const double db = loudnessGain({m.integrated(), peak}, settings.target, ceiling);
+            const auto g = float(std::pow(10.0, db / 20.0));
+            for (size_t i = 0; i < l.size(); ++i) {
+                l[i] *= g;
+                r[i] *= g;
+            }
+        }
+        // The join: the tail of the title before and the start of this one, both at most half of this one.
+        const size_t x = std::min({tl.size(), l.size() / 2});
+        if (x < tl.size()) {  // a short title: the tail before it written as it is, beyond the join
+            if (!put(std::span(tl).first(tl.size() - x), std::span(tr).first(tr.size() - x))) {
+                out.failed = true;
+                return out;
+            }
+            tl.erase(tl.begin(), tl.end() - ptrdiff_t(x));
+            tr.erase(tr.begin(), tr.end() - ptrdiff_t(x));
+        }
+        for (size_t i = 0; i < x; ++i) {
+            const double t = (double(i) + 0.5) / double(x);
+            if (apart) {  // the first fades out over the join, then the next fades in over as long (or not, Out)
+                tl[i] *= float(1.0 - t);
+                tr[i] *= float(1.0 - t);
+                if (how == MixJoin::OutIn) {
+                    l[i] *= float(t);
+                    r[i] *= float(t);
+                }
+            } else {
+                const float in = float(std::sin(t * kQuarter)), away = float(std::cos(t * kQuarter));
+                l[i] = l[i] * in + tl[i] * away;
+                r[i] = r[i] * in + tr[i] * away;
+            }
+        }
+        if (apart && x > 0 && !put(tl, tr)) {
+            out.failed = true;
+            return out;
+        }
+        // This title, its end kept for the next one (the last: the Fade out over its last seconds).
+        const bool last = k + 1 == titles.size();
+        const size_t keep = last ? 0 : size_t(std::min<uint64_t>(join, l.size() / 2));
+        if (last) {
+            const uint64_t fade = std::min<uint64_t>(l.size(), secondsFrames(settings.fade, rate));
+            fadeOut(l, 0, l.size(), fade);
+            fadeOut(r, 0, r.size(), fade);
+        }
+        if (!put(std::span(l).first(l.size() - keep), std::span(r).first(r.size() - keep))) {
+            out.failed = true;
+            return out;
+        }
+        tl.assign(l.end() - ptrdiff_t(keep), l.end());
+        tr.assign(r.end() - ptrdiff_t(keep), r.end());
+    }
+    // The last title rendered was not the last of the list (one left out after it): its end kept for a join, with the
+    // Fade out now (review).
+    if (!tl.empty()) {
+        const uint64_t fade = std::min<uint64_t>(tl.size(), secondsFrames(settings.fade, rate));
+        fadeOut(tl, 0, tl.size(), fade);
+        fadeOut(tr, 0, tr.size(), fade);
+        if (!put(tl, tr)) out.failed = true;
+    }
+    if (!out.failed && !file.finish()) out.failed = true;
+    out.files = out.failed ? 0 : 1;
+    out.seconds = double(written) / rate;
+    file.report(out);
     return out;
 }
 

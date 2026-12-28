@@ -10,7 +10,8 @@
 // its channel and pitch (a note already open is replaced), a note off or a note on of velocity 0 closes it; notes
 // still open at the end of the track are lost. The first tempo of the file (meta 0x51) gives the BPM, rounded and
 // clamped to 20-300 (120 without tempo). Running status is followed; controllers, pressure, program changes, pitch
-// bend, meta and SysEx are skipped. Notes are stored in the order in which they close, track after track. Refused:
+// bend, meta and SysEx are skipped, except the track name (meta 0x03), kept as the name of the channels of the
+// track's notes. Notes are stored in the order in which they close, track after track. Refused:
 // missing header, SMPTE or zero division.
 // Bounds: a track stops at the end of its chunk or of the file; an event cut by this end stops the track; beyond
 // kSmfMaxNotes notes, the following ones are ignored (`notesDropped`).
@@ -18,6 +19,7 @@
 // Writing: the prototype's midiBlob. Format 1 header, then each track with its events in the given order, their
 // deltas as variable-length quantities, and the end of track (meta 0x2F).
 #pragma once
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -43,6 +45,9 @@ struct SmfSong {
     bool tempo = false;  // a tempo was read
     std::vector<SmfNote> notes;  // in the order in which they closed, track after track
     bool notesDropped = false;  // more than kSmfMaxNotes: the extra ones were ignored
+    // Name of each channel (the MIDI import box): the track name (meta 0x03) of the first track whose notes
+    // are on it, printable ASCII, spaces trimmed; empty when none.
+    std::array<std::string, 16> names{};
 };
 
 // Empty for a refused file (see the file comment).

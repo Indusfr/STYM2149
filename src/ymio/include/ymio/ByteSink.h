@@ -52,4 +52,28 @@ private:
     bool ok_ = true;
 };
 
+// A file that keeps nothing (a render measured only): positions and sizes as a file's, seek() past size()
+// refused.
+class NullSink final : public ByteSink {
+public:
+    bool write(std::span<const uint8_t> bytes) override {
+        pos_ += bytes.size();
+        size_ = pos_ > size_ ? pos_ : size_;
+        return ok_;
+    }
+    bool seek(uint64_t position) override {
+        if (position > size_) ok_ = false;
+        else pos_ = position;
+        return ok_;
+    }
+    uint64_t position() const override { return pos_; }
+    uint64_t size() const override { return size_; }
+    bool ok() const override { return ok_; }
+    bool commit() override { return ok_; }
+
+private:
+    uint64_t pos_ = 0, size_ = 0;
+    bool ok_ = true;
+};
+
 }  // namespace stym::ymio

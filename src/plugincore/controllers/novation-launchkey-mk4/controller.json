@@ -2,6 +2,7 @@
   "format": 1,
   "id": "novation-launchkey-mk4",
   "name": "Launchkey MK4 (25 to 88)",
+  "status": { "level": "pending", "by": "Indus", "note": "Launchkey 49 MK4" },
   "vendor": "Novation",
   "ports": {
     "in": [
@@ -24,42 +25,87 @@
   "map": [
     {
       "key": "CC21",
-      "id": "vol",
+      "id": "knob@0",
       "range": true
     },
     {
       "key": "CC22",
-      "id": "ef",
+      "id": "knob@1",
       "range": true
     },
     {
       "key": "CC23",
-      "id": "np",
+      "id": "knob@2",
       "range": true
     },
     {
       "key": "CC24",
-      "id": "vibDepth",
+      "id": "knob@3",
       "range": true
     },
     {
       "key": "CC25",
-      "id": "vibRate",
+      "id": "knob@4",
       "range": true
     },
     {
       "key": "CC26",
-      "id": "chLevel",
+      "id": "knob@5",
       "range": true
     },
     {
       "key": "CC27",
-      "id": "atkNoise",
+      "id": "knob@6",
       "range": true
     },
     {
       "key": "CC28",
-      "id": "glide",
+      "id": "knob@7",
+      "range": true
+    },
+    {
+      "key": "CC53",
+      "id": "mixFad@0",
+      "range": true
+    },
+    {
+      "key": "CC54",
+      "id": "mixFad@1",
+      "range": true
+    },
+    {
+      "key": "CC55",
+      "id": "mixFad@2",
+      "range": true
+    },
+    {
+      "key": "CC56",
+      "id": "mixFad@3",
+      "range": true
+    },
+    {
+      "key": "CC57",
+      "id": "mixFad@4",
+      "range": true
+    },
+    {
+      "key": "CC58",
+      "id": "mixFad@5",
+      "range": true
+    },
+    {
+      "key": "CC59",
+      "id": "mixFad@6",
+      "range": true
+    },
+    {
+      "key": "CC60",
+      "id": "mixFad@7",
+      "range": true
+    },
+    {
+      "key": "CC61",
+      "id": "mixMaster",
       "range": true
     }
   ]

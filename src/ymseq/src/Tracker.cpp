@@ -226,21 +226,21 @@ SeqCmd trackerCmdOf(char32_t letter) noexcept {
     return SeqCmd::None;
 }
 
-std::vector<uint16_t> trackerCmds(const Lane& l, int s) {
+std::vector<uint16_t> trackerCmds(const Lane& l, int s, SeqCmd skip) {
     std::vector<uint16_t> out;
     if (!inLane(s)) return out;
     for (int k = 1; k < ymengine::kSeqCmds; ++k)
-        if (trackerCmdKind(SeqCmd(k)))
+        if (trackerCmdKind(SeqCmd(k)) && SeqCmd(k) != skip)
             if (const uint16_t c = l.cmdAt(SeqCmd(k), s)) out.push_back(c);
     return out;
 }
 
-int trackerCmdsUsed(const Lane& l, int n) {
+int trackerCmdsUsed(const Lane& l, int n, SeqCmd skip) {
     int most = 0;
     for (int s = 0; s < n && inLane(s); ++s) {
         int here = 0;
         for (int k = 1; k < ymengine::kSeqCmds; ++k)
-            if (trackerCmdKind(SeqCmd(k)) && l.cmdAt(SeqCmd(k), s)) ++here;
+            if (trackerCmdKind(SeqCmd(k)) && SeqCmd(k) != skip && l.cmdAt(SeqCmd(k), s)) ++here;
         most = std::max(most, here);
     }
     return most;
@@ -293,12 +293,12 @@ std::string trackerCmdText(uint16_t cmd) {
     return buf;
 }
 
-void trackerSetCmd(Lane& l, int s, int column, uint16_t cmd) noexcept {
+void trackerSetCmd(Lane& l, int s, int column, uint16_t cmd, SeqCmd skip) noexcept {
     if (!inLane(s) || column < 0) return;
-    const std::vector<uint16_t> now = trackerCmds(l, s);
+    const std::vector<uint16_t> now = trackerCmds(l, s, skip);
     // The command shown in that column goes, unless it is of the kind written (then the new value replaces it).
     if (column < int(now.size())) l.clearCmd(ymengine::seqCmdKind(now[u(column)]), s);
-    if (const SeqCmd k = ymengine::seqCmdKind(cmd); trackerCmdKind(k)) l.setCmd(s, cmd);
+    if (const SeqCmd k = ymengine::seqCmdKind(cmd); trackerCmdKind(k) && k != skip) l.setCmd(s, cmd);
 }
 
 void trackerWriteNote(LaneEditor& ed, Lane& l, int s, int row) noexcept {

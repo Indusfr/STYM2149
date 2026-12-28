@@ -11,14 +11,15 @@
 //   resampling of the project), built by the message thread and played by the audio thread without allocation.
 #pragma once
 #include <array>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
-#include "ymcore/DigiDetect.h"
 #include "ymcore/ChipRenderer.h"
 #include "ymio/Sndh.h"
 #include "ymio/YmFile.h"
@@ -26,8 +27,26 @@
 
 namespace stym::plugin {
 
+// The lengths measured of a tune's subsongs that its tags do not give (Indus, 18/12/2026 13:27): the routine
+// played until its loop is found (measureTuneLength), the first pass then known. Written once by the thread that
+// measures, read by any: atomics.
+struct TuneMeasure {
+    enum State : uint8_t { None = 0, Measuring = 1, Measured = 2, NoLoop = 3 };
+    explicit TuneMeasure(size_t subsongs) : frames(subsongs), loop(subsongs), state(subsongs), end(subsongs) {}
+    std::vector<std::atomic<uint32_t>> frames;  // first pass, intro and one loop (0: not measured)
+    std::vector<std::atomic<uint32_t>> loop;    // the frame the loop goes back to
+    std::vector<std::atomic<uint8_t>> state;    // State
+    // A subsong whose tags give its length (Indus, 24/12/2026 19:12): whether its routine falls silent at the
+    // end of that pass (checkTuneEnd), instead of going on with a loop of its own.
+    enum End : uint8_t { Unchecked = 0, GoesOn = 1, Ends = 2 };
+    std::vector<std::atomic<uint8_t>> end;  // End
+};
+
+// Seconds that a routine falling silent at the end of its pass stays silent, from a second after it (checkTuneEnd).
+inline constexpr uint32_t kTuneEndSilence = 4;
+
 // A tune loaded in the YM Player: exactly one of `ym` and `sndh` is set. Never changed once loaded, it is shared by
-// the message thread and the playbacks.
+// the message thread and the playbacks; only its measured lengths (`measured`) come later.
 struct YmTune {
     std::string fileName;  // name of the file loaded, without its folder
     std::shared_ptr<const ymio::YmFile> ym;      // register dump
@@ -49,11 +68,26 @@ struct YmTune {
     int frameRate() const noexcept;
     int frameRate(int subsong) const noexcept;
     // Frames of one pass of the subsong; 0: unknown (SNDH without a TIME or FRMS tag, unless maxYMiser saved it: its
-    // songs measured).
+    // songs measured), until its length is measured.
     uint32_t frames(int subsong) const noexcept;
+    // The measure of a subsong whose tags give no length: its state, and the frame its loop goes back to.
+    // An SNDH or an SC68 only (null otherwise).
+    std::shared_ptr<TuneMeasure> measured;
+    TuneMeasure::State measureState(int subsong) const noexcept;
+    uint32_t measuredLoop(int subsong) const noexcept;
+    // The routine of the subsong falls silent at the end of its pass, as checkTuneEnd found: a playback
+    // starts it again from its init there (SndhStream::restartAfter), Loop playing it again from its start.
+    bool endsAfterPass(int subsong) const noexcept;
+    bool endChecked(int subsong) const noexcept;  // checkTuneEnd done for the subsong
     // Chip clock: the dump's (2 MHz for a YM2 or YM3), 2 MHz for an SNDH (AtariAudio machine).
     ymcore::MasterClock clock() const noexcept;
 };
+
+// Any thread (Indus, 24/12/2026 19:12, Supercars, whose routine cuts its sound at the end of each subsong):
+// for an SNDH subsong whose tags give its length, plays the routine without sound up to 1 + kTuneEndSilence seconds
+// after that pass and keeps in tune.measured whether nothing is heard there (TuneMeasure::Ends; heard before it) or not.
+// Done once per subsong; `cancel` stops it, the subsong then checked again when asked again. True if it ends.
+bool checkTuneEnd(const YmTune& tune, int subsong, const std::atomic<bool>* cancel = nullptr);
 
 // Whether an SNDH plays the STE's DMA sound: each of its subsongs (kDmaProbeSubsongs at most) run for its
 // first kDmaProbeSeconds, until the routine changes the DAC's level. Allocates (an AtariAudio machine per subsong).
@@ -145,8 +179,12 @@ public:
     const std::array<ScopeRing, 3>& scopes() const noexcept { return scope_; }
     uint32_t scopePos() const noexcept { return scopePos_; }
 
-    // Audio thread: the channels seen playing a sample since the previous call (bit c: channel c; DigiDetect).
-    uint8_t takeDigi() noexcept { return digi_.take(); }
+    // Audio thread: the channels seen playing a sample since the previous call (bit c: channel c): within a
+    // frame of 20 ms, its volume register written kDigiWrites times or more with kDigiVolumes volumes or more (Indus,
+    // 23/12/2026 09:04, the writes, not the levels heard, which a hardware envelope goes through too).
+    static constexpr uint32_t kDigiWrites = 20;
+    static constexpr int kDigiVolumes = 5;
+    uint8_t takeDigi() noexcept { return std::exchange(digiSeen_, uint8_t(0)); }
 
     // Audio thread: the lowest and highest DAC level of the STE's DMA sound since the previous call, then reset (low >
     // top: none; a YM dump has none): the DMA meter of the Player view.
@@ -211,6 +249,7 @@ private:
     uint32_t speedRest_ = 0;  // samples_ × 10000 remainder
     uint32_t speed_ = 10000;  // playback speed in hundredths of a percent
     uint64_t seekFrame_ = 0;  // frame of the last seek (shown while an SNDH reads up to it)
+    bool restartSet_ = false;  // the stream told to start again at the end of the pass
     // Levels of the channels per sample (render), allocated with the playback; their lowest and highest since
     // takeLevels().
     std::vector<uint16_t> levels_;
@@ -218,7 +257,11 @@ private:
     bool panned_ = false;  // a pan is set: render in stereo
     // Lowest and highest 5-bit level of A, B, C since takeLevels()
     std::array<uint8_t, 3> levelLow_{31, 31, 31}, levelTop_{};
-    ymcore::DigiDetect digi_;  // detects channels playing a sample, for VOICES
+    // takeDigi: the writes of the volume registers in the frame being counted, its samples, what it found.
+    std::array<uint32_t, 3> volCount_{};
+    std::array<uint16_t, 3> volValues_{};
+    uint32_t volSamples_ = 0;
+    uint8_t digiSeen_ = 0;
     std::array<ScopeRing, 3> scope_{};  // scopes()
     uint32_t scopePos_ = 0;
     double scopeStep_ = 8, scopeAcc_ = 0;  // host samples per point, and those since the last point

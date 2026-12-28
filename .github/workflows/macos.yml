@@ -128,7 +128,7 @@ jobs:
             local p=$1; shift
             cp LICENSE "$p/"
             mkdir -p "$p/docs" "$p/man/man1" "$p/man/fr/man1"
-            cp docs/MANUAL.md docs/MANUAL.fr.md docs/MANUAL.pdf docs/MANUAL.fr.pdf "$p/docs/"
+            cp docs/MANUAL.md docs/MANUAL.fr.md docs/MANUAL.pdf docs/MANUAL.fr.pdf docs/CONTROLLERS.md docs/CONTROLLERS.fr.md docs/CONTROLLERS.pdf docs/CONTROLLERS.fr.pdf "$p/docs/"
             for m in "$@"; do cp "docs/man/$m.1" "$p/man/man1/"; cp "docs/man/fr/$m.1" "$p/man/fr/man1/"; done
           }
           p=package/STYM2149-macOS; mkdir -p "$p"

@@ -30,8 +30,11 @@
 // erased note, the menus before their action. UndoHistory drops a step equal to the last one, so a pushUndo
 // followed by the armed editLane still leaves a single step.
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <deque>
+#include <functional>
+#include <map>
 #include <optional>
 #include <set>
 
@@ -369,11 +372,18 @@ std::vector<SeqGrid::RowBox> SeqGrid::rows() const {
 }
 
 // Height of the grid: the bottom of its last row plus the border.
+namespace {
+// The note rows of the pixels `px` added to kRows (below 0, rows taken away: a desktop too low).
+int rowsFor(int px) noexcept {
+    constexpr int step = SeqGrid::kNoteH + SeqGrid::kGap;
+    const int n = px >= 0 ? px / step : -((-px + step - 1) / step);  // whole rows, rounded down
+    return std::clamp(SeqGrid::kRows + n, SeqGrid::kMinRows, SeqGrid::kMaxRows);
+}
+}  // namespace
+
 int SeqGrid::extraUsedFor(int px) const noexcept {
     if (drum_) return 0;
-    const int base = std::clamp(kRows + freed_ / (kNoteH + kGap), kRows, kMaxRows);
-    const int rows = std::clamp(kRows + (freed_ + std::max(0, px)) / (kNoteH + kGap), kRows, kMaxRows);
-    return (rows - base) * (kNoteH + kGap);
+    return (rowsFor(freed_ + px) - rowsFor(freed_)) * (kNoteH + kGap);
 }
 
 int SeqGrid::naturalHeight() const {
@@ -587,7 +597,7 @@ void SeqGrid::refresh() {
     // A taller window adds its pixels to those the folded rows free.
     // The same bound as noteRows_ (32 here made the pixels of the folded rows count as the window's).
     freed_ = freed;
-    noteRows_ = drum_ ? kRows : std::clamp(kRows + (freed + extraPx_) / (kNoteH + kGap), kRows, kMaxRows);
+    noteRows_ = drum_ ? kRows : rowsFor(freed + extraPx_);
     extraUsed_ = extraUsedFor(extraPx_);
 
     // The relative row of each visual row: every one from the bottom of the view, or folded to those of
@@ -641,6 +651,13 @@ void SeqGrid::refresh() {
     const ymseq::RectBounds rb = hasRb ? rectBounds() : ymseq::RectBounds{};
     // Notes the box takes (those starting in it), drawn framed over their whole length.
     const std::vector<ymseq::RectNote> boxed = hasRb && !drum_ ? curEd.rectNotes(rb) : std::vector<ymseq::RectNote>{};
+    // The edit cursor on a note (Indus, 22/12/2026 04:47): its frame round the whole note, steps [curS0, curS1).
+    int curS0 = -1, curS1 = -1;
+    if (!drum_ && s.curRow >= 0 && s.curRow < noteRows_ && s.curStep >= 0 && s.curStep < ymseq::kSteps)
+        if (const auto k = noteCovering(curEd, curLane, s.curStep, offs_[size_t(s.curRow)])) {
+            curS0 = k->s;
+            curS1 = k->s + std::max(1, k->v > 1 ? curEd.voiceDur(k->s, k->v) : curEd.noteLenAt(k->s));
+        }
 
     // Each shown column c (absolute step a): its step number, then the classes of its 13 note cells and of its control
     // cells.
@@ -658,6 +675,8 @@ void SeqGrid::refresh() {
     // past the one before and the one after, a grey area was drawn). Built for those the view shows only.
     struct Seg {
         int pat = -1, start = 0, steps = 0;
+        int own = 0;    // the steps the track plays of it, past which it is dead: its own length or division
+        int chain = 0;  // its place in the Song from the current pattern (-1 the one before, 1 the one after...)
         ymseq::Lane lane;
         std::optional<ymseq::LaneEditor> ed;
         VoiceSpans spans;
@@ -669,27 +688,36 @@ void SeqGrid::refresh() {
     {
         const int ppLo = ownLoop ? w_.patStep_ + s.viewStart - w_.trackStep_ : s.viewStart;
         const int ppHi = ppLo + builtCols();
-        const auto addSeg = [&](int pat, int start, int n) {
+        const auto addSeg = [&](int pat, int start, int n, int chain) {
             if (pat < 0 || start + n <= ppLo || start >= ppHi) return;  // a Rest: nothing there
             Seg& g = segs.emplace_back();
+            g.chain = chain;
             g.pat = pat;
             g.start = start;
             g.steps = n;
+            g.own = n;
+            if (const ymseq::TrackSeq& ts = w_.proj().tracks[size_t(w_.cur())]; ts.length > 0) {
+                g.own = std::min(n, ts.length);
+            } else {
+                int p = 1, q = 1;
+                if (ymengine::seqDivision(w_.resolution(), ts.division, p, q)) g.own = ymengine::seqDivisionSteps(n, p, q);
+            }
             g.lane = w_.proj().patterns[size_t(pat)].lane(w_.cur());
             ymseq::EditContext ctx = w_.context();
             ctx.length = ownLoop ? curLen : n;
             g.ed.emplace(g.lane, ctx);
         };
-        int at = 0;
+        int at = 0, k = 0;
         for (const SeqWindow::Side& d : sides.before) {
             at -= d.steps;
             if (at + d.steps <= ppLo) break;
-            addSeg(d.pat, at, d.steps);
+            addSeg(d.pat, at, d.steps, -++k);
         }
         at = curSteps;
+        k = 0;
         for (const SeqWindow::Side& d : sides.after) {
             if (at >= ppHi) break;
-            addSeg(d.pat, at, d.steps);
+            addSeg(d.pat, at, d.steps, ++k);
             at += d.steps;
         }
     }
@@ -714,6 +742,53 @@ void SeqGrid::refresh() {
     };
     const VoiceSpans curSpans = voiceSpans(curEd, true);
     for (Seg& g : segs) g.spans = voiceSpans(*g.ed, true);
+    // A note held over the end of a pattern into the next one the Song plays (Indus, 18/12/2026 10:58: Xenon, subsong 3,
+    // G2 into G3): its ties at the start of the next pattern drawn as its hold, in Paged and Centered alike, and no end
+    // drawn at the seam. The Song around the current pattern while it plays (songSides, whatever the view shows):
+    // chain 0 the current pattern, -1 the one before, 1 the one after...
+    const SeqWindow::SongSides around = ownLoop ? SeqWindow::SongSides{} : w_.songSides();
+    const auto chainPat = [&](int k) {
+        if (k == 0) return w_.proj().current;
+        const auto& v = k < 0 ? around.before : around.after;
+        const size_t i = size_t(std::abs(k) - 1);
+        return i < v.size() ? v[i].pat : -1;
+    };
+    const auto chainSteps = [&](int k) {
+        if (k == 0) return curSteps;
+        const auto& v = k < 0 ? around.before : around.after;
+        const size_t i = size_t(std::abs(k) - 1);
+        return i < v.size() ? std::clamp(v[i].steps, 1, ymseq::kSteps) : 0;
+    };
+    // The track's steps 0 to `a` of a lane all tied without a note: the hold of a note from before the pattern.
+    const auto tiedFromStart = [](const ymseq::Lane& l, int a) {
+        for (int k = 0; k <= a; ++k)
+            if (l.pat[size_t(k)] >= 0 || !l.tie[size_t(k)]) return false;
+        return true;
+    };
+    // The row of the note held into pattern `k` of the chain from the ones before it (-999: none), looked up once.
+    std::map<int, int> carryMemo;
+    const std::function<int(int)> carryRow = [&](int k) -> int {
+        if (const auto it = carryMemo.find(k); it != carryMemo.end()) return it->second;
+        int row = -999;
+        const int pat = chainPat(k), prev = chainPat(k - 1), n = chainSteps(k - 1);
+        if (pat >= 0 && prev >= 0 && n > 0 && !drum_) {
+            ymseq::Lane l = w_.proj().patterns[size_t(prev)].lane(w_.cur());
+            const ymseq::LaneEditor e(l, w_.context());
+            const int last = n - 1;
+            const int st = l.pat[size_t(last)] >= 0 ? last : l.tie[size_t(last)] ? e.noteStart(last) : -1;
+            if (st >= 0) row = e.relNote(st);
+            else if (tiedFromStart(l, last)) row = carryRow(k - 1);
+        }
+        carryMemo[k] = row;
+        return row;
+    };
+    // The first step of pattern `k` of the chain holds on the note before it.
+    const auto tiedIn = [&](int k) {
+        const int pat = chainPat(k);
+        if (pat < 0 || drum_) return false;
+        const ymseq::Lane& l = w_.proj().patterns[size_t(pat)].lane(w_.cur());
+        return l.pat[0] < 0 && l.tie[0];
+    };
     const auto patLabel = [](int pat) {
         return std::string(1, ymseq::bankLetter(pat)) + std::to_string(pat % ymseq::kBankSize + 1);
     };
@@ -739,7 +814,9 @@ void SeqGrid::refresh() {
         chordNames_[size_t(c)].clear();
         const ymseq::Lane& lane = seg ? seg->lane : curLane;
         const ymseq::LaneEditor& ed = seg ? *seg->ed : curEd;
-        const int effLen = ownLoop ? curLen : seg ? seg->steps : curLen;
+        // A pattern beside the current one Paged, on a track with a length of its own (Indus, 23/12/2026 10:39):
+        // dead past that length too, as the current one.
+        const int effLen = ownLoop ? curLen : seg ? seg->own : curLen;
         const ymseq::Pattern& srcPat = seg ? w_.proj().patterns[size_t(seg->pat)] : w_.proj().cur();
         const bool q = a >= 0 && a % bStep == 0, dead = a >= effLen, barHit = a >= 0 && a % bBar == 0;
         StepNum& sn = stepNums_[size_t(c)];
@@ -763,6 +840,8 @@ void SeqGrid::refresh() {
             deadLane.dead = true;
             for (auto& nc : cells_[size_t(c)]) nc = deadNote;
             for (auto& ln : lanes_) ln[size_t(c)] = deadLane;
+            // No CTL marks either (Indus, 17/12/2026 15:37): they were those of the step built there before.
+            foldSum_[size_t(c)].clear();
             // No VOL: the column kept the level of the step built there before.
             vol_[size_t(c)] = 15;
             volHeld_[size_t(c)] = false;
@@ -787,7 +866,13 @@ void SeqGrid::refresh() {
             chordNames_[size_t(c)] = ymseq::chordName(absNotes, sc, root);
         }
         // The root note goes on at the next step (tied, no new note there): this step is not its last.
-        const bool tieNext = a + 1 < effLen && lane.tie[A + 1] && lane.pat[A + 1] < 0;
+        const int chain = seg ? seg->chain : 0;
+        const bool tieNext = a + 1 < effLen ? lane.tie[A + 1] && lane.pat[A + 1] < 0
+                                            : !ownLoop && a + 1 == effLen && tiedIn(chain + 1);
+        // Held from the pattern before (its ties from step 1 on, no note of its own yet).
+        const int carried = !ownLoop && !drum_ && barRows && lane.pat[A] < 0 && lane.tie[A] && tiedFromStart(lane, a)
+                                ? carryRow(chain)
+                                : -999;
         for (int r = 0; r < noteRows_; ++r) {
             const int row = offs_[size_t(r)];
             NoteCell& nc = cells_[size_t(c)][size_t(r)];
@@ -798,7 +883,7 @@ void SeqGrid::refresh() {
             bool held = false, last = false, rootHeld = false;
             if (barRows && !on && lane.pat[A] < 0 && lane.tie[A]) {  // step covered by a held note
                 const int st = ed.noteStart(a);
-                if (st >= 0 && ed.relNote(st) == row) {
+                if ((st >= 0 && ed.relNote(st) == row) || (carried != -999 && carried == row)) {
                     held = rootHeld = true;
                     last = !tieNext;
                 }
@@ -845,7 +930,12 @@ void SeqGrid::refresh() {
             nc.offsc = !drum_ && !ymseq::inScale(row + octBase, sc, root);
             nc.sel = !side && ((!selRow_ && selA_ >= 0 && a >= blockLo() && a <= blockHi()) ||
                      (hasRb && a >= rb.a && a <= rb.b && row >= rb.r1 && row <= rb.r2));
-            nc.cur = !side && a == s.curStep && r == s.curRow;
+            nc.cur = !side && r == s.curRow && (curS0 >= 0 ? a >= curS0 && a < curS1 : a == s.curStep);
+            if (nc.cur && curS0 >= 0) {
+                nc.curSpan = true;
+                nc.curFirst = a == curS0;
+                nc.curLast = a == curS1 - 1;
+            }
             nc.on = on;
             nc.qtr = q;
             nc.bar = barHit && c > 0;  // first column: the black name column already marks it
@@ -1071,10 +1161,57 @@ void SeqGrid::buildGhosts(const ymseq::LaneEditor& ed, const Sides& sides) {
             }
             continue;
         }
+        // A track with a length of its own (no division of its own) loops on its own (Indus, 24/12/2026 08:06,
+        // Paged or Centered, its ghost showed in the current pattern only): each column shows the step it
+        // plays there, read in the lane of the pattern then played. Stopped, the current pattern's steps past its
+        // loop repeat the loop from its phase, as the Tracker shows them; playing, the engine's step
+        // of the track goes on across the columns, from each start of a pattern with Restart on Pattern (and on a
+        // Song entry, for the patterns beside: Claude's choice PROPOSED, the entry beside taken as another one).
+        const ymseq::TrackSeq& tj = pr.tracks[size_t(j)];
+        int pD = 1, qD = 1;
+        if (tj.length > 0 && !ymengine::seqDivision(w_.resolution(), tj.division, pD, qD)) {
+            const int lenJ = std::clamp(tj.length, 1, ymseq::kSteps);
+            const int ph = std::clamp(tj.phase, 0, lenJ - 1);
+            const int js = w_.tracksStep_[size_t(j)];
+            const bool live = w_.patStep_ >= 0 && js >= 0;
+            const auto restart = ymengine::SeqRestart(std::clamp(tj.restart, 0, ymengine::kSeqRestarts - 1));
+            const int cols = std::min(builtCols(), int(ghosts_.size()));
+            const auto mod = [](int64_t a, int n) { return int(((a % n) + n) % n); };
+            for (const Source& src : sources) {
+                const ymseq::Pattern& pat = src.side ? pr.patterns[size_t(src.pat)] : pr.cur();
+                const ymseq::Lane& l = pat.lane(j);
+                const int n = src.side ? std::max(1, pat.steps) : curSteps;
+                const int rel = src.offset - shift;  // where it starts, in the current pattern's steps
+                const bool own = restart == ymengine::SeqRestart::Pattern ||
+                                 (src.side && restart == ymengine::SeqRestart::SongEntry);
+                const auto stepAt = [&](int s) {
+                    if (live) return own ? mod(int64_t(s) + ph, lenJ) : mod(int64_t(js) + rel + s - w_.patStep_, lenJ);
+                    return s < lenJ ? s : ph + (s - lenJ) % (lenJ - ph);
+                };
+                // The note that covers each step (its start, -1 none): a tie does not cross the loop's start.
+                int prevStep = -1, head = -1;
+                for (int s = 0; s < n; ++s) {
+                    const int sj = stepAt(s);
+                    if (l.pat[size_t(sj)] >= 0) head = s;
+                    else if (!(head >= 0 && sj == prevStep + 1 && l.tie[size_t(sj)])) head = -1;
+                    prevStep = sj;
+                    if (head < 0) continue;
+                    const int st = stepAt(head);
+                    const int row = (ymseq::octaveOf(l.oct[size_t(st)], tj.octave) + 1) * 12 + l.pat[size_t(st)] - base;
+                    const int r = rowOf(row);
+                    const int c = src.offset + s - start;
+                    if (r < 0 || r >= noteRows_ || c < 0 || c >= cols) continue;
+                    const int at = rel + s;
+                    if (src.side ? at >= 0 && at < curSteps : (at < 0 || at >= curSteps) && sources.size() > 1) continue;
+                    const int nx = s + 1 < n ? stepAt(s + 1) : -1;
+                    const bool last = nx < 0 || l.pat[size_t(nx)] >= 0 || nx != sj + 1 || !l.tie[size_t(nx)];
+                    ghosts_[size_t(c)][size_t(r)] = {true, s == head, last, int8_t(j)};
+                }
+            }
+            continue;
+        }
         for (const Source& src : sources) {
             const bool side = src.side;
-            // A track with a length of its own loops on its own: its notes of the current pattern only.
-            if (side && pr.tracks[size_t(j)].length) continue;
             const ymseq::Pattern& pat = side ? pr.patterns[size_t(src.pat)] : pr.cur();
             const ymseq::Lane& l = pat.lane(j);
             const int len = side ? pat.steps : pr.trackLength(j);
@@ -1292,8 +1429,12 @@ void SeqGrid::paint(Painter& p) {
                 const LaneCell& ref = lanes_[size_t(SeqLane::Vol)][size_t(c)];
                 const bool play = start + c == playStep_ && !smooth;
                 if (ref.dead) p.beginOpacity(r, 0.35);
-                // kPaper: white in Color too, its columns as in Mono (Indus, 18/11/2026 06:27).
-                p.fill(r, play ? playInk() : ref.qtr ? kQtr : colors::kPaper);
+                // kPaper: white in Color too, its columns as in Mono (Indus, 18/11/2026 06:27). Before and after
+                // the pattern, the grid's dead grey as the other rows (Indus, 17/12/2026 15:37).
+                p.fill(r, play       ? playInk()
+                          : ref.dead ? cellBackground((ref.qtr ? kQtrBit : 0u) | kDead).c
+                          : ref.qtr  ? kQtr
+                                     : colors::kPaper);
                 if (!foldSum_[size_t(c)].empty())
                     p.fill({r.x + (r.w - 6) / 2, r.y + (r.h - 6) / 2, 6, 6}, play ? colors::kWhite : colors::kBlack);
                 if (ref.dead) p.endOpacity();
@@ -1329,10 +1470,42 @@ void SeqGrid::paint(Painter& p) {
                 for (int k = 0; k < 4; ++k) p.fill({x - 3 + k, y + k, 8 - 2 * k, 1}, ink);
                 break;
             }
+    paintCtrlFrame(p);
     shift_ = 0;
     // The playhead, fixed; black in monochrome, over the VOL row too, as the rest of its column
     // (Indus, 05/12/2026 22:55).
     if (smooth) p.shade(band, playInk(), gemui::falconLook() ? 0.45 : 0.6);
+}
+
+// The steps and the notes the pads of a grid controller cover, framed as in the Session (Indus, 12/12/2026 09:53,
+// « Il faut un cadre de repérage de position du contrôleur comme celui de session »). An edge beyond the
+// columns or the note rows shown stays out of sight; the frame over the note rows only.
+void SeqGrid::paintCtrlFrame(Painter& p) const {
+    const SessionWindow::SeqFrame& f = w_.m_.sessionWindow().seqFrame();
+    if (!f.pianoRoll) return;
+    const Rect gb = bounds();
+    const int lo = f.row0, hi = f.row0 + f.rows - 1;
+    int top = gb.bottom(), bottom = gb.y, offTop = INT_MIN, offBottom = INT_MAX, y0 = INT_MAX, y1 = INT_MIN;
+    for (const RowBox& b : rows()) {
+        if (b.kind != RowBox::Kind::Note) continue;
+        const int off = rowOff(b.index), y = gb.y + b.y;
+        top = std::min(top, y);
+        bottom = std::max(bottom, y + b.h);
+        offTop = std::max(offTop, off);
+        offBottom = std::min(offBottom, off);
+        if (off < lo || off > hi) continue;
+        y0 = std::min(y0, y);
+        y1 = std::max(y1, y + b.h);
+    }
+    if (top >= bottom) return;
+    constexpr int kOut = 12;  // an edge out of sight: beyond the clip, frame included
+    if (hi > offTop) y0 = top - kOut;
+    if (lo < offBottom) y1 = bottom + kOut;
+    if (y0 >= y1) return;
+    const int c0 = f.col0 - w_.ses().viewStart, c1 = c0 + f.cols - 1;
+    const int x0 = colX(c0), x1 = colX(c1) + cellW(c1);
+    const gemui::ClipScope clip(p, Rect{gb.x, top - 4, gb.w, bottom - top + 8});
+    SessionGrid::paintFrame(p, Rect{x0, y0, x1 - x0, y1 - y0});
 }
 
 bool SeqGrid::scrollCells(double fracBefore) {
@@ -1461,7 +1634,22 @@ void SeqGrid::paintNoteCell(Painter& p, const Rect& r, const NoteCell& c, bool p
         if (bg.stripes) stripes(p, r, pad);
         else p.fill(r, bg.c);
     }
-    insetShadow(p, pad, (c.on && c.sel && !c.boxed) || c.cur, c.bar);
+    insetShadow(p, pad, (c.on && c.sel && !c.boxed) || (c.cur && !c.curSpan), c.bar);
+    if (c.curSpan) {
+        // The cursor round the whole note, across the gaps between its steps: 4 px green, in monochrome a
+        // black frame between two white edges, as the cursor of one cell.
+        const int x0 = c.curFirst ? pad.x : r.x, x1 = c.curLast ? pad.right() : r.right() + gapW();
+        const auto band = [&](int in, int th, Color ink) {
+            p.fill({x0, pad.y + in, x1 - x0, th}, ink);
+            p.fill({x0, pad.bottom() - in - th, x1 - x0, th}, ink);
+            if (c.curFirst) p.fill({pad.x + in, pad.y + in, th, pad.h - 2 * in}, ink);
+            if (c.curLast) p.fill({pad.right() - in - th, pad.y + in, th, pad.h - 2 * in}, ink);
+        };
+        if (!gemui::falconLook() && !gemui::prototypeLook()) {
+            band(0, 4, colors::kWhite);
+            band(1, 2, colors::kBlack);
+        } else band(0, 4, colors::kGreen);
+    }
     if (c.boxed) {
         // One 4 px green frame round the whole note taken by the box: top and bottom on each of its steps and
         // across the gap to the next one, the left side on its first step, the right side on its last.
@@ -2913,7 +3101,9 @@ void SeqGrid::release() {
     }
     if (moving_ && !moving_->moved && w_.ses().tool == 0) {
         // Move tool, a click without a drag (eighth DAW test, item 92): only the cursor goes there. It used to
-        // act like the Draw tool, removing the note or cutting it to the length of the figure.
+        // act like the Draw tool, removing the note or cutting it to the length of the figure. On a held step, the cursor
+        // goes to the note's start (Indus, 22/12/2026 04:47): what is typed next acts on the note.
+        w_.ses().curStep = moving_->from;
         moving_.reset();
         paint_.reset();
         refresh();
@@ -3255,6 +3445,23 @@ void fillF(Canvas& cv, double x, double y, double w, double h, Color c) {
     }
 }
 
+// The same rectangle in negative: each pixel's colour inverted, blended by its coverage.
+void invertF(Canvas& cv, double x, double y, double w, double h) {
+    if (w <= 0 || h <= 0) return;
+    const int x0 = std::max(0, int(std::floor(x))), x1 = std::min(cv.width(), int(std::ceil(x + w)));
+    const int y0 = std::max(0, int(std::floor(y))), y1 = std::min(cv.height(), int(std::ceil(y + h)));
+    for (int py = y0; py < y1; ++py) {
+        const double cy = std::min(y + h, py + 1.0) - std::max(y, double(py));
+        for (int px = x0; px < x1; ++px) {
+            const double cx = std::min(x + w, px + 1.0) - std::max(x, double(px));
+            const double a = std::clamp(cx * cy, 0.0, 1.0);
+            if (a <= 0) continue;
+            const Color was = cv.at(px, py), neg = was ^ 0x00FFFFFFu;
+            cv.pixel(px, py, a >= 1 ? neg : gemui::mix(neg, was, a));
+        }
+    }
+}
+
 }  // namespace
 
 SeqOverview::Layout SeqOverview::layout() const {
@@ -3346,6 +3553,11 @@ SeqOverview::Layout SeqOverview::layout() const {
         return L;
     }
     L.origin = fixed ? L.curStart + playing + w_.playFrac_ - ymseq::kSteps / 2 : L.curStart;
+    // Paged while the Song plays (Indus, 23/12/2026 10:33-10:35, « Le curseur de l'overview doit retourner au
+    // début lors d'un changement de clip au même moment que le curseur principal »): the left edge of the grid's page,
+    // which may start on a pattern played before, so that the overview goes on over the patterns that follow
+    // and comes back with the grid.
+    if (!fixed && w_.pagedAhead()) L.origin = L.curStart + std::min(0, w_.ses().viewStart);
     return L;
 }
 
@@ -3468,9 +3680,14 @@ void SeqOverview::paint(Painter& p) {
         side(rx + rw - 1, vy + 1, 2, vh - 2);
     }
     const int ls = w_.patStep_;  // playhead: the pattern's step, whatever the focused track's own length
-    if (ls >= 0)
-        fillF(canvas_, x(L.curStart + ls + (w_.fixedPlayhead() ? w_.playFrac_ : 0)), 0, std::max(1.0, bw), H,
-              playInk());  // black in monochrome
+    if (ls >= 0) {
+        const double px = x(L.curStart + ls + (w_.fixedPlayhead() ? w_.playFrac_ : 0)), pw = std::max(1.0, bw);
+        // Monochrome: in negative, the notes under it white, the white black (Indus, 23/12/2026 10:30, « les
+        // parties des notes sous le curseur de position de l'overview devraient être en négatif »); black before.
+        // Color: green over them.
+        if (!gemui::falconLook() && !gemui::prototypeLook()) invertF(canvas_, px, 0, pw, H);
+        else fillF(canvas_, px, 0, pw, H, playInk());
+    }
     const Rect b = bounds();
     p.frame(b, 2, colors::kBlack);
     canvas_.blit(p, {b.x + 2, b.y + 2, b.w - 4, b.h - 4});

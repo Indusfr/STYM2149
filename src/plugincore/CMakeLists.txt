@@ -50,7 +50,7 @@ add_library(stym_plugincore STATIC
 target_include_directories(stym_plugincore PUBLIC include)
 # The version written in the header of a project file.
 target_compile_definitions(stym_plugincore PRIVATE STYM_VERSION="${PROJECT_VERSION}")
-target_link_libraries(stym_plugincore PUBLIC ymengine ymseq ymio PRIVATE stym_tempo stym_lua)
+target_link_libraries(stym_plugincore PUBLIC ymengine ymseq ymio PRIVATE stym_tempo stym_lua stym_assets)
 target_compile_features(stym_plugincore PUBLIC cxx_std_20)
 set_target_properties(stym_plugincore PROPERTIES POSITION_INDEPENDENT_CODE ON)
 stym_warnings(stym_plugincore)

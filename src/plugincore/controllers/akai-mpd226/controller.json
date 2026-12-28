@@ -1,0 +1,32 @@
+{
+  "format": 1,
+  "id": "akai-mpd226",
+  "name": "MPD226 (preset 1, pads only)",
+  "status": "documentation",
+  "vendor": "Akai",
+  "ports": {
+    "in": [
+      "MPD226"
+    ],
+    "out": [
+      "MPD226"
+    ]
+  },
+  "map": [],
+  "grid": {
+    "rows": 4,
+    "cols": 4,
+    "channel": 10,
+    "notes": {
+      "first": 36,
+      "rowStep": 4
+    },
+    "colors": {
+      "off": 0,
+      "clip": 127,
+      "playing": 127,
+      "queued": 127,
+      "stopping": 127
+    }
+  }
+}

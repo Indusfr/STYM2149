@@ -11,12 +11,16 @@
 // - closes 260 ms after the pointer leaves (220 ms for a submenu), or on a press elsewhere;
 // - a menu of the bar opens when its title is hovered, and the title stays in reverse video;
 // - long list in columns (chordCols, .gemmenu.cols): flex-direction:column and flex-wrap:wrap within a height of
-//   max(120, desktop height - 120) px, frame included; each column as wide as its widest entry.
+//   max(120, desktop height - 120) px, frame included; each column as wide as its widest entry;
+// - a list taller than the desktop otherwise (Indus, 25/12/2026 16:20-16:58, History in the Player's Mini
+//   view): cut at the desktop's edge, 4 px in, with a GEM vertical scroll bar inside its right frame; the arrows, the
+//   track, the thumb and the wheel move it by entries.
 // On the keyboard, the menu only takes Escape (it closes): the other keys go to the page, as in the prototype.
 // The menus are popups owned by the desktop: a MenuList lives from open() until it closes, and its entries are copies
 // (MenuItem::pick is called after the menu is destroyed, so it may open another menu or a box).
 #pragma once
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -88,6 +92,8 @@ inline int nextPickIndex(const std::vector<MenuItem>& items) noexcept {
 }
 
 
+class MenuScroll;
+
 // A drop-down menu or a submenu. Built and shown by open() (a submenu by its parent on hover); the desktop owns it.
 class MenuList : public Widget {
 public:
@@ -125,8 +131,18 @@ public:
     // Entries and checked entry (screenshots, tests).
     const std::vector<MenuItem>& items() const noexcept { return items_; }
     int checked() const noexcept { return checked_; }
-    // Rectangle of an entry (index in items()); empty if it does not exist (tests).
+    // Rectangle of an entry (index in items()); empty if it does not exist (tests). Scrolled out of sight: where it
+    // would be, outside the list.
     Rect itemRect(int item) const noexcept;
+    // A list cut at the desktop's edge: its scroll bar, the first entry shown, the entries shown at once;
+    // scrollTo shows entries from `first` (clamped).
+    static constexpr int kScrollW = 16;
+    bool scrolls() const noexcept { return bar_ != nullptr; }
+    int firstShown() const noexcept { return top_; }
+    int shownRows() const noexcept { return shown_; }
+    int maxFirst() const noexcept { return maxTop_; }
+    void scrollTo(int first);
+    Rect scrollBarRect() const noexcept;
 
     void paint(Painter& p) override;
     bool acceptsMouse() const noexcept override { return true; }
@@ -136,8 +152,10 @@ public:
     void mouseDown(const MouseEvent& e) override;
     void mouseUp(const MouseEvent& e) override;
     std::string tipAt(Point p) const override;
+    bool mouseWheel(const WheelEvent& e) override;
 
 private:
+    friend class MenuScroll;
     // An entry laid out: its rectangle (on the desktop once the menu is placed), its index in items_ and its index
     // among the plain entries.
     struct Row {
@@ -157,6 +175,12 @@ private:
     // of the menu, frame included. The rectangles of the entries are relative to the inside of the frame.
     Size arrange(int maxH);
     void widen(Size& size, int minW) noexcept;
+    // Cuts the list to maxH px, frame included, when it is taller: the scroll bar's room added to the width.
+    void cut(Size& size, int maxH);
+    // Once the rows are on the desktop: the scroll bar placed and the rows from top_.
+    void startScroll();
+    void placeRows();
+    void countShown();
     void paintGem(Painter& p);
     int rowAt(Point p) const noexcept;
     std::string shownLabel(const Row& row) const;
@@ -182,6 +206,12 @@ private:
     Desktop* desk_ = nullptr;
     bool over_ = false;  // opened over other popups (openOver)
     bool shadow_ = false;  // GEM shadow of a pop-up
+    // Cut list: rows' offsets from the first, the height of the list inside the frame, its top on the
+    // desktop, the first row shown, the rows shown, the last first row.
+    std::vector<int> offset_;
+    int listH_ = 0, listY_ = 0, top_ = 0, shown_ = 0, maxTop_ = 0;
+    bool cut_ = false;
+    std::unique_ptr<MenuScroll> bar_;
 };
 
 // .menubar: white background, 2 px bottom rule, 8 px padding; titles (4 px / 10 px padding) on the left, indicators

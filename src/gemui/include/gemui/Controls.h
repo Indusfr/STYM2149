@@ -9,6 +9,7 @@
 // click() / input() that stand for the user's action; the setters never call them.
 #pragma once
 #include <functional>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -158,6 +159,16 @@ public:
     // The text is a name the user gave (a patch, a track): measured and drawn as it is, never translated.
     void setRaw(bool raw);
     bool raw() const noexcept { return raw_; }
+    // A text wider than the box is cut and ends with "..." (Indus, 14/12/2026 02:33): a port's or a
+    // controller's long name in Settings; the menu keeps it whole.
+    void setElide(bool on);
+    // Part of the text, bytes [from, to), drawn grey as a disabled button's text; from == to: none. Not
+    // drawn when the text is cut (setElide).
+    void setDimPart(size_t from, size_t to);
+    std::pair<size_t, size_t> dimPart() const noexcept { return {dimFrom_, dimTo_}; }
+    bool elide() const noexcept { return elide_; }
+    // Cut, a raw text (a name as the system gives it) heads its tooltip whole.
+    std::string tipAt(Point p) const override;
 
     // Content, padding and borders (at least the minimum width); the height counts the 4 px green rule of a selected
     // tab instead of its bottom border.
@@ -225,6 +236,8 @@ private:
     Color tint_{};
     bool classOff_ = false;  // setDisabledOpacity called: the disabled text stays black
     bool raw_ = false;
+    bool elide_ = false;
+    size_t dimFrom_ = 0, dimTo_ = 0;
     int padY_ = -1, padX_ = -1;  // < 0: those of the style
     double minWidth_ = 0;
 };
@@ -316,6 +329,9 @@ public:
     std::function<void(double)> onChange;
     std::function<void()> onGestureStart, onGestureEnd;
     std::function<void(Point)> onContext;  // right click
+    // The value an arrow goes to from `value` (dir -1 or +1), in place of one step (the tempo sliders, whose step of
+    // 0.01 BPM an arrow could not show); clamped and snapped as any value.
+    std::function<double(double value, int dir)> arrowTo;
 
     void paint(Painter& p) override;
     double opacity() const noexcept override { return enabled() ? 1.0 : kOpacitySliderOff; }
@@ -324,6 +340,12 @@ public:
     void mouseDrag(const MouseEvent& e) override;
     void mouseUp(const MouseEvent& e) override;
     void mouseCancel() override;
+    // The wheel over the slider (Indus, 18/12/2026 03:13): a notch up raises the value by one step (that of the
+    // arrows, arrowTo included), Shift by ten, Ctrl by the slider's own step (the finest); the notches of one turn are
+    // one gesture, ended kWheelGestureMs after the last. Off with setWheel(false).
+    bool mouseWheel(const WheelEvent& e) override;
+    void setWheel(bool on) { wheel_ = on; }
+    static constexpr double kWheelGestureMs = 400;
     Pointer pointer() const noexcept override { return Pointer::Hand; }
 
     // Thumb (tests, layout); a ScrollBar's is its own.
@@ -351,6 +373,10 @@ private:
     int arrowDir_ = 0;  // pressed arrow: -1 left, +1 right
     Point pointer_;  // last pointer position during an arrow press (no step while it is off the arrow)
     uint32_t repeat_ = 0;  // Desktop::TimerId
+    bool wheel_ = true;
+    bool wheeling_ = false;     // a wheel gesture open (onGestureStart sent)
+    uint32_t wheelEnd_ = 0;     // Desktop::TimerId that closes it
+    std::shared_ptr<char> alive_;  // expires with the slider: its timer then does nothing
 };
 
 // First number of a typed value (sign, digits, a point or a comma before the decimals), as a ValueField starts its
@@ -398,6 +424,7 @@ public:
     void setEditable(bool e);
     // .val.dis: 30 % opacity, no input.
     void setDim(bool d);
+    bool dim() const noexcept { return dim_; }
     bool editing() const noexcept { return editing_; }
     // What the field shows: while it is typed into, the input (with a mask, the mask with the digits typed and "_"
     // at the free positions); otherwise its text.
@@ -512,6 +539,8 @@ public:
 
     void setLegend(std::string l);
     void setHint(std::string h);
+    // The note's font: 6x6 (Face::kSmall, by default) or 8x8 (Face::kSystem: the Player's playlist length).
+    void setHintFace(Face f);
     const std::string& legend() const noexcept { return legend_; }
     const std::string& hint() const noexcept { return hint_; }
     void setOpacity(double a);
@@ -527,6 +556,7 @@ public:
 
 private:
     std::string legend_, hint_;
+    Face hintFace_ = Face::kSmall;
     double opacity_ = 1;
     int inset_ = 12;
 };
@@ -564,10 +594,13 @@ public:
     void setMovable(bool m) noexcept { movable_ = m; }
     std::function<void(Point)> onGrab, onDrag;
     std::function<void()> onDrop;
+    // A double click outside the boxes (the Piano Roll's clip name); none: nothing.
+    std::function<void()> onDoubleClick;
 
     void paint(Painter& p) override;
     bool acceptsMouse() const noexcept override { return true; }
     void mouseDown(const MouseEvent& e) override;
+    void mouseDoubleClick(const MouseEvent& e) override;
     void mouseDrag(const MouseEvent& e) override;
     void mouseUp(const MouseEvent& e) override;
     void mouseCancel() override {  // a move in progress stops where it is

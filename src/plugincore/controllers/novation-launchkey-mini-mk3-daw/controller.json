@@ -1,0 +1,96 @@
+{
+  "format": 1,
+  "id": "novation-launchkey-mini-mk3-daw",
+  "name": "Launchkey Mini MK3 (DAW mode)",
+  "status": "documentation",
+  "vendor": "Novation",
+  "script": "controller.lua",
+  "ports": {
+    "in": [
+      "Launchkey Mini MK3 DAW",
+      "MIDIIN2 (Launchkey Mini MK3"
+    ],
+    "out": [
+      "Launchkey Mini MK3 DAW",
+      "MIDIIN2 (Launchkey Mini MK3"
+    ]
+  },
+  "init": [
+    "9F 0C 7F",
+    "BF 03 02",
+    "BF 09 03"
+  ],
+  "exit": [
+    "9F 0C 00"
+  ],
+  "map": [
+    {
+      "key": "CC115",
+      "id": "cmd:playStop",
+      "channel": 16
+    },
+    {
+      "key": "CC117",
+      "id": "cmd:record",
+      "channel": 16
+    }
+  ],
+  "grid": {
+    "rows": 2,
+    "cols": 8,
+    "channel": 1,
+    "notes": [
+      [
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103
+      ],
+      [
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119
+      ]
+    ],
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 3,
+    "buttons": {
+      "scenes": [
+        "CC104"
+      ]
+    }
+  }
+}

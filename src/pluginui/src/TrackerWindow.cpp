@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -48,7 +49,7 @@ namespace colors = gemui::colors;
 constexpr gemui::Color kColGrey = gemui::rgb(0xE6, 0xE6, 0xE6), kFaceQtr = gemui::rgb(0xD8, 0xD8, 0xD8),
                           kFaceBar = gemui::rgb(0xCA, 0xCA, 0xCA), kFaceCur = gemui::rgb(0xA8, 0xA8, 0xA8);
 constexpr gemui::Color kQtr = gemui::rgb(0xE8, 0xE8, 0xE8), kBar = gemui::rgb(0xD0, 0xD0, 0xD0),
-                       kSel = gemui::rgb(0xBF, 0xE8, 0xBF), kSelMono = gemui::rgb(0xC0, 0xC0, 0xC0),
+                       kSelInk = gemui::rgb(0x00, 0xA0, 0x00),  // at a quarter: BFE7BF on white
                        kNum = gemui::rgb(0x60, 0x60, 0x60), kDot = gemui::rgb(0x9C, 0x9C, 0x9C), kDead = gemui::rgb(0xB8, 0xB8, 0xB8),
                        kRepeat = gemui::rgb(0x78, 0x78, 0x78),  // a loop's line repeated
                        kGreenPale = gemui::rgb(0x9C, 0xDC, 0x9C);  // the line played on a repeated loop
@@ -77,6 +78,12 @@ SeqLane seqLaneOf(ymseq::TrackerRow r) noexcept;  // the Piano Roll row a row co
 // An effect's command in words (below); bank: the project's pitch tables, which an Mxx beyond M01 names.
 std::string cmdTip(uint16_t c, const std::vector<ymseq::PitchSlot>& bank);
 std::string rowTip(ymseq::TrackerRow r);  // a row column's help (below)
+// The CH column's help.
+const char* const kChTip =
+    "CH: the YM channel this Digidrum hit plays on: the Hxx of this line, which wins over the sample's own channel; "
+    "else the sample's own channel, or the track's (the Hxx of the lines above, of the patterns before it in the "
+    "Song, or the settings). Type A, B or C: the line's Hxx; Delete takes it away";
+
 
 // At most `n` characters of a UTF-8 text, whole: an accented letter or a symbol is never cut in two.
 std::string cutUtf8(const std::string& s, size_t n) {
@@ -107,7 +114,7 @@ void smallButton(Button& b) {
 
 // ------------------------------------------------------------------------------------------- fields
 
-TrackerPos trackerPos(int index, int nv, int fx) noexcept {
+TrackerPos trackerPos(int index, int nv, int fx, int ch, int ins) noexcept {
     TrackerPos p;
     if (index <= 0) return p;
     if (index <= nv) {
@@ -116,6 +123,14 @@ TrackerPos trackerPos(int index, int nv, int fx) noexcept {
         return p;
     }
     index -= nv;
+    if (ins <= 0) index += 3;  // no INS: the fields after it
+    if (ch > 0) {  // INS, then CH, then the rest one further
+        if (index == 4) {
+            p.field = TrackerField::Ch;
+            return p;
+        }
+        if (index > 4) --index;
+    }
     if (index < 5) {
         p.field = TrackerField(int(TrackerField::InsHi) + index - 1);
         return p;
@@ -130,16 +145,23 @@ TrackerPos trackerPos(int index, int nv, int fx) noexcept {
     return p;
 }
 
-int trackerIndex(TrackerPos p, int nv, int fx) noexcept {
+int trackerIndex(TrackerPos p, int nv, int fx, int ch, int ins) noexcept {
+    ch = ch > 0 ? 1 : 0;
+    if (ins <= 0) {  // no INS: its fields go to the next one, the others three before
+        if (p.field == TrackerField::InsHi || p.field == TrackerField::InsMid || p.field == TrackerField::InsLo)
+            return nv + 1;
+        if (p.field != TrackerField::Note && p.field != TrackerField::Voice) return trackerIndex(p, nv, fx, ch, 1) - 3;
+    }
     switch (p.field) {
     case TrackerField::Note: return 0;
     case TrackerField::Voice: return 1 + std::clamp(p.column, 0, std::max(0, nv - 1));
     case TrackerField::InsHi:
     case TrackerField::InsMid:
-    case TrackerField::InsLo:
-    case TrackerField::Vol: return nv + 1 + int(p.field) - int(TrackerField::InsHi);
-    case TrackerField::Row: return nv + 5 + 3 * fx + p.column;
-    default: return nv + 5 + 3 * p.column + int(p.field) - int(TrackerField::FxLetter);
+    case TrackerField::InsLo: return nv + 1 + int(p.field) - int(TrackerField::InsHi);
+    case TrackerField::Ch: return ch ? nv + 4 : nv + 1;  // none: INS
+    case TrackerField::Vol: return nv + 4 + ch;
+    case TrackerField::Row: return nv + 5 + ch + 3 * fx + p.column;
+    default: return nv + 5 + ch + 3 * p.column + int(p.field) - int(TrackerField::FxLetter);
     }
 }
 
@@ -228,6 +250,8 @@ void TrackerWindow::fontMenu() {
 bool TrackerWindow::fixedCursor() const {
     return ses().trackerFollow && m_.host_.preference("trackerCursor", "moving") == "fixed";
 }
+bool TrackerWindow::centeredNow() const { return playing_ && fixedCursor(); }
+bool TrackerWindow::pagedNow() const { return playing_ && ses().trackerFollow && !fixedCursor(); }
 std::pair<int, int> TrackerWindow::firstRange() const {
     const int rows = std::max(1, grid_.rows() - 1);
     if (fixedCursor()) {
@@ -251,9 +275,11 @@ int TrackerWindow::laneLength(int t, const ymseq::Pattern* side) const noexcept 
 }
 
 // Centered (Indus, 08/12/2026 03:30): a line past the loop of a track of its own length shows the line of the
-// loop it repeats, from its phase on; -1 elsewhere (a division of its own: its steps are not the lines).
+// loop it repeats, from its phase on; -1 elsewhere (a division of its own: its steps are not the lines). In every
+// mode (Indus, 22/12/2026 03:55: « un clip en polymétrie doit se répéter dans la colonne mais les
+// répétitions de polymétrie sont à afficher en gris »).
 int TrackerWindow::repeatOf(int t, int s) const noexcept {
-    if (!fixedCursor() || t < 0 || t >= ymseq::kTracks) return -1;
+    if (t < 0 || t >= ymseq::kTracks) return -1;
     const ymseq::TrackSeq& ts = proj().tracks[size_t(t)];
     const int len = trackLength(t);
     if (ts.length <= 0 || ts.division >= 0 || s < len || len <= 0) return -1;
@@ -262,6 +288,8 @@ int TrackerWindow::repeatOf(int t, int s) const noexcept {
 }
 // The line an edit at the cursor writes: the loop's own line on a repeat.
 int TrackerWindow::editRow() const noexcept {
+    // The INS, VOL or an effect of a merged hit: the Digidrum track's own line, as the hit's note.
+    if (fieldTrack() != cursorTrack()) return cursorRow();
     const int r = repeatOf(cursorTrack(), cursorRow());
     return r >= 0 ? r : cursorRow();
 }
@@ -274,7 +302,14 @@ int TrackerWindow::polyRow(int t) const noexcept {
     if (m_.seq_.sessionOn_) {
         const size_t k = size_t(std::clamp(t, 0, ymseq::kTracks - 1));
         const int clip = m_.seq_.sessionClips_[k];
-        return clip >= 0 && clip == columnClip(t) && trackStep_[k] >= 0 ? int(trackStep_[k]) : kSilentRow;
+        if (clip >= 0 && clip == columnClip(t) && trackStep_[k] >= 0) return int(trackStep_[k]);
+        // Merge Digi (Indus, 22/12/2026 21:17): the Digidrum track's clip playing alone lights its row.
+        // Not yet stepping (a count-in): no row (review, N1).
+        if (silentOf(t) == 1) {
+            const int ds = trackStep_[size_t(std::clamp(digiTrackOf(t), 0, ymseq::kTracks - 1))];
+            return ds >= 0 ? ds : kSilentRow;
+        }
+        return kSilentRow;
     }
     const ymseq::TrackSeq& ts = proj().tracks[size_t(std::clamp(t, 0, ymseq::kTracks - 1))];
     const int own = ts.length;
@@ -297,7 +332,8 @@ int TrackerWindow::cursorField() const noexcept {
 TrackerPos TrackerWindow::curPos() const { return posOf(cursorTrack(), cursorField()); }
 int TrackerWindow::fields(int t) const {
     if (collapsed(t)) return 1;  // the note alone
-    return trackerFields(fxColumns(t), voiceColumns(t), int(rowColumns(t).size()));
+    return trackerFields(fxColumns(t), voiceColumns(t), int(rowColumns(t).size()), chColumn(t) ? 1 : 0,
+                         insColumn(t) ? 1 : 0);
 }
 bool TrackerWindow::collapsed(int t) const {
     return t >= 0 && t < ymseq::kTracks && proj().tracks[u(t)].collapsed;
@@ -320,7 +356,189 @@ void TrackerWindow::toggleCollapse(int t, bool all) {
     ses().trackerField = std::clamp(ses().trackerField, 0, fields(cursorTrack()) - 1);
     refresh();
 }
-TrackerPos TrackerWindow::posOf(int t, int field) const { return trackerPos(field, voiceColumns(t), fxColumns(t)); }
+TrackerPos TrackerWindow::posOf(int t, int field) const {
+    return trackerPos(field, voiceColumns(t), fxColumns(t), chColumn(t) ? 1 : 0, insColumn(t) ? 1 : 0);
+}
+int TrackerWindow::indexOf(int t, TrackerPos p) const {
+    return trackerIndex(p, voiceColumns(t), fxColumns(t), chColumn(t) ? 1 : 0, insColumn(t) ? 1 : 0);
+}
+// The INS column (Indus, 23/12/2026 17:57, « la colonne INS ne sert à rien, elle pourrait être supprimée »,
+// 👍 on the proposal): the Digidrum track with a CH column shows it only while a line of the current pattern has an
+// instrument (one picks the pads its hit plays).
+bool TrackerWindow::insColumn(int t) const {
+    if (!chColumn(t)) return true;
+    const ymseq::Pattern& p = proj().cur();
+    if (!p.lanes[u(t)]) return false;
+    const auto& ins = p.lane(t).ins;
+    return std::any_of(ins.begin(), ins.end(), [](auto v) { return v != 0; });
+}
+int TrackerWindow::insChars(int t) const { return insColumn(t) ? 4 : 0; }
+// The CH column (Indus, 23/12/2026 05:30-05:33): the Digidrum track of a chip in Authentic 3ch and Multi-PSG,
+// without Merge Digi (merged, its hits show in the YM voice's column), not collapsed.
+bool TrackerWindow::chColumn(int t) const {
+    if (t < 0 || t >= ymseq::kTracks || t >= voices() || mergeDigi() || collapsed(t)) return false;
+    const ymengine::VoiceMode mode = plugin::voiceMode(m_.values_);
+    if (ymengine::studioMode(mode)) return false;
+    const ymengine::TrackRole r = ymengine::trackRole(mode, m_.steMask(), t);
+    return r.digi() && !r.dma() && r.chip >= 0;
+}
+int TrackerWindow::chChars(int t) const {
+    if (!chColumn(t)) return 0;
+    // Two characters in Authentic 3ch, the letter and a space, so that the column's name CH fits over it.
+    return ymengine::chipsOf(plugin::voiceMode(m_.values_)) > 1 ? 3 : 2;
+}
+// The channel's letter, then the PSG's number in Multi-PSG (Indus, 23/12/2026 05:34: « plus lisible s'il y avait le
+// numéro du PSG avec le canal », 05:36: « "<CH><PSG>" comme notation »): "A", "B2", "C16", on chChars characters.
+// Only on a line with a hit, the channel it really plays on (Indus, 23/12/2026 17:55, « la valeur du canal
+// dans CH doit être en noir, éditable et uniquement présent quand il y a un Digi »): ".", the line without one.
+std::string TrackerWindow::chText(int t, int s, const ymseq::Pattern* side) const {
+    const int w = chChars(t);
+    if (w <= 0) return {};
+    const int ch = chPlayed(t, s, side);
+    if (ch < 0) return std::string(size_t(w - 1), '.') + ' ';
+    const char letter = char('A' + ch);
+    std::string out(1, letter);
+    if (w > 2) {
+        const int k = ymengine::trackRole(plugin::voiceMode(m_.values_), m_.steMask(), t).chip;
+        out = letter + std::to_string(k + 1);
+    }
+    out.resize(size_t(w), ' ');
+    return out;
+}
+// The channel the hit of the Digidrum track t at line s plays on, as the engine picks it (digiChannelOf): the sample's
+// own unless the line holds an Hxx, otherwise the track's from the Hxx (digiChAt); -1 without a hit there (« le nom du canal YM
+// utilisé par le Digi ne correspond pas au véritable canal utilisé », Frost Moon's kick on A by its sample).
+int TrackerWindow::chPlayed(int t, int s, const ymseq::Pattern* side) const {
+    const ymseq::Pattern& p = side ? *side : proj().cur();
+    if (t < 0 || t >= ymseq::kTracks || s < 0 || s >= ymseq::kSteps || !p.lanes[u(t)]) return -1;
+    const ymseq::Lane& l = p.lane(t);
+    if (ymseq::trackerNoteAt(l, s, laneLength(t, side), true) != ymseq::TrackerNote::Note) return -1;
+    // An Hxx of the chip on the line wins over the sample's own channel (Indus, 23/12/2026 18:42).
+    if (lineHxx(t, s, side)) return digiChAt(t, s, side).channel;
+    const int own = digiSlotChannel(t, l, s);
+    return own >= 0 ? own : digiChAt(t, s, side).channel;
+}
+// An Hxx on line s of any track of track t's chip (the engine's rule).
+bool TrackerWindow::lineHxx(int t, int s, const ymseq::Pattern* side) const {
+    const ymseq::Pattern& p = side ? *side : proj().cur();
+    if (s < 0 || s >= ymseq::kSteps) return false;
+    const ymengine::VoiceMode mode = plugin::voiceMode(m_.values_);
+    const int ste = m_.steMask(), k = ymengine::trackRole(mode, ste, t).chip;
+    for (int y = 0; y < voices() && y < ymseq::kTracks; ++y) {
+        const ymengine::TrackRole r = ymengine::trackRole(mode, ste, y);
+        if (r.chip == k && !r.dma() && p.lanes[u(y)] && p.lane(y).cmdAt(ymengine::SeqCmd::DigiChannel, s)) return true;
+    }
+    return false;
+}
+// Channel v typed in CH on the hit of line s: its Hxx, and the channel the lines after it played back on the next hit
+// that took it (one without a channel of its own, before another Hxx), so that this hit alone moves (review of
+// 23/12/2026). One edit of the Digidrum track's lane.
+std::function<bool(ymseq::Lane&)> TrackerWindow::chEdit(int t, int s, int v) const {
+    const int was = digiChAt(t, s).channel;
+    int q = -1;
+    const ymseq::Pattern& p = proj().cur();
+    if (was != v && p.lanes[u(t)]) {
+        const ymseq::Lane& l = p.lane(t);
+        const int n = laneLength(t, nullptr);
+        for (int y = s + 1; y < n && y < ymseq::kSteps && q < 0; ++y) {
+            if (lineHxx(t, y)) break;
+            if (ymseq::trackerNoteAt(l, y, n, true) == ymseq::TrackerNote::Note && digiSlotChannel(t, l, y) < 0) q = y;
+        }
+    }
+    return [s, v, q, was](ymseq::Lane& l) {
+        bool changed = false;
+        if (l.cmdAt(SeqCmd::DigiChannel, s) != ymengine::seqCmd(SeqCmd::DigiChannel, v)) {
+            l.setCmd(s, ymengine::seqCmd(SeqCmd::DigiChannel, v));
+            changed = true;
+        }
+        if (q >= 0 && !l.cmdAt(SeqCmd::DigiChannel, q)) {
+            l.setCmd(q, ymengine::seqCmd(SeqCmd::DigiChannel, was));
+            changed = true;
+        }
+        return changed;
+    };
+}
+// Line s (-1: any): its Hxx in CH on a hit only, in the effect columns on a line without one (review of 23/12/2026,
+// B2: an Hxx there was shown nowhere).
+ymengine::SeqCmd TrackerWindow::cmdSkip(int t, int s, const ymseq::Pattern* side) const {
+    if (!chColumn(t)) return ymengine::SeqCmd::None;
+    return s < 0 || chPlayed(t, s, side) >= 0 ? ymengine::SeqCmd::DigiChannel : ymengine::SeqCmd::None;
+}
+// The channel the Digidrum track of track t's chip plays at line s (the engine's rule, an Hxx on any track of
+// the chip from its line on, until the next one or Play), `own`: an Hxx on track t's own line s.
+TrackerWindow::DigiCh TrackerWindow::digiChAt(int t, int s, const ymseq::Pattern* side) const {
+    DigiCh out;
+    const int k = std::max(0, ymengine::trackRole(plugin::voiceMode(m_.values_), m_.steMask(), t).chip);
+    const ymseq::Pattern& p = side ? *side : proj().cur();
+    out.channel = digiChLines(k, p)[size_t(std::clamp(s, 0, ymseq::kSteps - 1))];
+    out.own = s >= 0 && s < ymseq::kSteps && p.lanes[u(t)] && p.lane(t).cmdAt(ymengine::SeqCmd::DigiChannel, s) != 0;
+    return out;
+}
+
+// The channel carried into the current pattern (Indus, 23/12/2026 06:25): the engine keeps the last Hxx
+// from one pattern to the next. In a Song, the last Hxx of the chip in the entries before the one played, or stopped
+// before the pattern's first entry (Claude's choice PROPOSED: from the Song's start, Play from an entry being rarer);
+// otherwise, and with none, the Digidrum channel of the settings. A pattern beside the current one (Centered) starts
+// from it too.
+int TrackerWindow::digiChCarried(int k) const {
+    const int set =
+        std::clamp(int(m_.extras_.global.digidrumChannel[size_t(std::clamp(k, 0, ymengine::kMaxChips - 1))]), 0, 2);
+    if (!m_.extras_.global.songMode) return set;
+    const auto& en = proj().song.entries;
+    const int cur = proj().current, n = int(en.size());
+    int e = m_.arrange().playedEntry();
+    if (e < 0 || e >= n || en[size_t(e)].kind != ymseq::SongKind::Pattern || en[size_t(e)].pat != cur) {
+        e = -1;
+        for (int i = 0; i < n && e < 0; ++i)
+            if (en[size_t(i)].kind == ymseq::SongKind::Pattern && en[size_t(i)].pat == cur) e = i;
+        if (e < 0) return set;
+    }
+    const ymengine::VoiceMode mode = plugin::voiceMode(m_.values_);
+    const int ste = m_.steMask();
+    for (int i = e - 1; i >= 0; --i) {
+        const ymseq::SongEntry& se = en[size_t(i)];
+        if (se.kind != ymseq::SongKind::Pattern || se.pat < 0 || se.pat >= int(proj().patterns.size())) continue;
+        const ymseq::Pattern& p = proj().patterns[size_t(se.pat)];
+        int at = -1, ch = -1;
+        for (int t = 0; t < voices(); ++t) {
+            const ymengine::TrackRole r = ymengine::trackRole(mode, ste, t);
+            if (r.chip != k || r.dma() || !p.lanes[u(t)]) continue;
+            const ymseq::Lane& l = p.lane(t);
+            for (int q = std::min(p.steps, ymseq::kSteps) - 1; q >= at && q >= 0; --q)
+                if (const uint16_t h = l.cmdAt(ymengine::SeqCmd::DigiChannel, q)) {
+                    at = q;  // the track further right wins on the same line (>=)
+                    ch = std::min(2, int(ymengine::seqCmdParam(h)));
+                    break;
+                }
+        }
+        if (ch >= 0) return ch;
+    }
+    return set;
+}
+
+const std::array<int8_t, ymseq::kSteps>& TrackerWindow::digiChLines(int k, const ymseq::Pattern& p) const {
+    if (digiChCacheOn_)
+        for (const DigiChLines& c : digiChCache_)
+            if (c.p == &p && c.chip == k) return c.ch;
+    DigiChLines& d = digiChCacheOn_ ? digiChCache_.emplace_back() : digiChOne_;
+    d.p = &p;
+    d.chip = k;
+    const ymengine::VoiceMode mode = plugin::voiceMode(m_.values_);
+    const int ste = m_.steMask();
+    std::vector<const ymseq::Lane*> lanes;  // the chip's tracks, left to right: the engine reads them in that order
+    for (int t = 0; t < voices(); ++t) {
+        const ymengine::TrackRole r = ymengine::trackRole(mode, ste, t);
+        if (r.chip == k && !r.dma() && p.lanes[u(t)]) lanes.push_back(&p.lane(t));
+    }
+    int8_t ch = int8_t(digiChCarried(k));
+    for (int q = 0; q < ymseq::kSteps; ++q) {
+        for (const ymseq::Lane* l : lanes)
+            if (const uint16_t h = l->cmdAt(ymengine::SeqCmd::DigiChannel, q))
+                ch = int8_t(std::min(2, int(ymengine::seqCmdParam(h))));
+        d.ch[size_t(q)] = ch;
+    }
+    return d.ch;
+}
 int TrackerWindow::rowMask(int t) const {
     return proj().tracks[u(std::clamp(t, 0, ymseq::kTracks - 1))].rowColumns & ((1 << ymseq::kTrackerRows) - 1);
 }
@@ -417,20 +635,21 @@ int TrackerWindow::trackChars(int t) const {
     if (!c.collapsed) {
         c.fx = fxColumns(t);
         c.voices = voiceColumns(t);
+        c.ch = chChars(t);
         c.rows = rowColumns(t);
         c.autos = autoParams(t);
     }
     return trackChars(c, t);
 }
 int TrackerWindow::trackChars(const ColumnShape& c, int t) const {
-    // A merged column names both tracks on its head (B-12): wide enough for "1 A + Digi" and the two
+    // A merged column names both tracks on its head (B-12): wide enough for "A+D" and the two
     // characters refreshHeads keeps for the frame. The merge table holds it, so that painting a line does not build
     // those names again for every track (O-B2).
     const int least = t >= 0 && t < int(ymseq::kTracks) ? int(merge().head[u(t)]) : 0;
     // The note, its mark and the gap; wide enough for the name button with M and S.
     if (c.collapsed) return std::max(std::max(c.noteChars + 2, 10), least);
-    return std::max(least, c.noteChars + 8 + 4 * c.fx + (c.noteChars + 1) * c.voices + 4 * int(c.rows.size()) +
-                               4 * int(c.autos.size()));
+    return std::max(least, c.noteChars + 4 + (c.ins ? 4 : 0) + (c.ch > 0 ? c.ch + 1 : 0) + 4 * c.fx + (c.noteChars + 1) * c.voices +
+                               4 * int(c.rows.size()) + 4 * int(c.autos.size()));
 }
 
 TrackerWindow::ColumnShape TrackerWindow::columnShape(int t) const {
@@ -443,6 +662,8 @@ TrackerWindow::ColumnShape TrackerWindow::columnShape(int t) const {
     c.collapsed = collapsed(t);
     c.fx = fxColumns(t);
     c.voices = voiceColumns(t);
+    c.ch = chChars(t);
+    c.ins = insColumn(t);
     c.rows = rowColumns(t);
     c.autos = autoParams(t);
     return c;
@@ -565,25 +786,29 @@ std::string TrackerWindow::autoLabel(int param) const {
 // Character offset of a field inside the track's column: voice columns, chord mark, INS, VOL, effect columns, row
 // columns, then the end mark, each followed by a space.
 int TrackerWindow::fieldChar(int t, int field) const {
-    const int nc = noteChars(), nv = voiceColumns(t);
+    const int nc = noteChars(), nv = voiceColumns(t), cw = chChars(t);
     const TrackerPos p = posOf(t, field);
     const int b = (nc + 1) * nv;  // the voice columns before the chord mark
+    const int e = cw > 0 ? cw + 1 : 0;  // the CH column and its space after INS
+    const int i = insChars(t) - 4;          // -4 without INS
     switch (p.field) {
     case TrackerField::Note: return 0;
     case TrackerField::Voice: return (nc + 1) * (p.column + 1);
     case TrackerField::InsHi: return nc + 1 + b;
     case TrackerField::InsMid: return nc + 2 + b;
     case TrackerField::InsLo: return nc + 3 + b;
-    case TrackerField::Vol: return nc + 5 + b;
-    case TrackerField::FxLetter: return nc + 7 + 4 * p.column + b;
-    case TrackerField::FxHi: return nc + 8 + 4 * p.column + b;
-    case TrackerField::FxLo: return nc + 9 + 4 * p.column + b;
-    case TrackerField::Row: return nc + 7 + 4 * fxColumns(t) + 4 * p.column + b;
+    case TrackerField::Ch: return nc + 5 + i + b;
+    case TrackerField::Vol: return nc + 5 + i + b + e;
+    case TrackerField::FxLetter: return nc + 7 + i + e + 4 * p.column + b;
+    case TrackerField::FxHi: return nc + 8 + i + e + 4 * p.column + b;
+    case TrackerField::FxLo: return nc + 9 + i + e + 4 * p.column + b;
+    case TrackerField::Row: return nc + 7 + i + e + 4 * fxColumns(t) + 4 * p.column + b;
     }
     return 0;
 }
 int TrackerWindow::fieldWidth(int t, int field) const {
     const TrackerField f = posOf(t, field).field;
+    if (f == TrackerField::Ch) return chChars(t);
     return f == TrackerField::Note || f == TrackerField::Voice ? noteChars() : f == TrackerField::Row ? 3 : 1;
 }
 
@@ -671,11 +896,10 @@ const TrackerWindow::MergeMap& TrackerWindow::merge() const {
                 merge_.digi[u(t)] = int8_t(d);
                 if (r.slot == ch) merge_.own[u(t)] = int8_t(d);
                 // The least width of the merged column, as trackChars needs it (O-B2): the characters
-                // of "1 A + Digi" and the two refreshHeads keeps for the frame. The names of a 3-channel mode
+                // of "A+D" and the two refreshHeads keeps for the frame. The names of a 3-channel mode
                 // come from the mode and the machines, both in the key. Every YM voice of the chip, since any of
                 // them may show hits of samples with a channel of their own.
-                const size_t w = std::to_string(t + 1).size() + 1 + m_.trackName(t).size() + 3 +
-                                 m_.trackName(d).size() + 2;
+                const size_t w = m_.trackName(t).size() + 2 + 2;  // « C+D » and the frame's two
                 merge_.head[u(t)] = int8_t(std::min<size_t>(w, 127));
             }
         }
@@ -734,9 +958,15 @@ int TrackerWindow::digiTrackOf(int t) const {
     return t >= 0 && t < int(ymseq::kTracks) ? m.digi[u(t)] : -1;
 }
 
-int TrackerWindow::digiHitChannel(int d, const ymseq::Lane& l, int s) const {
+int TrackerWindow::digiHitChannel(int d, const ymseq::Lane& l, int s, const ymseq::Pattern* side) const {
     const int chip = d >= 0 && d < int(ymseq::kTracks) ? int(merge().chip[u(d)]) : -1;  // O-B8
+    // An Hxx on the hit's line: its channel, the sample's own given way (review of 23/12/2026, N5).
+    if (lineHxx(d, s, side)) return digiChAt(d, s, side).channel;
     const int track = std::clamp(int(m_.extras_.global.digidrumChannel[u(std::max(0, chip))]), 0, 2);
+    const int own = digiSlotChannel(d, l, s);
+    return own >= 0 ? own : track;
+}
+int TrackerWindow::digiSlotChannel(int d, const ymseq::Lane& l, int s) const {
     const int pad = std::clamp(int(l.pat[u(s)]), 0, ymengine::kDigidrumPads - 1);
     // The pads of the step's instrument when it has one, those of the track otherwise, as the engine reads
     // them; then the sample's own channel.
@@ -747,7 +977,7 @@ int TrackerWindow::digiHitChannel(int d, const ymseq::Lane& l, int s) const {
             : m_.extras_.tracks[u(d)].patch.digiPads;
     const int slot = std::clamp(int(pads[u(pad)]), 0, ymengine::kDigidrumSlotsMax - 1);
     const int own = int(m_.extras_.digiSlots[u(slot)].play.channel);
-    return own < ymengine::kDigidrumChannelTrack ? std::min(own, 2) : track;
+    return own < ymengine::kDigidrumChannelTrack ? std::min(own, 2) : -1;
 }
 
 bool TrackerWindow::digiHitAt(int t, int s, const ymseq::Pattern* side) const {
@@ -758,7 +988,7 @@ bool TrackerWindow::digiHitAt(int t, int s, const ymseq::Pattern* side) const {
     if (ymseq::trackerNoteAt(l, s, laneLength(d, side), true) != ymseq::TrackerNote::Note) return false;
     // The hit shows in the column of the channel that plays it (B-6): the host's unless the sample has a
     // channel of its own.
-    return digiHitChannel(d, l, s) == m.slot[u(t)];
+    return digiHitChannel(d, l, s, side) == m.slot[u(t)];
 }
 
 bool TrackerWindow::digiPlayedAt(int t, int ds, int s, const ymseq::Pattern* side) const {
@@ -766,6 +996,80 @@ bool TrackerWindow::digiPlayedAt(int t, int ds, int s, const ymseq::Pattern* sid
     if (!m_.extras_.global.digiNoteFirst) return true;
     const ymseq::Lane& l = (side ? *side : proj().cur()).lane(t);
     return ymseq::trackerNoteAt(l, s, laneLength(t, side), false) != ymseq::TrackerNote::Note;
+}
+
+int TrackerWindow::hitTrack(int t, int s, const ymseq::Pattern* side, int ds) const {
+    const int d = digiTrackOf(t);
+    if (d < 0) return t;
+    if (ds < 0) ds = s;
+    return ds < laneLength(d, side) && digiPlayedAt(t, ds, s, side) ? d : t;
+}
+
+void TrackerWindow::refreshSilent() {
+    for (int t = 0; t < int(ymseq::kTracks); ++t) silent_[size_t(t)] = int8_t(t < voices() ? mergeSilent(t) : 0);
+}
+
+int TrackerWindow::mergeSilent(int t) const {
+    if (!m_.seq_.sessionOn_ || t < 0 || t >= int(ymseq::kTracks)) return 0;
+    const int d = digiTrackOf(t);
+    if (d < 0) return 0;
+    // A column that shows hits, as its head names the Digidrum track (headName).
+    if (digiOf(t) != d) {
+        const int slot = int(merge().slot[u(t)]);
+        if (slot < 0 || (digiHitSlots(d) & (1 << slot)) == 0) return 0;
+    }
+    const int clip = columnClip(t);
+    const bool ym = m_.seq_.sessionClips_[size_t(t)] == clip, digi = m_.seq_.sessionClips_[size_t(d)] == clip;
+    return ym == digi ? 0 : ym ? 2 : 1;
+}
+
+void TrackerWindow::openHitVol(const gemui::Rect& cell, int d, int s) {
+    if (d < 0 || d >= int(ymseq::kTracks) || s < 0 || s >= ymseq::kSteps) return;
+    m_.desk_.closePopups();
+    const ymseq::Lane& l = proj().cur().lane(d);
+    SliderPopupSpec spec;
+    // As the Piano Roll's (SeqWindow::openVol): a held step shows the level in force; no Slide on a drum.
+    spec.value = ymengine::seqVolAt(l, s);
+    if (ymengine::seqHeldAt(l, s)) spec.reset = s > 0 ? ymengine::seqVolAt(l, s - 1) : 15;
+    const int pat = proj().current;
+    const auto undone = std::make_shared<bool>(true);  // the gesture's undo step not pushed yet
+    const auto apply = [this, d, pat, undone](const std::function<void(ymseq::Lane&)>& f) {
+        if (proj().current != pat) return;
+        if (*undone) {
+            const ymseq::Lane before = proj().cur().lane(d);
+            editTracks([&](ymseq::Pattern& p) { f(p.edit(d)); });
+            if (!(proj().cur().lane(d) == before)) *undone = false;
+        } else {
+            m_.seq_.edit([&](plugin::NonParamState& st) {
+                ymseq::Pattern& p = st.seq.cur();
+                f(p.edit(d));
+                p.compact();
+            });
+        }
+        grid_.repaint();
+    };
+    spec.set = [apply, s](int v) { apply([s, v](ymseq::Lane& x) { ymengine::seqSetVol(x, s, v); }); };
+    spec.onReset = [apply, s] { apply([s](ymseq::Lane& x) { x.vol[size_t(s)] = 15; }); };
+    spec.onTyped = [this] { advance(); };
+    m_.desk_.openPopup(makeSliderPopup(std::move(spec), cell, m_.desk_.width(), m_.desk_.height()));
+}
+
+int TrackerWindow::fieldTrack() const {
+    const int t = cursorTrack();
+    if (t < 0 || t >= int(ymseq::kTracks)) return t;
+    switch (curPos().field) {
+    case TrackerField::InsHi:
+    case TrackerField::InsMid:
+    case TrackerField::InsLo:
+    case TrackerField::Vol:
+    case TrackerField::FxLetter:
+    case TrackerField::FxHi:
+    case TrackerField::FxLo: {
+        const int s = cursorRow(), r = repeatOf(t, s);
+        return hitTrack(t, r >= 0 ? r : s, nullptr, s);
+    }
+    default: return t;
+    }
 }
 
 bool TrackerWindow::unplayedAt(int t, int s, const ymseq::Pattern* side) const {
@@ -791,7 +1095,7 @@ bool TrackerWindow::unplayedAt(int t, int s, const ymseq::Pattern* side) const {
     };
     const int d = r.digi() ? t : ymengine::chipTrack(mode, ste, r.chip, 3);
     if (d < 0 || d >= voices() || !noteAt(d, true)) return false;
-    const int ch = digiHitChannel(d, p.lane(d), own(d));
+    const int ch = digiHitChannel(d, p.lane(d), own(d), &p);
     if (voice) return ch == r.slot && noteAt(t, false);
     const int h = ymengine::chipTrack(mode, ste, r.chip, ch);
     return h >= 0 && h < voices() && noteAt(h, false);
@@ -828,15 +1132,34 @@ bool TrackerWindow::typeDigiPad(int pad) {
 // A merged column's head names the Digidrum track too: the column of the chip's Digidrum channel, and every other
 // YM voice of the chip that shows hits of the current pattern, played on it by samples with a channel of their own
 // (Indus, 26/11/2026 10:26, in Frost Moon, the kick on voice A, "+ Digi" on C only).
-// No Digidrum sample loaded, the head names the voice alone (Indus, 04/12/2026 04:58).
+// No Digidrum sample loaded, the head names the voice alone (Indus, 04/12/2026 04:58); nor does the column of
+// the Digidrum channel while its Digidrum track has no hit in any pattern (Indus, 24/12/2026 03:46-03:47, C1
+// of Binary Star read « + Digi » with no Digidrum note).
 std::string TrackerWindow::headName(int t) const {
     if (noDigi_) return m_.trackName(t);  // read by refresh() (optimisation review 04/12/2026)
     int d = digiOf(t);
+    if (d >= 0 && !digiUsed(d)) d = -1;
     if (d < 0 && (d = digiTrackOf(t)) >= 0) {
         const int slot = int(merge().slot[u(t)]);
         if (slot < 0 || (digiHitSlots(d) & (1 << slot)) == 0) d = -1;
     }
     return d < 0 ? m_.trackName(t) : m_.trackName(t) + " + " + m_.trackName(d);
+}
+
+bool TrackerWindow::digiUsed(int d) const {
+    if (d < 0 || d >= int(ymseq::kTracks)) return false;
+    // Read again once the project changed: the Tracker's heads and the Session's, at each refresh (O1).
+    if (usedVersion_ != m_.extrasVersion_) {
+        used_.fill(-1);
+        usedVersion_ = m_.extrasVersion_;
+    }
+    if (used_[u(d)] >= 0) return used_[u(d)] != 0;
+    const ymseq::Project& p = proj();
+    const bool used = std::any_of(p.patterns.begin(), p.patterns.end(), [d](const ymseq::Pattern& pat) {
+        return pat.lanes[u(d)] && pat.lanes[u(d)]->hasNotes();
+    });
+    used_[u(d)] = int8_t(used);
+    return used;
 }
 
 // The channels the hits of the Digidrum track d play on in the current pattern, as digiHitAt shows them: one bit per
@@ -905,8 +1228,7 @@ void TrackerWindow::build() {
         add(*w);
     audBtn_.setPopup(true);
     audBtn_.setTip("Audition: what the cursor plays when it moves onto a line, stopped. Off; Track: the note of its "
-                   "track, with its instrument and VOL; Row: the notes of every track on the line. As Settings > "
-                   "Tracker > Audition");
+                   "track, with its instrument and VOL; Row: the notes of every track on the line");
     labAud_.setTip(audBtn_.tip());
     audBtn_.onClick = [this] { auditionMenu(); };
     fontBtn_.setPopup(true);
@@ -935,7 +1257,7 @@ void TrackerWindow::build() {
     // as on its box. Snap and Launch are copies of the Piano Roll's (mirror).
     for (auto [l, b] : std::initializer_list<std::pair<SwitchLabel*, Button*>>{
              {&labKeys_, &keysBtn_}, {&labSnap_, &scaleSnap_}, {&labUnfold_, &unfold_}, {&labLaunch_, &launch_},
-             {&labToolbar_, &toolbarBtn_}, {&labOrder_, &orderBtn_}}) {
+             {&labToolbar_, &toolbarBtn_}, {&labOrder_, &orderBtn_}, {&labEdit_, &edit_}}) {
         add(*l);
         b->setCheckLook(true);
         l->bind(*b);
@@ -1010,11 +1332,10 @@ void TrackerWindow::build() {
         clips_[i].setId(kClipIds[i]);
         add(clips_[i]);
     }
-    for (Button* b : {&gateAll_, &tap_}) {
-        b->setPx(11);
-        b->setPadding(0, 4);
-        b->setMinWidth(22);
-    }
+    gateAll_.setPx(11);
+    gateAll_.setPadding(1, 4);  // a little thicker
+    gateAll_.setMinWidth(22);
+    tap_.setMinWidth(38);  // in the transport row, right of the metronome
     for (auto [mine, seq] : std::initializer_list<std::pair<gemui::Slider*, gemui::Slider*>>{
              {&bpm_, &q.bpm_}, {&gate_, &q.gate_}, {&swing_, &q.swing_}}) {
         mine->setRange(seq->min(), seq->max(), seq == &q.bpm_ ? 0.01 : 1);
@@ -1227,6 +1548,7 @@ void TrackerWindow::wire() {
         m_.bindSlider(*mine, [seq](double v) {
             if (seq->onChange) seq->onChange(v);
         });
+    bpm_.arrowTo = [this](double v, int dir) { return m_.seq_.tempoArrow(v, dir); };
     for (auto [mine, seq] : std::initializer_list<std::pair<gemui::ValueField*, gemui::ValueField*>>{
              {&bpmv_, &m_.seq_.bpmv_}, {&gatev_, &m_.seq_.gatev_}, {&swingv_, &m_.seq_.swingv_}})
         mine->onCommit = [seq](const std::string& t) { return seq->onCommit && seq->onCommit(t); };
@@ -1378,6 +1700,14 @@ void TrackerWindow::headMenu(int t) {
         merge.why = "Authentic 3ch and Multi-PSG only: in 16 to 64 channels the Digidrum is a track of its own";
     } else merge.pick = [this] { setMergeDigi(!proj().trackerMergeDigi); };
     items.push_back(std::move(merge));
+    // Audition, here too since it left the Settings: the toolbar shows it only while shown.
+    {
+        MenuItem aud;
+        aud.label = "Audition";
+        aud.tip = audBtn_.tip();
+        aud.sub = auditionItems();
+        items.push_back(std::move(aud));
+    }
     items.push_back(MenuItem::separatorItem());  // the track's Step volume
     for (MenuItem& m : m_.stepVolItems(t)) items.push_back(std::move(m));
     items.push_back(MenuItem::separatorItem());
@@ -1513,7 +1843,8 @@ void TrackerWindow::layout() {
     put(select_, 35, 29, 29, 3);
     for (Button& c : clips_) put(c, 35, 29, 29, 3);
     x += 14 - 3;
-    btn(edit_, 29);
+    lab(labEdit_, 29);
+    btn(edit_, 29, 14);
     btn(clear_, 29, 24);
     lab(labFx_, 29);
     put(fx_, fx_.naturalWidth() + 8, fx_.naturalHeight(), 29);
@@ -1597,13 +1928,8 @@ void TrackerWindow::layout() {
     if (capture_.visible())
         capture_.setBounds({fx + flw + 8 + fw + 14, y + (rh - capture_.naturalHeight()) / 2, cw - 14,
                             capture_.naturalHeight()});
-    // Audition before Font, as wide for its three names.
-    audBtn_.setMinWidth(0);
-    audBtn_.setMinWidth(std::max({audBtn_.widthFor("Off"), audBtn_.widthFor("Track"), audBtn_.widthFor("Row")}));
-    const int aw = int(audBtn_.naturalWidth()), ah = audBtn_.naturalHeight(), alw = int(labAud_.naturalWidth());
-    const int ax = fx - 14 - aw - 8 - alw;
-    labAud_.setBounds({ax, y + (rh - 16) / 2, alw, 16});
-    audBtn_.setBounds({ax + alw + 8, y + (rh - ah) / 2, aw, ah});
+    // Audition: in the toolbar now (Indus, 24/12/2026 03:01), the Steps slider up to Font.
+    const int ax = fx;
     steps_.setBounds({x, y + (rh - 16) / 2, ax - 14 - vw - 8 - x, 16});
     stepsv_.setBounds({ax - 14 - vw, y + (rh - 16) / 2, vw, 16});
     labFont_.setBounds({fx, y + (rh - 16) / 2, flw, 16});
@@ -1617,16 +1943,14 @@ void TrackerWindow::layout() {
         const int gw = int(gatev_.naturalWidth() + gatePct_.naturalWidth());
         const int sw = int(swingv_.naturalWidth() + swingPct_.naturalWidth());
         const int aw = int(gateAll_.naturalWidth());
-        const int tw = int(tap_.naturalWidth());
-        const int fixed = lb + int(bpmv_.naturalWidth()) + tw + 8 + int(labGate_.naturalWidth()) + aw + 8 + gw +
+        const int fixed = lb + int(bpmv_.naturalWidth()) + 14 + int(labGate_.naturalWidth()) + aw + 8 + gw +
                           int(labSwing_.naturalWidth()) + sw + 8 * 8;
         const int sl = std::max(16, (right - left - fixed) / 3);
         put(labBpm_, lb, 16, 16);
         put(bpm_, sl, 16, 16);
-        put(bpmv_, bpmv_.naturalWidth(), 16, 16);
-        btn(tap_, 16);
+        put(bpmv_, bpmv_.naturalWidth(), 16, 16, 8 + 14);  // Gate 14 px further, as in the Piano Roll
         lab(labGate_, 16);
-        btn(gateAll_, 16);
+        put(gateAll_, gateAll_.naturalWidth(), 16, 16);  // the row's 16 px, its margins 1 px
         put(gate_, sl, 16, 16);
         gatev_.setBounds({x, y, int(gatev_.naturalWidth()), 16});
         gatePct_.setBounds({x + int(gatev_.naturalWidth()), y, int(gatePct_.naturalWidth()), 16});
@@ -1664,7 +1988,21 @@ void TrackerWindow::layout() {
     btn(toolbarBtn_, 28);
     y += 28 + 8;
     toolbar_.setVisible(toolbarShown());
-    if (toolbarShown()) y += int(toolbar_.place(left, y, right - left)) + 8;
+    // Audition at the right of the toolbar, before Merge Digi (Indus, 24/12/2026 03:01), as wide for
+    // its three names; hidden with the toolbar.
+    audBtn_.setMinWidth(0);
+    audBtn_.setMinWidth(std::max({audBtn_.widthFor("Off"), audBtn_.widthFor("Track"), audBtn_.widthFor("Row")}));
+    const int aw = int(audBtn_.naturalWidth()), ah = audBtn_.naturalHeight(), alw = int(labAud_.naturalWidth());
+    toolbar_.setReserve(alw + 8 + aw);
+    labAud_.setVisible(toolbarShown());
+    audBtn_.setVisible(toolbarShown());
+    if (toolbarShown()) {
+        const int ty = y;
+        y += int(toolbar_.place(left, y, right - left)) + 8;
+        const int axr = int(toolbar_.reserveX());
+        labAud_.setBounds({axr, ty + (29 - 16) / 2, alw, 16});
+        audBtn_.setBounds({axr + alw + 8, ty + (29 - ah) / 2, aw, ah});
+    }
     // A rule between the controls and the grid, as above the transport.
     // As far above the track buttons as they are above the lines (Indus, 11/11/2026 17:31).
     sepTop_.setBounds({o.x, y + 6, W, 2});
@@ -1758,6 +2096,16 @@ void TrackerWindow::refresh() {
             }
         }
     }
+    // The INS column come or gone on the cursor's track: the cursor kept on its field (review of 23/12/2026,
+    // N4).
+    if (const int t = cursorTrack(), on = insColumn(t) ? 1 : 0; t == insTrack_ && on != insWas_ && !collapsed(t)) {
+        const TrackerPos was = trackerPos(ses().trackerField, voiceColumns(t), fxColumns(t), chColumn(t) ? 1 : 0, insWas_);
+        ses().trackerField = indexOf(t, was);
+        insWas_ = on;
+    } else {
+        insTrack_ = t;
+        insWas_ = on;
+    }
     // The pattern can be shorter than the cursor's step after a change of length, a pattern switched.
     ses().trackerRow = cursorRow();
     ses().trackerField = cursorField();
@@ -1786,12 +2134,11 @@ void TrackerWindow::refreshBar(bool layOut) {
     // Song mode switched with a Song: the transport row laid out again, as the Piano Roll's (the arrows in place of
     // the Instrument button; Indus, 12/11/2026 11:26).
     if (layOut && isOpen() && insOpen_.visible() == (m_.extras_.global.songMode && !p.song.empty())) layout();
-    std::string title = std::string("TRACKER - ") + ymseq::bankLetter(p.current) +
-                        std::to_string(p.current % ymseq::kBankSize + 1);
+    std::string title = std::string(" - ") + ymseq::bankLetter(p.current) + std::to_string(p.current % ymseq::kBankSize + 1);
     // In Song mode, the entry played.
     if (m_.extras_.global.songMode && playing_ && !p.song.empty())
         title += " (Song " + std::to_string(m_.song_.songPos_ + 1) + "/" + std::to_string(p.song.size()) + ")";
-    setTitle(title);
+    setTitle(m_.projectTitled("TRACKER", title, bounds().w));  // the project's title first
     // The Piano Roll's controls brought up to date even while its window is closed, then shown here.
     SeqWindow& q = m_.seq_;
     if (!q.isOpen()) {
@@ -1845,16 +2192,22 @@ void TrackerWindow::refreshBar(bool layOut) {
     for (auto [mine, seq] : std::initializer_list<std::pair<gemui::ValueField*, const gemui::ValueField*>>{
              {&bpmv_, &q.bpmv_}, {&gatev_, &q.gatev_}, {&swingv_, &q.swingv_}}) {
         if (!mine->editing()) mine->setText(seq->text());
-        mine->setDim(seq->opacity() < 1.0);
+        mine->setDim(seq->dim());
     }
+    // The labels and units greyed with their sliders, as the Piano Roll's (Indus, 22/12/2026 04:51).
+    for (auto [mine, seq] : std::initializer_list<std::pair<gemui::Label*, const gemui::Label*>>{
+             {&labBpm_, &q.labBpm_}, {&labSwing_, &q.labSwing_}, {&swingPct_, &q.swingPct_}, {&labGate_, &q.labGate_},
+             {&gatePct_, &q.gatePct_}})
+        mine->setDim(seq->dim());
     if (!oct_.editing()) oct_.setText(std::to_string(octave()));
     if (!step_.editing()) step_.setText(std::to_string(editStep()));
     fx_.setText(std::to_string(ownFxColumns(cursorTrack())));
     unfold_.setOn(unfoldAll());
-    for (SwitchLabel* l : {&labKeys_, &labSnap_, &labUnfold_, &labLaunch_}) l->follow();
+    for (SwitchLabel* l : {&labKeys_, &labSnap_, &labUnfold_, &labLaunch_, &labEdit_}) l->follow();
 }
 
 void TrackerWindow::refreshHeads() {
+    refreshSilent();  // an edit may add or remove the hits that make a column merged (O1)
     rowMute_.setOn(m_.iv(cursorTrack(), plugin::Track::Mute) != 0);  // the transport row's
     rowSolo_.setOn(m_.iv(cursorTrack(), plugin::Track::Solo) != 0);
     const std::vector<int> shown = shownTracks();
@@ -1878,7 +2231,10 @@ void TrackerWindow::refreshHeads() {
         headTrack_[i] = t;
         const int w = trackChars(t) * TrackerGrid::kCharW;
         const std::string head = headName(t);  // the text, then the tip, from one call (O-B10)
-        std::string name = head;
+        // A merged column's head in short, « C+D » (Indus, 24/12/2026 03:13, « C + Digi » was wider than the
+        // column's least width); its tip keeps both names in full.
+        const size_t plusAt = head.find(" + ");
+        std::string name = plusAt == std::string::npos ? head : head.substr(0, plusAt) + "+D";
         // The track's number before its name, in the studio modes only: in Authentic 3ch and Multi-PSG the voice's
         // name says it, « A • A5 » (Indus, 04/12/2026 05:00).
         if (!m_.mode3() && name != std::to_string(t + 1)) name = std::to_string(t + 1) + " " + name;
@@ -1890,6 +2246,15 @@ void TrackerWindow::refreshHeads() {
         const size_t fit = size_t(std::max(1, (w - 16 - (automated ? 18 : 0)) / TrackerGrid::kCharW));
         name = cutUtf8(name, fit);  // whole characters only
         b.setText(name);
+        // Merge Digi in the Session: the name of the track whose clip does not play, grey.
+        {
+            const int silent = silentOf(t);  // 1 or 2: a Digidrum track merged, digiTrackOf(t) >= 0
+            const size_t ym = silent ? m_.trackName(t).size() : 0, plus = ym + 1, digi = silent ? plus + 1 : 0;
+            const bool both = silent && plusAt == ym && name.size() >= digi;
+            if (!both) b.setDimPart(0, 0);
+            else if (silent == 1) b.setDimPart(0, std::min(ym, name.size()));
+            else b.setDimPart(std::min(plus, name.size()), std::min(digi, name.size()));
+        }
         b.setIcon(automated ? &kAutoMark : nullptr);
         b.setIconColor(kAutoBlue);
         // The head of the cursor's column, which is the host's when the cursor sits on a merged Digidrum track
@@ -1972,6 +2337,32 @@ void TrackerWindow::ensureVisible() {
     refreshScroll();
 }
 
+// (Indus, 21/12/2026 03:49: « Tracker : il faudrait le cadre rouge correspondant à la position du
+// contrôleur »): the lines brought into view unless the window is Centered, then the first track of the frame and as
+// many of its tracks as the columns hold, as ensureVisible does for the cursor.
+void TrackerWindow::showCtrlFrame() {
+    const SessionWindow::SeqFrame& f = m_.sessionWindow().seqFrame();
+    if (!f.tracker || !isOpen()) return;
+    if (!fixedCursor()) {
+        const int rows = std::max(1, grid_.rows() - 1);
+        int first = firstRow_;
+        if (f.col0 < first || f.cols > rows) first = f.col0;
+        else if (f.col0 + f.cols > first + rows) first = f.col0 + f.cols - rows;
+        const auto [lo, hi] = firstRange();
+        firstRow_ = std::clamp(first, lo, hi);
+    }
+    const int last = f.row0 + f.rows - 1;
+    if (f.row0 < ses().trackerFirst) ses().trackerFirst = f.row0;
+    for (int guard = 0; guard < ymseq::kTracks; ++guard) {
+        const std::vector<int> shown = shownTracks();
+        if (shown.empty() || shown.back() >= last || ses().trackerFirst >= f.row0) break;
+        ++ses().trackerFirst;
+    }
+    refreshHeads();
+    refreshScroll();
+    grid_.repaint();
+}
+
 void TrackerWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
     if (isOpen() && keysShown()) keys_.sync();  // the keys panel lights the notes played
     // The block, the clipboard may have changed: read again only when what the buttons depend on changed
@@ -2000,6 +2391,11 @@ void TrackerWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
         playStep_ = s.clip[c] >= 0 && s.clip[c] == proj().current && s.trackStep[c] >= 0 && s.countIn == 0
                         ? int(s.trackStep[c])
                         : -1;
+        // Merge Digi (Indus, 22/12/2026 21:17): the Digidrum track's clip alone, its line (none was drawn).
+        if (const int d = digiTrackOf(int(c)); playStep_ < 0 && d >= 0 && s.countIn == 0) {
+            const size_t dk = size_t(d);
+            if (s.clip[dk] >= 0 && s.clip[dk] == proj().current && s.trackStep[dk] >= 0) playStep_ = int(s.trackStep[dk]);
+        }
     }
     const double fracBefore = playFrac_;
     playFrac_ = playStep_ >= 0 ? s.stepFrac : 0;
@@ -2022,6 +2418,7 @@ void TrackerWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
     miniClip_ = s.clip;
     miniNext_ = s.clipNext;
     miniSession_ = s.session;
+    refreshSilent();  // the clips that play: which track of a merged column is silent (O1)
     if (!sessionMode()) order_.sceneKeys = false;  // out of Session, Enter edits again (T-1.6)
     if (!isOpen()) return;
     if (clipsMoved && sessionMode()) {
@@ -2241,11 +2638,22 @@ std::string TrackerWindow::cellText(const ColumnShape& c, int t, int s, const ym
     // The chord mark (Indus, 12/11/2026 14:45): + voices folded, - voices unfolded by the track (a click folds
     // them back; none while Expand shows them).
     out += side ? ' ' : voicesMark(c, t, s);
-    out += l.ins[u(s)] ? insHex(l.ins[u(s)]) : "...";
-    out += ' ';
-    const bool note = l.pat[u(s)] >= 0;
-    out += note || l.vol[u(s)] != 15 ? hexDigit(ymengine::seqVol(l.vol[u(s)])) : '.';
-    const std::vector<uint16_t> cmds = ymseq::trackerCmds(l, s);
+    // On a merged hit, the INS, VOL and effects of the Digidrum track (Indus, 22/12/2026 08:45, « le volume
+    // des sample n'est pas marqué sur les pas »), at its own line.
+    const ymseq::Lane& fl = hit ? (side ? *side : proj().cur()).lane(int(merge().digi[u(t)])) : l;
+    const int fs = hit ? ds : s;
+    if (c.ins) {
+        out += fl.ins[u(fs)] ? insHex(fl.ins[u(fs)]) : "...";
+        out += ' ';
+    }
+    if (c.ch > 0) {  // the channel played, its Hxx left out of the effect columns
+        out += chText(t, s, side);
+        out += ' ';
+    }
+    const bool note = fl.pat[u(fs)] >= 0;
+    out += note || fl.vol[u(fs)] != 15 ? hexDigit(ymengine::seqVol(fl.vol[u(fs)])) : '.';
+    const std::vector<uint16_t> cmds =
+        ymseq::trackerCmds(fl, fs, c.ch > 0 ? cmdSkip(t, s, side) : ymengine::SeqCmd::None);
     const int fx = c.fx;
     for (int j = 0; j < fx; ++j) {
         out += ' ';
@@ -2263,7 +2671,11 @@ std::string TrackerWindow::cellText(const ColumnShape& c, int t, int s, const ym
     }
     // The end mark: + commands or rows folded, - commands or rows unfolded by the track.
     // Without a side, l is the current pattern's lane, the one endMark reads: its commands counted above.
-    out += side ? ' ' : endMark(c, t, s, int(cmds.size()));
+    // A merged hit: + also when the YM voice holds an INS, a VOL or a command at that line, hidden there.
+    char mark = side ? ' ' : endMark(c, t, s, int(hit ? ymseq::trackerCmds(l, s).size() : cmds.size()));
+    if (!side && hit && (int(cmds.size()) > fx || l.ins[u(s)] || l.vol[u(s)] != 15 || !ymseq::trackerCmds(l, s).empty()))
+        mark = '+';
+    out += mark;
     return out;
 }
 
@@ -2283,7 +2695,7 @@ char TrackerWindow::voicesMark(const ColumnShape& c, int t, int s) const {
 }
 
 char TrackerWindow::endMark(int t, int s) const {
-    return endMark(columnShape(t), t, s, int(ymseq::trackerCmds(proj().cur().lane(t), s).size()));
+    return endMark(columnShape(t), t, s, int(ymseq::trackerCmds(proj().cur().lane(t), s, cmdSkip(t, s)).size()));
 }
 
 char TrackerWindow::endMark(const ColumnShape& c, int t, int s, int cmds) const {
@@ -2444,11 +2856,15 @@ std::vector<TrackerWindow::StatusPart> TrackerWindow::statusParts() const {
     const int noteW = w16(noteLab) + std::max({w16("Do#-4"), w16(gemui::uiString("Held")), w16("Kck")});
     out.push_back({noteLab + notes,
                    p.field == TrackerField::Note || (p.field == TrackerField::Voice && chord.empty()), noteW});
-    out.push_back({"INS : " + (l.ins[u(s)] ? insHex(l.ins[u(s)]) : std::string("...")),
+    // On a merged hit, the Digidrum track's INS, VOL and commands, as the column shows them.
+    const int ht = hitTrack(t, s);
+    const int hs = s;
+    const ymseq::Lane& hl = ht != t ? proj().cur().lane(ht) : l;
+    out.push_back({"INS : " + (hl.ins[u(hs)] ? insHex(hl.ins[u(hs)]) : std::string("...")),
                    p.field == TrackerField::InsHi || p.field == TrackerField::InsMid || p.field == TrackerField::InsLo,
                    w16("INS : 000")});
-    const bool note = l.pat[u(s)] >= 0;
-    out.push_back({std::string("VOL : ") + (note || l.vol[u(s)] != 15 ? hexDigit(ymengine::seqVol(l.vol[u(s)])) : '.'),
+    const bool note = hl.pat[u(hs)] >= 0;
+    out.push_back({std::string("VOL : ") + (note || hl.vol[u(hs)] != 15 ? hexDigit(ymengine::seqVol(hl.vol[u(hs)])) : '.'),
                    p.field == TrackerField::Vol, w16("VOL : 0")});
     // SRC always, "..." when the step leaves the channel's sources.
     const auto shown = rowColumns(t);
@@ -2459,7 +2875,9 @@ std::vector<TrackerWindow::StatusPart> TrackerWindow::statusParts() const {
     out.push_back({std::string("SRC : ") + (srcSet ? kSrcShort[size_t(std::clamp(src, 0, 8))] : "..."),
                    at && *at == ymseq::TrackerRow::Src, w16("SRC : TNE")});
     // The commands, every one; the cursor on an empty effect column: "...".
-    const std::vector<uint16_t> cmds = ymseq::trackerCmds(l, s);
+    const std::vector<uint16_t> cmds = ymseq::trackerCmds(hl, hs, cmdSkip(t, s));
+    // The CH column: the channel the Digidrum track plays at this line.
+    if (chColumn(t)) out.push_back({"CH : " + chText(t, s), p.field == TrackerField::Ch, w16("CH : C16")});
     const bool onFx = p.field == TrackerField::FxLetter || p.field == TrackerField::FxHi || p.field == TrackerField::FxLo;
     out.push_back({"CMD :", false});
     for (size_t j = 0; j < cmds.size(); ++j)
@@ -2506,22 +2924,26 @@ std::string TrackerWindow::columnLabels(int t) const {
     put(0, latin() ? "Note" : "Not");
     if (collapsed(t)) return out;  // a collapsed track shows its note column only
     for (int j = 0; j < nv; ++j) put((nc + 1) * (j + 1), "V" + std::to_string(j + 2));
-    put(nc + 1 + b, "Ins");
-    put(nc + 5 + b, "V");
+    const int i = insChars(t) - 4;  // no INS on the Digidrum track
+    if (i == 0) put(nc + 1 + b, "Ins");
+    const int cw = chChars(t), e = cw > 0 ? cw + 1 : 0;  // CH
+    if (cw > 0) put(nc + 5 + i + b, "CH");
+    put(nc + 5 + i + b + e, "V");
     const int fx = fxColumns(t);
-    for (int j = 0; j < fx; ++j) put(nc + 7 + 4 * j + b, "Fx" + std::to_string(j + 1));
+    for (int j = 0; j < fx; ++j) put(nc + 7 + i + e + 4 * j + b, "Fx" + std::to_string(j + 1));
     const auto rows = rowColumns(t);
-    for (size_t j = 0; j < rows.size(); ++j) put(nc + 7 + 4 * fx + 4 * int(j) + b, ymseq::trackerRowName(rows[j]));
+    for (size_t j = 0; j < rows.size(); ++j)
+        put(nc + 7 + i + e + 4 * fx + 4 * int(j) + b, ymseq::trackerRowName(rows[j]));
     const auto autos = autoParams(t);
     for (size_t j = 0; j < autos.size(); ++j)
-        put(nc + 7 + 4 * fx + 4 * int(rows.size() + j) + b, autoLabel(autos[j]));
+        put(nc + 7 + i + e + 4 * fx + 4 * int(rows.size() + j) + b, autoLabel(autos[j]));
     return out;
 }
 
 int TrackerWindow::autoChar(int t) const {
     if (autoParams(t).empty()) return -1;
-    const int nc = noteChars(), b = (nc + 1) * voiceColumns(t);
-    return nc + 7 + 4 * fxColumns(t) + 4 * int(rowColumns(t).size()) + b;
+    const int nc = noteChars(), b = (nc + 1) * voiceColumns(t), cw = chChars(t);
+    return nc + 3 + insChars(t) + (cw > 0 ? cw + 1 : 0) + 4 * fxColumns(t) + 4 * int(rowColumns(t).size()) + b;
 }
 
 std::string TrackerWindow::tipOf(int t, int s) const {
@@ -2557,6 +2979,17 @@ std::string TrackerWindow::tipOf(int t, int s) const {
 // An undo step only for an edit that changes the pattern: one that changes nothing (a digit the command refuses, the
 // same value typed again) keeps the Redo steps.
 bool TrackerWindow::editCursor(const std::function<bool(ymseq::LaneEditor&, ymseq::Lane&)>& fn) {
+    // The INS, VOL or an effect of a merged hit: the Digidrum track's lane, as the hit's note (typeDigiPad).
+    if (const int d = fieldTrack(); d != cursorTrack()) {
+        const ymseq::EditContext ctx = contextOf(d);
+        bool result = false;
+        editTracks([&](ymseq::Pattern& p) {
+            ymseq::Lane& l = p.edit(d);
+            ymseq::LaneEditor ed(l, ctx);
+            result = fn(ed, l);
+        });
+        return result;
+    }
     m_.seq_.armUndo();
     return m_.seq_.editLane(fn);
 }
@@ -2579,22 +3012,30 @@ void TrackerWindow::moveTo(int track, int row, int field) {
     auditionMove(fromTrack, fromRow);
 }
 
-// The Audition menu: Off, Track or Row, as Settings > Tracker > Audition.
+// The Audition menu: Off, Track or Row, at the right of the toolbar.
 void TrackerWindow::auditionMenu() {
+    int at = 0;
+    std::vector<gemui::MenuItem> items = auditionItems(&at);
+    for (gemui::MenuItem& it : items) it.checkable = it.marked = false;  // a pop-up: the choice under the button
+    m_.trackPopup(audBtn_, std::move(items), at);
+}
+
+std::vector<gemui::MenuItem> TrackerWindow::auditionItems(int* at) {
     const std::string now = m_.host_.preference("trackerAudition", "off");
     std::vector<gemui::MenuItem> items;
-    int at = 0;
     for (const auto& [label, value] : {std::pair{"Off", "off"}, {"Track", "track"}, {"Row", "row"}}) {
-        if (now == value) at = int(items.size());
+        if (now == value && at) *at = int(items.size());
         gemui::MenuItem it;
         it.label = label;
+        it.checkable = true;
+        it.marked = now == value;
         it.pick = [this, v = std::string(value)] {
             m_.host_.setPreference("trackerAudition", v);
             refreshBar();
         };
         items.push_back(std::move(it));
     }
-    m_.trackPopup(audBtn_, std::move(items), at);
+    return items;
 }
 
 // Heard on the move (Indus, 06/12/2026 19:32-19:34): stopped, the cursor on another line plays the note of its
@@ -2685,7 +3126,7 @@ int TrackerWindow::instrumentTrack() const {
     // (T-1.2): digiHitAt says whether the hit shows in this column.
     if (const int d = digiTrackOf(t); d >= 0 && curPos().field == TrackerField::Note && digiHitAt(t, cursorRow()))
         return d;
-    return t;
+    return fieldTrack();  // the INS, VOL or an effect of a merged hit: the Digidrum track's
 }
 
 void TrackerWindow::refreshInsNum() { m_.showInstrumentNumber(insNum_, instrumentTrack()); }
@@ -2785,8 +3226,9 @@ bool TrackerWindow::typeHex(int d) {
     case TrackerField::FxLo: {
         const bool hi = p.field == TrackerField::FxHi;
         const int col = p.column;
-        ok = editCursor([s, d, hi, col](ymseq::LaneEditor&, ymseq::Lane& l) {
-            const std::vector<uint16_t> cmds = ymseq::trackerCmds(l, s);
+        const SeqCmd skip = cmdSkip(fieldTrack(), editRow());
+        ok = editCursor([s, d, hi, col, skip](ymseq::LaneEditor&, ymseq::Lane& l) {
+            const std::vector<uint16_t> cmds = ymseq::trackerCmds(l, s, skip);
             if (col >= int(cmds.size())) return false;
             // Only the digits that give a value of the command's kind.
             uint16_t c = cmds[u(col)];
@@ -2833,31 +3275,43 @@ bool TrackerWindow::typeHex(int d) {
 
 bool TrackerWindow::typeLetter(char32_t letter) {
     const TrackerPos p = curPos();
+    // CH: A, B or C writes the Hxx of the line (H00, H01, H02), one undo step.
+    if (p.field == TrackerField::Ch) {
+        const char32_t up = letter >= U'a' && letter <= U'z' ? letter - 0x20 : letter;
+        if (up < U'A' || up > U'C') return false;
+        const int s = editRow(), v = int(up - U'A');
+        if (chPlayed(fieldTrack(), s) < 0) return false;  // only on a hit
+        editCursor([e = chEdit(fieldTrack(), s, v)](ymseq::LaneEditor&, ymseq::Lane& l) { return e(l); });
+        advance();
+        return true;
+    }
     // The letter sets the kind of the effect: on its own field, or on the digits of an empty column.
     const bool digits = p.field == TrackerField::FxHi || p.field == TrackerField::FxLo;
     if (p.field != TrackerField::FxLetter && !digits) return false;
-    if (digits && p.column < int(ymseq::trackerCmds(proj().cur().lane(cursorTrack()), cursorRow()).size())) return false;
+    const SeqCmd skip = cmdSkip(fieldTrack(), editRow());
+    if (digits && p.column < int(ymseq::trackerCmds(proj().cur().lane(fieldTrack()), editRow(), skip).size())) return false;
     SeqCmd k = ymseq::trackerCmdOf(letter);
     if (k == SeqCmd::None && letter >= U'a' && letter <= U'z') k = ymseq::trackerCmdOf(letter - 0x20);
     if (k == SeqCmd::None && letter >= U'A' && letter <= U'Z') k = ymseq::trackerCmdOf(letter + 0x20);
     if (k == SeqCmd::None) return false;  // no command of the Tracker has that letter
+    if (k == skip) return false;  // Hxx on the Digidrum track: its CH column
     const int s = editRow(), col = p.column;
-    editCursor([s, col, k](ymseq::LaneEditor&, ymseq::Lane& l) {
-        const std::vector<uint16_t> cmds = ymseq::trackerCmds(l, s);
+    editCursor([s, col, k, skip](ymseq::LaneEditor&, ymseq::Lane& l) {
+        const std::vector<uint16_t> cmds = ymseq::trackerCmds(l, s, skip);
         // The parameter of the command the column held stays; a kind already written keeps its own.
         int v = col < int(cmds.size()) ? ymengine::seqCmdParam(cmds[u(col)]) : 0;
         if (const uint16_t same = l.cmdAt(k, s)) v = ymengine::seqCmdParam(same);
         const auto [lo, hi] = ymseq::trackerCmdRange(k);  // within the values of the kind
-        ymseq::trackerSetCmd(l, s, col, ymengine::seqCmd(k, std::clamp(v, lo, hi)));
+        ymseq::trackerSetCmd(l, s, col, ymengine::seqCmd(k, std::clamp(v, lo, hi)), skip);
         return true;
     });
     // The column of the command written (the kinds keep their order) and its high digit.
-    const std::vector<uint16_t> cmds = ymseq::trackerCmds(proj().cur().lane(cursorTrack()), s);
+    const std::vector<uint16_t> cmds = ymseq::trackerCmds(proj().cur().lane(fieldTrack()), s, skip);
     int at = col;
     for (size_t j = 0; j < cmds.size(); ++j)
         if (ymengine::seqCmdKind(cmds[j]) == k) at = int(j);
     at = std::min(at, fxColumns(cursorTrack()) - 1);
-    ses().trackerField = trackerIndex({TrackerField::FxHi, at}, voiceColumns(cursorTrack()), fxColumns(cursorTrack()));
+    ses().trackerField = indexOf(cursorTrack(), {TrackerField::FxHi, at});
     grid_.repaint();
     return true;
 }
@@ -2865,8 +3319,13 @@ bool TrackerWindow::typeLetter(char32_t letter) {
 void TrackerWindow::clearField() {
     const int s = editRow();
     const TrackerPos p = curPos();
-    editCursor([this, s, p](ymseq::LaneEditor& ed, ymseq::Lane& l) {
+    const SeqCmd skip = cmdSkip(fieldTrack(), editRow());
+    editCursor([this, s, p, skip](ymseq::LaneEditor& ed, ymseq::Lane& l) {
         switch (p.field) {
+        case TrackerField::Ch:  // its Hxx: the channel of the line above, or of the settings
+            if (!l.cmdAt(SeqCmd::DigiChannel, s)) return false;
+            l.clearCmd(SeqCmd::DigiChannel, s);
+            return true;
         case TrackerField::Note: return ymseq::trackerClearNote(ed, l, s);
         case TrackerField::Voice: return ymseq::trackerClearVoice(ed, l, s, p.column + 2);
         case TrackerField::InsHi:
@@ -2879,7 +3338,7 @@ void TrackerWindow::clearField() {
             l.set(ymseq::trackerRowModel(rows[u(p.column)]), s, 0);
             return true;
         }
-        default: ymseq::trackerSetCmd(l, s, p.column, 0); return true;
+        default: ymseq::trackerSetCmd(l, s, p.column, 0, skip); return true;
         }
     });
     grid_.repaint();  // the cursor stays
@@ -3220,7 +3679,7 @@ bool TrackerWindow::unfoldVoices(int t, int s) {
 bool TrackerWindow::unfoldRows(int t, int s) {
     int m = rowMask(t);
     for (ymseq::TrackerRow r : hiddenRows(t, s)) m |= 1 << int(r);
-    const int cmds = int(ymseq::trackerCmds(proj().cur().lane(t), s).size());
+    const int cmds = int(ymseq::trackerCmds(proj().cur().lane(t), s, cmdSkip(t, s)).size());
     const bool fx = cmds > fxColumns(t);
     if (m == rowMask(t) && !fx) return false;
     if (m != rowMask(t)) setRowColumns(t, m);
@@ -3283,9 +3742,9 @@ void TrackerWindow::rowMenu(int t, int s, int field) {
 // 13/11/2026 23:15): the instrument's high digit, the effect's letter, which sets its kind.
 int TrackerWindow::firstChar(int t, int field) const {
     const TrackerPos p = posOf(t, field);
-    if (p.field == TrackerField::InsMid || p.field == TrackerField::InsLo) return trackerIndex({TrackerField::InsHi, 0}, voiceColumns(t), fxColumns(t));
+    if (p.field == TrackerField::InsMid || p.field == TrackerField::InsLo) return indexOf(t, {TrackerField::InsHi, 0});
     if (p.field == TrackerField::FxHi || p.field == TrackerField::FxLo)
-        return trackerIndex({TrackerField::FxLetter, p.column}, voiceColumns(t), fxColumns(t));
+        return indexOf(t, {TrackerField::FxLetter, p.column});
     return field;
 }
 
@@ -3298,7 +3757,7 @@ void TrackerWindow::fxMenu(int t, int s, int field) {
     // On a command set there (Indus, 13/11/2026 23:31): the box or menu the Piano Roll opens for it, its
     // own row's (ENV, DLY, LFO...) or the Commands box for the kinds of the CMD row.
     const TrackerPos p = posOf(t, field);
-    const std::vector<uint16_t> cmds = ymseq::trackerCmds(proj().cur().lane(t), s);
+    const std::vector<uint16_t> cmds = ymseq::trackerCmds(proj().cur().lane(t), s, cmdSkip(t, s));
     if (p.column < int(cmds.size())) {
         const ymseq::Row r = ymseq::cmdRow(ymengine::seqCmdKind(cmds[u(p.column)]));
         if (!ymseq::isCmdBoxRow(r))
@@ -3349,6 +3808,33 @@ void TrackerWindow::ticksMenu(const gemui::Rect& cell, int s, bool remove) {
     m_.seq_.openCmdValue(cell, s, ymengine::SeqCmd::Speed);
 }
 
+// Right click on CH: channel A, B or C written on the line (its Hxx), the one played checked; Clear takes the
+// line's Hxx away.
+void TrackerWindow::chMenu(const gemui::Rect& cell, int t, int s) {
+    if (!chColumn(t) || chPlayed(t, s) < 0) return;  // only on a hit
+    const DigiCh now = digiChAt(t, s);
+    std::vector<gemui::MenuItem> items;
+    for (int v = 0; v < 3; ++v) {
+        gemui::MenuItem m;
+        m.label = std::string("Channel ") + char('A' + v);
+        m.marked = chPlayed(t, s) == v;
+        m.pick = [this, t, s, v] {
+            editCursor([e = chEdit(t, s, v)](ymseq::LaneEditor&, ymseq::Lane& l) { return e(l); });
+            grid_.repaint();
+        };
+        items.push_back(std::move(m));
+    }
+    items.push_back(gemui::MenuItem::separatorItem());
+    gemui::MenuItem clear;
+    clear.label = "Clear";
+    clear.disabled = !now.own;
+    clear.why = "No channel is written on this line";
+    clear.pick = [this] { clearField(); };
+    items.push_back(std::move(clear));
+    gemui::MenuList::open(m_.desk_, std::move(items), -1,
+                          gemui::Box{double(cell.x), double(cell.y), double(cell.w), double(cell.h)}, false);
+}
+
 void TrackerWindow::setFxColumns(int t, int n) {
     if (t < 0 || t >= ymseq::kTracks) return;
     n = std::clamp(n, 1, ymseq::kTrackerFxMax);
@@ -3360,6 +3846,7 @@ void TrackerWindow::setFxColumns(int t, int n) {
 
 bool TrackerWindow::takesInput() const {
     if (!isOpen() || !ses().stepRec || m_.player()) return false;
+    if (m_.noteTo_ != 0) return m_.noteTo_ == 1;  // a keyboard given a window
     if (!m_.seq_.isOpen()) return true;
     // The Piano Roll open too: the one in front, the children being stacked from the back. Both loops read them from
     // the back before, so that the Tracker never took the notes with the Piano Roll open, which wrote them at its own
@@ -3676,6 +4163,10 @@ bool TrackerWindow::key(const gemui::KeyEvent& e) {
         typeNote(abs - (proj().tracks[u(t)].octave + 1) * 12);
         return true;
     }
+    if (p.field == TrackerField::Ch) {  // A, B or C
+        if (typeLetter(e.ch)) return true;
+        return editing;
+    }
     if (p.field == TrackerField::FxLetter) {
         const char32_t ch = e.ch;
         if (typeLetter(ch)) return true;
@@ -3814,18 +4305,17 @@ bool TrackerWindow::findNext(ymseq::TrackerFindKind kind, const std::string& fin
             switch (kind) {
             case ymseq::TrackerFindKind::Note: field = 0; break;
             case ymseq::TrackerFindKind::Ins:
-                field = trackerIndex({TrackerField::InsHi, 0}, voiceColumns(t), fxColumns(t));
+                field = indexOf(t, {TrackerField::InsHi, 0});
                 break;
             case ymseq::TrackerFindKind::Vol:
-                field = trackerIndex({TrackerField::Vol, 0}, voiceColumns(t), fxColumns(t));
+                field = indexOf(t, {TrackerField::Vol, 0});
                 break;
             case ymseq::TrackerFindKind::Cmd: {
-                const std::vector<uint16_t> cmds = ymseq::trackerCmds(l, s);
+                const std::vector<uint16_t> cmds = ymseq::trackerCmds(l, s, cmdSkip(t, s));
                 int j = 0;
                 for (size_t i = 0; i < cmds.size(); ++i)
                     if (int(ymengine::seqCmdKind(cmds[i])) == f->value) j = int(i);
-                field = trackerIndex({TrackerField::FxLetter, std::min(j, fxColumns(t) - 1)}, voiceColumns(t),
-                                     fxColumns(t));
+                field = indexOf(t, {TrackerField::FxLetter, std::min(j, fxColumns(t) - 1)});
                 break;
             }
             }
@@ -3958,6 +4448,9 @@ void TrackerWindow::pasteFlood() {
 bool TrackerWindow::wheelValue(int t, int s, int field, int d) {
     if (t < 0 || t >= voices() || s < 0 || s >= steps() || !d) return false;
     const TrackerPos pos = posOf(t, field);
+    // On a merged hit: the Digidrum track's INS, VOL and commands, as the column shows them.
+    if (pos.field != TrackerField::Note && pos.field != TrackerField::Voice && pos.field != TrackerField::Row)
+        t = hitTrack(t, s);
     const ymseq::Lane& r = proj().cur().lane(t);
     std::function<void(ymseq::Lane&)> change;
     switch (pos.field) {
@@ -3977,14 +4470,24 @@ bool TrackerWindow::wheelValue(int t, int s, int field, int d) {
     case TrackerField::FxLetter:
     case TrackerField::FxHi:
     case TrackerField::FxLo: {
-        const std::vector<uint16_t> cmds = ymseq::trackerCmds(r, s);
+        const SeqCmd skip = cmdSkip(t, s);
+        const std::vector<uint16_t> cmds = ymseq::trackerCmds(r, s, skip);
         if (pos.column >= int(cmds.size())) return false;
         const uint16_t c = cmds[u(pos.column)];
         const SeqCmd k = ymengine::seqCmdKind(c);
         const auto [lo, hi] = ymseq::trackerCmdRange(k);
         const int v = std::clamp(ymengine::seqCmdParam(c) + d, lo, hi);
         const int column = pos.column;
-        change = [s, column, k, v](ymseq::Lane& l) { ymseq::trackerSetCmd(l, s, column, ymengine::seqCmd(k, v)); };
+        change = [s, column, k, v, skip](ymseq::Lane& l) {
+            ymseq::trackerSetCmd(l, s, column, ymengine::seqCmd(k, v), skip);
+        };
+        break;
+    }
+    case TrackerField::Ch: {  // the wheel over CH: A, B, C, its Hxx written on the line
+        if (chPlayed(t, s) < 0) return false;  // only on a hit
+        const int v = std::clamp(digiChAt(t, s).channel + d, 0, 2);
+        if (r.cmdAt(SeqCmd::DigiChannel, s) == ymengine::seqCmd(SeqCmd::DigiChannel, v)) return false;
+        change = [e = chEdit(t, s, v)](ymseq::Lane& l) { e(l); };  // this hit alone
         break;
     }
     default: return false;
@@ -4051,12 +4554,14 @@ std::string TrackerWindow::fieldHelp() const {
     const TrackerPos p = curPos();
     std::string help;
     if (p.field == TrackerField::FxLetter || p.field == TrackerField::FxHi || p.field == TrackerField::FxLo) {
-        const std::vector<uint16_t> cmds = ymseq::trackerCmds(proj().cur().lane(t), s);
+        const std::vector<uint16_t> cmds = ymseq::trackerCmds(proj().cur().lane(fieldTrack()), editRow(), cmdSkip(fieldTrack(), editRow()));
         help = p.column < int(cmds.size()) ? cmdTip(cmds[u(p.column)], proj().pitchBank)
                                            : std::string("Empty effect column: type the letter of a command, then its two hex digits");
     } else if (p.field == TrackerField::Row) {
         const auto rows = rowColumns(t);
         if (p.column < int(rows.size())) help = rowTip(rows[u(p.column)]);
+    } else if (p.field == TrackerField::Ch) {
+        help = kChTip;
     }
     if (help.empty()) return {};
     const auto& tr = m_.desk_.translateTip;
@@ -4281,9 +4786,24 @@ void TrackerWindow::buildToolbar() {
                           }
                           return m;
                       }}});
-    g.push_back({tool(ic::kTbClone, "Clone the pattern into a free one: Ctrl+D", [this] { clonePattern(); }),
+    g.push_back({Tool{&ic::kTbNewPattern.bitmap(), "",
+                      "New pattern: an empty pattern after the selected Song entry (at the end without one), made the "
+                      "current one",
+                      [this] { return m_.arrange().newPatternTool(); }},
+                 tool(ic::kTbClone, "Clone the pattern into a free one: Ctrl+D", [this] { clonePattern(); }),
                  tool(ic::kTbDma, "Render the pattern to a DMA sample: Alt+W", [this] { renderToSample(); })});
     toolbar_.setGroups(std::move(g));
+    // Merge Digi at the right of the bar, out of the Settings (Indus, 24/12/2026 02:49-02:52).
+    toolbar_.setCheck({"Merge Digi",
+                       "Merge Digi (of the project): the Digidrum track shown in the column of the YM voice that plays it, its "
+                       "hits as P1-P8 in place of the note (keypad 1-8: a hit, 0: none)",
+                       [this] { return proj().trackerMergeDigi; },
+                       [this] {
+                           return std::string(m_.mode3() ? ""
+                                                         : "Authentic 3ch and Multi-PSG only: in 16 to 64 channels the "
+                                                           "Digidrum is a track of its own");
+                       },
+                       [this](bool on) { setMergeDigi(on); }});
     toolbar_.popup = [this](gemui::Widget& anchor, std::vector<MenuItem> items) { m_.popup(anchor, std::move(items), -1); };
 }
 
@@ -4426,6 +4946,20 @@ int TrackerOrder::entryAt(gemui::Point p) const {
     return i < w_.orderProject().song.size() ? i : -1;
 }
 
+int TrackerOrder::dropAt(gemui::Point p) const {
+    const Rect b = bounds();
+    const int top = b.y + w_.orderHeadH(), rh = std::max(1, w_.orderRowH());
+    if (w_.orderSession() || !b.contains(p) || p.y < top - rh / 2) return -1;
+    const int n = w_.orderProject().song.size();
+    return std::clamp(first + (p.y - top + rh / 2) / rh, 0, n);
+}
+
+void TrackerOrder::showDrop(int at) {
+    if (at == drop) return;
+    drop = at;
+    repaint();
+}
+
 // One entry per line from `first`; the one played in reverse video (green while playing), kept in view.
 void TrackerOrder::paint(gemui::Painter& p) {
     if (w_.orderSession()) {  // T2
@@ -4463,6 +4997,8 @@ void TrackerOrder::paint(gemui::Painter& p) {
         if (small) p.textAt(label, b.x + 2, y + lift, 8, ink);
         else p.text(label, b.x + 2, y, 16, ink);
     }
+    // An entry dragged from another window: a 3 px bar where it goes.
+    if (drop >= first && drop <= first + rows) p.fill({b.x, top + (drop - first) * rh - 2, b.w - 2, 3}, colors::kBlack);
     p.fill({b.right() - 2, b.y, 2, b.h}, colors::kBlack);
 }
 
@@ -4509,35 +5045,9 @@ void TrackerOrder::mouseDown(const gemui::MouseEvent& e) {
     if (const int i = entryAt(e.pos); i >= 0) w_.jumpEntry(i);
 }
 
-namespace {
-std::string orderPatternLabel(int pat) {
-    return std::string(1, ymseq::bankLetter(pat)) + std::to_string(pat % ymseq::kBankSize + 1);
-}
-}  // namespace
-
 // The patterns to insert after Song entry `after` (-1: at the start): New pattern, then those created
-// (ArrangeWindow::addMenu's).
-std::vector<gemui::MenuItem> TrackerOrder::insertItems(int after) {
-    std::vector<MenuItem> list;
-    MainWindow& m = w_.orderMain();
-    MenuItem fresh;
-    fresh.label = "New pattern";
-    fresh.pick = [&m, after] { m.arrange().insertPattern(after, -1); };
-    list.push_back(std::move(fresh));
-    const ymseq::Project& pr = w_.orderProject();
-    bool any = false;
-    for (int k = 0; k < ymseq::kPatterns; ++k) {
-        if (!pr.used.test(size_t(k))) continue;
-        if (!any) list.push_back(MenuItem::separatorItem());
-        any = true;
-        MenuItem it;
-        it.label = orderPatternLabel(k);
-        it.raw = true;
-        it.pick = [&m, after, k] { m.arrange().insertPattern(after, k); };
-        list.push_back(std::move(it));
-    }
-    return list;
-}
+// (ArrangeWindow::insertItems).
+std::vector<gemui::MenuItem> TrackerOrder::insertItems(int after) { return w_.orderMain().arrange().insertItems(after); }
 
 // Right click on the Song's entries (Indus, 07/12/2026 22:08; the right click): the menu of the entry clicked, Jump to it, the
 // patterns to insert before or after it, then the Song window's menu of that entry (SongWindow::entryItems: repeats,
@@ -4550,43 +5060,7 @@ void TrackerOrder::entryMenu(gemui::Point at) {
     const int line = first + (at.y - top) / rh, n = w_.orderProject().song.size();
     if (line > n) return;
     const gemui::Box anchor{double(b.x), double(top + (line - first) * rh), double(b.w), double(rh)};
-    MainWindow& m = w_.orderMain();
-    std::vector<MenuItem> list;
-    if (line == n) {  // after the last entry
-        list = insertItems(n - 1);
-        gemui::MenuList::open(m.desktop(), std::move(list), -1, anchor, false, true);
-        return;
-    }
-    MenuItem jump;
-    jump.label = "Jump to it";
-    jump.key = "Click";
-    jump.pick = [this, line] { w_.jumpEntry(line); };
-    list.push_back(std::move(jump));
-    MenuItem before;
-    before.label = "Insert pattern before";
-    before.sub = insertItems(line - 1);
-    list.push_back(std::move(before));
-    MenuItem after;
-    after.label = "Insert pattern after";
-    after.sub = insertItems(line);
-    list.push_back(std::move(after));
-    list.push_back(MenuItem::separatorItem());
-    // The entry clicked alone: a selection left in the Song window would make its actions take other entries too
-    // (review of 08/12/2026).
-    m.songWindow().selectOnly(line);
-    for (MenuItem& it : m.songWindow().entryItems(line)) list.push_back(std::move(it));
-    // The picks act only on the Song the menu was opened on (its indices would name other entries after a change).
-    const ymseq::Song song = w_.orderProject().song;
-    const auto guard = [this, song](std::function<void()>& f) {
-        if (f) f = [this, song, g = std::move(f)] {
-            if (w_.orderProject().song == song) g();
-        };
-    };
-    for (MenuItem& it : list) {
-        guard(it.pick);
-        for (MenuItem& s : it.sub) guard(s.pick);
-    }
-    gemui::MenuList::open(m.desktop(), std::move(list), -1, anchor, false);
+    w_.orderMain().songEntryMenu(line, anchor, [this, line] { w_.jumpEntry(line); });
     repaint();
 }
 
@@ -4962,6 +5436,53 @@ Rect TrackerGrid::fieldRect(int track, int step, int field) const {
     return {};
 }
 
+// The lines and the tracks the pads cover, as the Piano Roll's frame: over the lines' area only,
+// an edge beyond the lines or the columns shown out of sight; the frame on the edge of its cells, half outside.
+// The controller frame's edges out of sight, left and right: only where a track of the frame with a column of its own
+// is not shown; a Digidrum track merged into its YM voice's column has none (Indus, 23/12/2026 09:27:
+// Pipeworx's frame left open on the right, past the last column).
+std::pair<bool, bool> TrackerWindow::ctrlFrameOut(const std::vector<int>& shown) const {
+    std::pair<bool, bool> out{false, false};
+    const SessionWindow::SeqFrame& f = m_.sessionWindow().seqFrame();
+    if (!f.tracker || shown.empty()) return out;
+    const std::vector<int>& cols = trackColumns();
+    const size_t firstPos = columnPos(cols, shown.front());
+    for (size_t k = 0; k < cols.size(); ++k) {
+        const int t = cols[k];
+        if (t < f.row0 || t >= f.row0 + f.rows || std::find(shown.begin(), shown.end(), t) != shown.end()) continue;
+        (k < firstPos ? out.first : out.second) = true;
+    }
+    return out;
+}
+
+void TrackerGrid::paintCtrlFrame(gemui::Painter& p, const std::vector<int>& shown, const std::vector<int>& chars) const {
+    const SessionWindow::SeqFrame& f = w_.m_.sessionWindow().seqFrame();
+    if (!f.tracker || shown.empty()) return;
+    const Rect b = bounds();
+    const int left = b.x + kLeftChars * kCharW, rh = rowH(), top = b.y + headH();
+    const int bottom = top + (rows() - 1) * rh;
+    int x = left, x0 = INT_MAX, x1 = INT_MIN;
+    for (size_t i = 0; i < shown.size(); ++i) {
+        const int w = chars[i] * kCharW;
+        if (shown[i] >= f.row0 && shown[i] < f.row0 + f.rows) {
+            x0 = std::min(x0, x);
+            x1 = std::max(x1, x + w);
+        }
+        x += w;
+    }
+    const int colsEnd = std::min(x, b.right());
+    constexpr int kOut = 12;  // an edge out of sight: beyond the clip, frame included
+    const auto [outLeft, outRight] = w_.ctrlFrameOut(shown);
+    if (outLeft) x0 = left - kOut;
+    if (outRight) x1 = colsEnd + kOut;
+    int y0 = top + (f.col0 - w_.firstRow_) * rh, y1 = y0 + f.cols * rh;
+    if (x0 >= x1 || y1 <= top || y0 >= bottom) return;
+    y0 = std::max(y0, top - kOut);
+    y1 = std::min(y1, bottom + kOut);
+    const gemui::ClipScope clip(p, Rect{left - 4, top, colsEnd - left + 8, bottom - top}.intersect(b));
+    SessionGrid::paintFrame(p, Rect{x0 + 2, y0 + 2, x1 - x0 - 4, y1 - y0 - 4});
+}
+
 int TrackerGrid::sliderY() const { return w_.vuShown() ? kSliderY : kVuY; }
 
 int TrackerGrid::levelsH() const {
@@ -4984,6 +5505,13 @@ Rect TrackerGrid::sliderRect(int t) const {
 }
 
 void TrackerGrid::paint(gemui::Painter& p) {
+    // The CH column's channels a table a chip and a pattern for this frame (O1).
+    w_.digiChCache_.clear();
+    w_.digiChCacheOn_ = true;
+    struct CacheOff {
+        const TrackerWindow& w;
+        ~CacheOff() { w.digiChCacheOn_ = false; }
+    } cacheOff{w_};
     const Rect b = bounds();
     const int top = b.y + headH();
     // The columns shown and their widths, once for the whole frame (O-B3): shownTracks was built three times
@@ -4994,6 +5522,12 @@ void TrackerGrid::paint(gemui::Painter& p) {
     // The lines with a point of a curve, per column, once for the frame (optimisation review of
     // 27/11/2026 evening, OP1: autoPointAt went through the Song's entries and curves for every cell).
     const std::vector<std::vector<bool>> autoLines = w_.autoPointLines(shown);
+    // Merge Digi in the Session: per column, the track of the two whose clip does not play (mergeSilent).
+    std::vector<int> silentOf;
+    silentOf.reserve(shown.size());
+    for (const int t : shown) silentOf.push_back(w_.silentOf(t));
+    // The columns' parts of the line played where the track that plays it is silent: its monochrome rules dotted.
+    std::vector<std::pair<int, int>> dotSpans;
     std::vector<TrackerWindow::ColumnShape> shapes;
     std::vector<int> chars;
     shapes.reserve(shown.size());
@@ -5381,40 +5915,77 @@ void TrackerGrid::paint(gemui::Painter& p) {
             // Centered (Indus, 09/12/2026 04:18-04:20): on the line played, the column of a track showing a
             // repeat of its own loop is pale green, the loop played again (it was grey there, by turns, once the loop
             // had shifted from the lines).
-            const bool paleLine = play && rep >= 0;
-            if (paleLine && !monoLine) p.fill({x, y, (w - 1) * kCharW, rh}, kGreenPale);
+            // With smooth scrolling the lines move under a fixed band: the pale green follows the band, over
+            // whichever lines it covers (Indus, 10/12/2026 01:38: it was drawn on the whole line played, a line above
+            // the band while the lines scrolled, and the repeat under the band stayed without it).
+            const Rect colRow{x, y, (w - 1) * kCharW, rh};
+            // Merge Digi in the Session (Indus, 22/12/2026 21:17): of the two tracks of the column, the part
+            // of the one whose clip does not play, grey; on a row lit, pale green (dotted rules in monochrome).
+            const bool hit = w_.digiPlayedAt(t, dts, ts, side ? &src : nullptr);
+            const bool muted = !side && silentOf[k] == (hit ? 2 : 1);
+            const bool paleLine = rep >= 0 && (band ? !bandRect.intersect(colRow).empty() : play);
+            if (paleLine && !monoLine) p.fill(band ? bandRect.intersect(colRow) : colRow, kGreenPale);
             if (const int pr = w_.polyRow(t);
                 !side && !paleLine && (pr >= 0 || pr == TrackerWindow::kSilentRow) && (pr == s) != play)
                 if (!monoLine || play) {
                     p.fill({x, y, (w - 1) * kCharW, rh},
                            inv(play ? (cursorLine ? (gemui::falconLook() ? kFaceCur : kCurLine) : rowBg) : colors::kGreen));
                 } else {  // monochrome: the track's own row between two black rules
-                    p.fill({x, y, (w - 1) * kCharW, 2}, colors::kBlack);
-                    p.fill({x, y + rh - 2, (w - 1) * kCharW, 2}, colors::kBlack);
+                    for (int dx = 0; dx < (w - 1) * kCharW; dx += muted ? 4 : (w - 1) * kCharW) {
+                        const int rw = muted ? std::min(2, (w - 1) * kCharW - dx) : (w - 1) * kCharW;
+                        p.fill({x + dx, y, rw, 2}, colors::kBlack);
+                        p.fill({x + dx, y + rh - 2, rw, 2}, colors::kBlack);
+                    }
                 }
-            if (!side && blk && t >= blk->t1 && t <= blk->t2 && s >= blk->s1 && s <= blk->s2 && !play && !invPass)
-                p.fill({x, y, (w - 1) * kCharW, rh}, monoLine ? kSelMono : kSel);  // the Piano Roll's grey
+            if (muted && !paleLine) {
+                const int pr = w_.polyRow(t);  // only on the columns of a silent track (O1)
+                const bool lit = pr >= 0 || pr == TrackerWindow::kSilentRow ? pr == s : play;
+                if (lit && !monoLine) p.fill(band && play ? bandRect.intersect(colRow) : colRow, kGreenPale);
+                if (lit && monoLine && play && !topPass && !invPass) dotSpans.emplace_back(x, x + (w - 1) * kCharW);
+            }
+            if (!side && blk && t >= blk->t1 && t <= blk->t2 && s >= blk->s1 && s <= blk->s2 && !play && !invPass && !topPass)
+                // Laid over the line at a quarter (Indus, 24/12/2026 02:55-02:57): the cursor's line, the beats
+                // and bars and the cursor's column show through it, as the line played in Centered; the same green
+                // as before on white (the Piano Roll's grey in monochrome).
+                p.shade({x, y, (w - 1) * kCharW, rh}, monoLine ? colors::kBlack : kSelInk, 0.25);
             const TrackerWindow::ColumnShape& shape = shapes[k];
             std::string cell = w_.cellText(shape, t, ts, colP, side ? bs.at : std::nullopt, dts);
             // Beyond the end of the track's loop (Indus, 08/12/2026 03:26): "-" in place of the empty fields'
             // ".", so that the end of a loop of its own reads at a glance (polymetry).
             if (dead) std::replace(cell.begin(), cell.end(), '.', '-');
-            const uint64_t off = w_.offScale(shape, t, ts, colP, scaleOf.scale, scaleOf.scaleRoot);  // notes outside the Scale, greyed
+            uint64_t off = w_.offScale(shape, t, ts, colP, scaleOf.scale, scaleOf.scaleRoot);  // notes outside the Scale, greyed
+            // CH: in ink, on the lines with a hit only (greyed a channel carried from above).
             // Merge Digi: a hit marked, to be found among the notes (Indus, 26/11/2026 11:09, his pick of the
             // mock-ups): a bar at the left of the note; in Color the note's field in the Digidrum track's colour
             // (a pale amber when it has none), in monochrome a frame around it.
-            if (w_.digiPlayedAt(t, dts, ts, side ? &src : nullptr)) {
+            if (hit && !muted) {
                 const int nw = shape.noteChars * kCharW;
+                // Its INS, VOL and effects too (Indus, 22/12/2026 08:45, « avec la même couleur de fond que
+                // la note »): from the INS field to the last effect column, the chord voices between left as they are.
+                const int vb = (shape.noteChars + 1) * shape.voices;
+                const int f0 = shape.noteChars + 1 + vb,
+                          f1 = shape.noteChars + (shape.fx > 0 ? 6 + 4 * shape.fx : 6) + vb - (shape.ins ? 0 : 4);
+                const bool fields = !shape.collapsed;
                 // On the line played the green stays (Indus, 09/12/2026 04:02): the field's colour is left
                 // out there, the bar alone marks the hit (the band of Centered is drawn again over it, topPass).
                 if (gemui::falconLook() && !topPass && !(play && !band)) {
                     gemui::Color tint = kDigiPale;
                     if (!w_.m_.trackTint(w_.digiTrackOf(t), tint)) tint = kDigiPale;
                     p.fill({x - 1, y, nw + 2, rh}, tint);
+                    if (fields) p.fill({x + f0 * kCharW - 1, y, (f1 - f0) * kCharW, rh}, tint);
                 } else if (!gemui::falconLook()) {
-                    p.fill({x - 2, y, nw + 3, 1}, inv(colors::kBlack));
-                    p.fill({x - 2, y + rh - 1, nw + 3, 1}, inv(colors::kBlack));
-                    p.fill({x + nw, y, 1, rh}, inv(colors::kBlack));
+                    // In monochrome the frame around the note, and one around the INS, VOL and effects.
+                    const auto frame = [&](int fx0, int fw) {
+                        p.fill({fx0, y, fw, 1}, inv(colors::kBlack));
+                        p.fill({fx0, y + rh - 1, fw, 1}, inv(colors::kBlack));
+                        p.fill({fx0 + fw - 1, y, 1, rh}, inv(colors::kBlack));
+                    };
+                    frame(x - 2, nw + 3);
+                    if (fields) {
+                        const int fx0 = x + f0 * kCharW - 2, fw = (f1 - f0) * kCharW + 1;
+                        frame(fx0, fw);
+                        p.fill({fx0, y, 1, rh}, inv(colors::kBlack));
+                    }
                 }
                 p.fill({x - 3, y + 1, 3, rh - 2}, gemui::falconLook() ? kDigiBar : inv(colors::kBlack));
             }
@@ -5435,6 +6006,7 @@ void TrackerGrid::paint(gemui::Painter& p) {
                     }
                 }
                 if (unplayed && int(i) < shape.noteChars && !(col == colors::kWhite)) col = kDot;
+                if (muted && !(col == colors::kWhite) && !dead) col = kDot;
                 if (ch == char(0x01)) put(guillemet ? "»" : ">", cx, y, col);
                 else if (ch != ' ') put(std::string_view(&cell[i], 1), cx, y, col);
             }
@@ -5510,8 +6082,21 @@ void TrackerGrid::paint(gemui::Painter& p) {
         const Rect lineArea = clipBefore.intersect({b.x, top, b.w, n * rh});
         if (monoLine && !inverseLine) {
             p.setClip(lineArea);
-            p.fill({playLine->x, playLine->y - 2, playLine->w, 2}, colors::kBlack);
-            p.fill({playLine->x, playLine->bottom(), playLine->w, 2}, colors::kBlack);
+            // Dotted over the part of a merged column whose track does not play.
+            int lx = playLine->x;
+            const auto rules = [&](int x0, int x1, int step) {
+                for (int rx = x0; rx < x1; rx += step) {
+                    const int rw = std::min(step == 4 ? 2 : x1 - rx, x1 - rx);
+                    p.fill({rx, playLine->y - 2, rw, 2}, colors::kBlack);
+                    p.fill({rx, playLine->bottom(), rw, 2}, colors::kBlack);
+                }
+            };
+            for (const auto& [sx0, sx1] : dotSpans) {
+                if (sx0 > lx) rules(lx, sx0, std::max(1, sx0 - lx));
+                rules(std::max(lx, sx0), sx1, 4);
+                lx = std::max(lx, sx1);
+            }
+            if (playLine->right() > lx) rules(lx, playLine->right(), playLine->right() - lx);
         } else {
             p.setClip(lineArea.intersect(*playLine));
             invPass = monoLine;
@@ -5521,6 +6106,7 @@ void TrackerGrid::paint(gemui::Painter& p) {
         }
         p.setClip(clipBefore);
     }
+    paintCtrlFrame(p, shown, chars);
     // The status line under the 32nd line, behind a 2 px rule; the Ln BPM column's rule goes on down to the horizontal
     // bar (Indus, 12/11/2026 09:34, 10:56-11:12): the cursor's step in words, its field in reverse video, right
     // of the column's rule; cut with … at the right edge.
@@ -5592,13 +6178,28 @@ void TrackerGrid::mouseDown(const gemui::MouseEvent& e) {
         if (f == TrackerField::FxLetter || f == TrackerField::FxHi || f == TrackerField::FxLo) {
             w_.anchor_.reset();
             w_.moveTo(h->track, h->step, h->field);
+            // A merged hit's command: the Piano Roll's boxes edit the YM voice, so none opens there; its
+            // commands are typed (letter, then two digits) or changed with Alt+wheel (Claude's choice PROPOSED).
+            if (w_.fieldTrack() != w_.cursorTrack()) return;
             w_.fxMenu(h->track, h->step, h->field);
+            return;
+        }
+        // On CH: its menu.
+        if (f == TrackerField::Ch) {
+            w_.anchor_.reset();
+            w_.moveTo(h->track, h->step, h->field);
+            w_.chMenu(w_.grid_.fieldRect(h->track, h->step, h->field), h->track, h->step);
             return;
         }
         // On VOL: the Piano Roll's volume slider, with Slide (Indus, 13/11/2026 18:18).
         if (f == TrackerField::Vol) {
             w_.anchor_.reset();
             w_.moveTo(h->track, h->step, h->field);
+            // On a merged hit, the Digidrum track's volume.
+            if (const int d = w_.fieldTrack(); d != w_.cursorTrack()) {
+                w_.openHitVol(w_.grid_.fieldRect(h->track, h->step, h->field), d, w_.cursorRow());
+                return;
+            }
             w_.m_.seq_.armUndo();
             // The value can be typed while it is open, Enter then goes to the next line once (Indus, 02/12/2026).
             w_.m_.seq_.openVol(w_.grid_.fieldRect(h->track, h->step, h->field), h->step, [w = &w_] { w->advance(); });
@@ -5609,6 +6210,7 @@ void TrackerGrid::mouseDown(const gemui::MouseEvent& e) {
         if (f == TrackerField::InsHi || f == TrackerField::InsMid || f == TrackerField::InsLo) {
             w_.anchor_.reset();
             w_.moveTo(h->track, h->step, h->field);
+            if (w_.fieldTrack() != w_.cursorTrack()) return;  // a merged hit's INS: typed, or Alt+wheel
             // Then a note off on the line (Indus, 02/12/2026), written in the track's note column.
             w_.m_.seq_.openRowMenu(SeqLane::Ins, w_.grid_.fieldRect(h->track, h->step, h->field), h->step,
                                    [w = &w_, t = h->track, s = h->step] {
@@ -5771,6 +6373,7 @@ std::string TrackerGrid::labelTip(gemui::Point p) const {
             return "Note: the note of the line, played until the next note or a note off (===); a click puts the cursor on it";
         if (word == "Ins") return "Ins: the instrument of the note, three hexadecimal digits, 001 to FFF; right click: the instruments";
         if (word == "V") return "V: the volume of the note, 0 to F; right click: the volume slider";
+        if (word == "CH") return kChTip;
         if (word.size() > 1 && word[0] == 'V' && std::isdigit(static_cast<unsigned char>(word[1])))
             return with("{1}: a chord voice, another note played on the same line", word);
         if (word.size() > 2 && word.substr(0, 2) == "Fx")
@@ -5802,9 +6405,11 @@ std::string TrackerGrid::tipAt(gemui::Point p) const {
             return tip;
         }
     }
+    if (fp.field == TrackerField::Ch) return std::string(kChTip) + "\n" + w_.tipOf(h->track, h->step);
     // An effect column: its command in words and its value, or how one is typed.
     if (fp.field == TrackerField::FxLetter || fp.field == TrackerField::FxHi || fp.field == TrackerField::FxLo) {
-        const std::vector<uint16_t> cmds = ymseq::trackerCmds(w_.proj().cur().lane(h->track), h->step);
+        const std::vector<uint16_t> cmds =
+            ymseq::trackerCmds(w_.proj().cur().lane(h->track), h->step, w_.cmdSkip(h->track, h->step));
         const std::string head = fp.column < int(cmds.size())
                                      ? cmdTip(cmds[size_t(fp.column)], w_.proj().pitchBank)
                                      : std::string("Empty effect column: type the letter of a command, then its two hex digits");

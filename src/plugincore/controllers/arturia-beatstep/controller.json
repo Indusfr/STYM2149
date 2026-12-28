@@ -2,6 +2,7 @@
   "format": 1,
   "id": "arturia-beatstep",
   "name": "BeatStep (relative)",
+  "status": "documentation",
   "vendor": "Arturia",
   "ports": {
     "in": [
@@ -14,49 +15,49 @@
   "map": [
     {
       "key": "CC10",
-      "id": "vol",
+      "id": "knob@0",
       "range": true,
       "encoder": "offset"
     },
     {
       "key": "CC74",
-      "id": "ef",
+      "id": "knob@1",
       "range": true,
       "encoder": "offset"
     },
     {
       "key": "CC71",
-      "id": "np",
+      "id": "knob@2",
       "range": true,
       "encoder": "offset"
     },
     {
       "key": "CC76",
-      "id": "vibDepth",
+      "id": "knob@3",
       "range": true,
       "encoder": "offset"
     },
     {
       "key": "CC77",
-      "id": "vibRate",
+      "id": "knob@4",
       "range": true,
       "encoder": "offset"
     },
     {
       "key": "CC93",
-      "id": "chLevel",
+      "id": "knob@5",
       "range": true,
       "encoder": "offset"
     },
     {
       "key": "CC73",
-      "id": "atkNoise",
+      "id": "knob@6",
       "range": true,
       "encoder": "offset"
     },
     {
       "key": "CC75",
-      "id": "glide",
+      "id": "knob@7",
       "range": true,
       "encoder": "offset"
     }

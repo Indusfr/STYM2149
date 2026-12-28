@@ -69,6 +69,27 @@ SongTimes songTimes(const NonParamState& st, const ymengine::GlobalParams& g) {
         }
         return 0;
     };
+    // The engine's songSpeedAt(entry, last step): the speed of the Sxx up to `entry` (the last track winning), taken up
+    // after a jump back, back to an entry of a TK of its own; none: the song's speed.
+    const auto speedAt = [&](int entry) {
+        for (int j = std::min(entry, n - 1); j >= 0; --j) {
+            const ymseq::SongEntry& e = entries[size_t(j)];
+            if (e.kind == SongKind::Loop) continue;
+            if (e.kind == SongKind::Pattern) {
+                const ymseq::Pattern& q = p.patterns[size_t(std::clamp(e.pat, 0, ymseq::kPatterns - 1))];
+                for (int s = std::clamp(q.steps, 1, ymseq::kSteps) - 1; s >= 0; --s)
+                    for (int t = trackN - 1; t >= 0; --t) {
+                        const int tp = e.trackPattern(t);
+                        if (tp < 0) continue;
+                        const ymseq::LanePtr& l = p.patterns[size_t(std::clamp(tp, 0, ymseq::kPatterns - 1))].lanes[size_t(t)];
+                        if (const int v = l ? ymengine::seqCmdParam(l->cmdAt(ymengine::SeqCmd::Speed, s)) : 0; v > 0)
+                            return std::min(v, ymengine::kSpeedMax);
+                    }
+            }
+            if (e.speed > 0) return std::min<int>(e.speed, ymengine::kSpeedMax);
+        }
+        return std::clamp<int>(g.speed, 1, ymengine::kSpeedMax);
+    };
     const auto curve = [&](int param) -> const ymseq::AutoLane* {
         const ymseq::AutoLane* l = p.song.lane(param);
         return l && !l->points.empty() ? l : nullptr;
@@ -154,6 +175,7 @@ SongTimes songTimes(const NonParamState& st, const ymengine::GlobalParams& g) {
                 ++loopCount;
                 pos = target;
                 cmd = tempoAt(target - 1);  // the engine takes the BPM rows' tempo up again
+                if (ticks) speed = speedAt(target - 1);  // and the Sxx' speed
             } else {
                 loopAt = -1;
                 loopCount = 0;

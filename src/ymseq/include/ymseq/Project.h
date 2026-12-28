@@ -113,6 +113,9 @@ public:
         // The notes of the cells (Indus, 25/11/2026 04:11): key cellKey(track, pattern), at most kNoteMax
         // characters each.
         std::map<int, std::string> notes;
+        // The names of the clips (Indus, 23/12/2026 04:18-04:35): key cellKey(track, pattern), at most
+        // kClipNameMax characters each.
+        std::map<int, std::string> names;
         static constexpr int cellKey(int track, int pattern) noexcept { return pattern * kTracks + track; }
         // Rec: a take replaces the Song instead of being added at its end.
         bool recReplace = false;
@@ -140,7 +143,7 @@ public:
         bool operator==(const SessionState&) const = default;
     };
     // Characters (not bytes) of a cell's note and of a snapshot's name, and snapshots of a project.
-    static constexpr int kNoteMax = 64, kSnapshotsMax = 16, kSnapshotNameMax = 24;
+    static constexpr int kNoteMax = 64, kSnapshotsMax = 16, kSnapshotNameMax = 24, kClipNameMax = 16;
     // The first `max` characters of a UTF-8 text, cut on a character boundary and `bytes` bytes at most, so that a cut
     // never leaves half a character behind (A-7). 255 bytes by default: the length a state chunk writes in one
     // byte. A text whose limit counts bytes where it is kept (a Song marker) passes that limit as `bytes` too, or the

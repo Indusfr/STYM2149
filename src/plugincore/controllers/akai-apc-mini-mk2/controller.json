@@ -2,7 +2,9 @@
   "format": 1,
   "id": "akai-apc-mini-mk2",
   "name": "APC mini mk2",
+  "status": "documentation",
   "vendor": "Akai",
+  "script": "controller.lua",
   "ports": {
     "in": [
       "APC mini mk2"
@@ -14,42 +16,47 @@
   "map": [
     {
       "key": "CC48",
-      "id": "mixFad0",
+      "id": "mixFad@f0",
       "range": true
     },
     {
       "key": "CC49",
-      "id": "mixFad1",
+      "id": "mixFad@f1",
       "range": true
     },
     {
       "key": "CC50",
-      "id": "mixFad2",
+      "id": "mixFad@f2",
       "range": true
     },
     {
       "key": "CC51",
-      "id": "mixFad3",
+      "id": "mixFad@f3",
       "range": true
     },
     {
       "key": "CC52",
-      "id": "mixFad4",
+      "id": "mixFad@f4",
       "range": true
     },
     {
       "key": "CC53",
-      "id": "mixFad5",
+      "id": "mixFad@f5",
       "range": true
     },
     {
       "key": "CC54",
-      "id": "mixFad6",
+      "id": "mixFad@f6",
       "range": true
     },
     {
       "key": "CC55",
-      "id": "mixFad7",
+      "id": "mixFad@f7",
+      "range": true
+    },
+    {
+      "key": "CC56",
+      "id": "mixMaster",
       "range": true
     }
   ],
@@ -86,6 +93,20 @@
       11,
       2
     ],
-    "pulseChannel": 10
+    "pulseChannel": 10,
+    "buttons": {
+      "scenes": [
+        "Note112",
+        "Note113",
+        "Note114",
+        "Note115",
+        "Note116",
+        "Note117",
+        "Note118",
+        "Note119"
+      ],
+      "shift": "Note122",
+      "dim": 0
+    }
   }
 }

@@ -2,55 +2,69 @@
   "format": 1,
   "id": "ni-maschine-studio",
   "name": "Maschine Studio (MIDI mode)",
+  "status": {
+    "level": "pending",
+    "by": "Indus",
+    "note": "for sale: test first; Controller Editor template STYM2149"
+  },
   "vendor": "Native Instruments",
+  "script": "controller.lua",
   "ports": {
     "in": [
-      "Maschine Studio"
+      "Maschine Studio Virtual"
     ],
     "out": [
-      "Maschine Studio"
+      "Maschine Studio Virtual"
     ]
   },
   "map": [
     {
       "key": "CC14",
-      "id": "vol",
-      "range": true
+      "id": "knob@0",
+      "range": true,
+      "channel": 1
     },
     {
       "key": "CC15",
-      "id": "ef",
-      "range": true
+      "id": "knob@1",
+      "range": true,
+      "channel": 1
     },
     {
       "key": "CC16",
-      "id": "np",
-      "range": true
+      "id": "knob@2",
+      "range": true,
+      "channel": 1
     },
     {
       "key": "CC17",
-      "id": "vibDepth",
-      "range": true
+      "id": "knob@3",
+      "range": true,
+      "channel": 1
     },
     {
       "key": "CC18",
-      "id": "vibRate",
-      "range": true
+      "id": "knob@4",
+      "range": true,
+      "channel": 1
     },
     {
       "key": "CC19",
-      "id": "chLevel",
-      "range": true
+      "id": "knob@5",
+      "range": true,
+      "channel": 1
     },
     {
       "key": "CC20",
-      "id": "atkNoise",
-      "range": true
+      "id": "knob@6",
+      "range": true,
+      "channel": 1
     },
     {
       "key": "CC21",
-      "id": "glide",
-      "range": true
+      "id": "knob@7",
+      "range": true,
+      "channel": 1
     }
   ],
   "grid": {

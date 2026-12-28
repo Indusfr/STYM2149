@@ -2,7 +2,9 @@
   "format": 1,
   "id": "ableton-push-2-3",
   "name": "Push 2 / 3 (User mode)",
+  "status": "documentation",
   "vendor": "Ableton",
+  "script": "controller.lua",
   "ports": {
     "in": [
       "Ableton Push 2",
@@ -15,6 +17,7 @@
   },
   "init": [
     "F0 00 21 1D 01 01 0A 01 F7",
+    "F0 00 21 1D 01 01 1E 01 F7",
     "F0 00 21 1D 01 01 03 01 60 01 58 00 58 00 05 01 F7",
     "F0 00 21 1D 01 01 03 02 70 01 10 01 40 00 15 01 F7",
     "F0 00 21 1D 01 01 03 03 70 01 38 01 38 00 20 01 F7",
@@ -42,49 +45,49 @@
   "map": [
     {
       "key": "CC71",
-      "id": "mixFad0",
+      "id": "mixFad@f0",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "CC72",
-      "id": "mixFad1",
+      "id": "mixFad@f1",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "CC73",
-      "id": "mixFad2",
+      "id": "mixFad@f2",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "CC74",
-      "id": "mixFad3",
+      "id": "mixFad@f3",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "CC75",
-      "id": "mixFad4",
+      "id": "mixFad@f4",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "CC76",
-      "id": "mixFad5",
+      "id": "mixFad@f5",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "CC77",
-      "id": "mixFad6",
+      "id": "mixFad@f6",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "CC78",
-      "id": "mixFad7",
+      "id": "mixFad@f7",
       "range": true,
       "encoder": "twos"
     },
@@ -102,19 +105,19 @@
     },
     {
       "key": "CC44",
-      "id": "cmd:prevTrack"
+      "id": "cmd:sessionLeft"
     },
     {
       "key": "CC45",
-      "id": "cmd:nextTrack"
+      "id": "cmd:sessionRight"
     },
     {
       "key": "CC46",
-      "id": "cmd:prevPattern"
+      "id": "cmd:sessionUp"
     },
     {
       "key": "CC47",
-      "id": "cmd:nextPattern"
+      "id": "cmd:sessionDown"
     }
   ],
   "grid": {
@@ -150,6 +153,37 @@
       15,
       16
     ],
-    "pulseChannel": 10
+    "pulseChannel": 10,
+    "buttons": {
+      "scenes": [
+        "CC36",
+        "CC37",
+        "CC38",
+        "CC39",
+        "CC40",
+        "CC41",
+        "CC42",
+        "CC43"
+      ],
+      "tracks": [
+        "CC20",
+        "CC21",
+        "CC22",
+        "CC23",
+        "CC24",
+        "CC25",
+        "CC26",
+        "CC27"
+      ],
+      "stop": "CC29",
+      "mute": "CC60",
+      "solo": "CC61",
+      "shift": "CC49",
+      "session": "CC51",
+      "delete": "CC118",
+      "duplicate": "CC88",
+      "quantize": "CC116",
+      "record": "CC86"
+    }
   }
 }

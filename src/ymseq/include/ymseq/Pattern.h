@@ -144,6 +144,8 @@ struct Pattern {
     // (ymengine::SeqFollow).
     uint8_t followAfter = 0, followAction = 0;
 
+    // A note, a command or a BPM in it: the small square of its button, a controller's used pattern.
+    bool occupied() const noexcept;
     const Lane& lane(int track) const noexcept;  // read only; the shared empty track for a null one
     // Track to modify: copied if it is shared (or created if it is empty).
     Lane& edit(int track);

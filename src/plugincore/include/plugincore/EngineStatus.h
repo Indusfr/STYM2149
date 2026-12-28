@@ -69,6 +69,11 @@ struct EngineStatus {
     // VOL's (the same unless they run on their own), -1 without one; and whether its release part plays.
     int16_t ornStep = -1, ornNoiseStep = -1, ornVolStep = -1;
     bool ornRelease = false;
+    // What that note plays: its instrument (0: the track's sound), the pitch table of the bank (0: none) and
+    // its step (-1: none). The window draws the playhead only on the table it shows.
+    uint16_t ornIns = 0;
+    uint8_t ornBank = 0;
+    int16_t ornBankStep = -1;
     std::array<float, kTracks> peak{};   // peak of each track (1 = a single channel at the highest level)
     std::array<float, 2> outPeak{};      // peak of the left and right outputs (after the main volume)
     std::array<std::array<float, kTrackScopePoints>, kTracks> trackScope{};  // from oldest to most recent
@@ -135,6 +140,8 @@ public:
     float shortTerm() const noexcept { return loudness(sum(30) / 30); }
     float integrated() const noexcept;
     void resetIntegrated() noexcept;  // clears the integrated history (histogram)
+    // Adds another meter's integrated history to this one's (an album's loudness).
+    void merge(const LoudnessMeter& other) noexcept;
 
 private:
     struct Biquad {

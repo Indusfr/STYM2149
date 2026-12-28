@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "plugincore/Json.h"
+#include "plugincore/Mapping.h"
 
 namespace stym::plugin {
 
@@ -95,8 +96,9 @@ std::string_view nativeExtension(FileKind k) noexcept {
 std::string nativeFileName(FileKind k) { return "stym2149" + std::string(nativeExtension(k)); }
 
 std::vector<uint8_t> encodeNativeFile(FileKind k, const ParamValues& values, const NonParamState& extras,
-                                      const PresetExtras& preset) {
+                                      const PresetExtras& preset, const ProjectLength* length) {
     PluginState st;
+    if (length && (k == FileKind::Project || k == FileKind::Song)) st.length = *length;
     switch (k) {
     case FileKind::Preset:  // the sounds and the banks, without the music; the settings and libraries
         st.values = values;
@@ -145,6 +147,7 @@ void readInto(NativeRead& r, std::string_view bytes) {
         return;
     }
     r.ok = true;
+    if (d.kind == StateKind::State || d.kind == StateKind::Song) r.length = std::move(d.state.length);
     NonParamState& x = d.state.extras;
     switch (d.kind) {
     case StateKind::State:
@@ -210,6 +213,10 @@ void applyPreset(const NonParamState& now, NonParamState& file) {
     g.noteTable = n.noteTable;  // the tune's table of notes stays the tune's
     g.ymStereo = n.ymStereo;  // the Mixer's YM stereo, per PSG
     g.ymWidth = n.ymWidth;
+}
+
+bool lengthFits(const ProjectLength& l, const ParamValues& values) noexcept {
+    return l.vblRate == intValue(values, Global::VblRate) && l.vblHz == intValue(values, Global::VblHz);
 }
 
 NativeRead readNativeFile(std::string_view bytes) {

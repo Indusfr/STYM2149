@@ -119,6 +119,8 @@ public:
     void showCategory(std::optional<std::string> category);  // the filter (nullopt: all)
     void setFavouritesOnly(bool on);
     std::vector<std::string> categories() const;  // those of the library, sorted
+    // Each patch's generator, then * when Authentic 3ch does not play it whole, as on its button.
+    const std::vector<std::string>& generatorTags() const noexcept { return tags_; }
     bool undo();                    // Ctrl+Z: the library before its last change; false: nothing to take back
     size_t undoSize() const noexcept { return undo_.size(); }
     void goTo(int k);               // the page of patch k, the cursor on it

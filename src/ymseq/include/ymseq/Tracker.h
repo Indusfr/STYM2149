@@ -80,10 +80,11 @@ std::pair<int, int> trackerCmdRange(ymengine::SeqCmd k) noexcept;
 // A hexadecimal digit d typed on the high (or low) digit of cmd: false, cmd unchanged, when no value of its kind
 // starts with it (has it); the high digit brings the value within the kind's range.
 bool trackerCmdDigit(uint16_t& cmd, bool high, int d) noexcept;
-// The commands of step s in the order of their kinds, as the effect columns show them.
-std::vector<uint16_t> trackerCmds(const Lane& l, int s);
-// Most commands on one step of the first n steps (Expand).
-int trackerCmdsUsed(const Lane& l, int n);
+// The commands of step s in the order of their kinds, as the effect columns show them. `skip`: a kind left out, shown
+// in a column of its own (Hxx in the Digidrum track's CH column).
+std::vector<uint16_t> trackerCmds(const Lane& l, int s, ymengine::SeqCmd skip = ymengine::SeqCmd::None);
+// Most commands on one step of the first n steps (Expand), `skip` left out.
+int trackerCmdsUsed(const Lane& l, int n, ymengine::SeqCmd skip = ymengine::SeqCmd::None);
 // ^I: from step s1 to s2, the values set at both ends go from one to the other in a straight line on the steps
 // between: VOL, each command kind, TON, OCT, RTG, GAT and PAN. False when nothing changes.
 // `drum`: a percussion track, whose OCT is a shift of the hit, not an octave code.
@@ -92,7 +93,8 @@ bool trackerInterpolate(Lane& l, int s1, int s2, bool drum = false);
 std::string trackerCmdText(uint16_t cmd);
 // Effect column `column` (0 first) of step s set to cmd (0: emptied). The column's command is replaced; a command of
 // a kind the step already holds in another column takes its place there.
-void trackerSetCmd(Lane& l, int s, int column, uint16_t cmd) noexcept;
+// `skip`: the kind trackerCmds leaves out, never in an effect column.
+void trackerSetCmd(Lane& l, int s, int column, uint16_t cmd, ymengine::SeqCmd skip = ymengine::SeqCmd::None) noexcept;
 
 // Editing; `ed` edits `l`. Row: relative to the track's octave (LaneEditor), or percussion row 0-7.
 void trackerWriteNote(LaneEditor& ed, Lane& l, int s, int row) noexcept;

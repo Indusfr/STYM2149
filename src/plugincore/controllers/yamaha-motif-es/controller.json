@@ -1,0 +1,208 @@
+{
+  "format": 1,
+  "id": "yamaha-motif-es",
+  "name": "MOTIF ES (sliders on the Mixer)",
+  "status": { "level": "pending", "by": "Indus", "note": "Motif ES6" },
+  "vendor": "Yamaha",
+  "ports": {
+    "in": [
+      "MOTIF ES",
+      "YAMAHA USB IN 0-1"
+    ],
+    "out": []
+  },
+  "map": [
+    {
+      "key": "CC7",
+      "channel": 1,
+      "id": "mixFad@0",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 1,
+      "id": "mixPan@0",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 2,
+      "id": "mixFad@1",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 2,
+      "id": "mixPan@1",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 3,
+      "id": "mixFad@2",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 3,
+      "id": "mixPan@2",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 4,
+      "id": "mixFad@3",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 4,
+      "id": "mixPan@3",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 5,
+      "id": "mixFad@4",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 5,
+      "id": "mixPan@4",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 6,
+      "id": "mixFad@5",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 6,
+      "id": "mixPan@5",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 7,
+      "id": "mixFad@6",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 7,
+      "id": "mixPan@6",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 8,
+      "id": "mixFad@7",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 8,
+      "id": "mixPan@7",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 9,
+      "id": "mixFad@8",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 9,
+      "id": "mixPan@8",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 10,
+      "id": "mixFad@9",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 10,
+      "id": "mixPan@9",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 11,
+      "id": "mixFad@10",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 11,
+      "id": "mixPan@10",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 12,
+      "id": "mixFad@11",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 12,
+      "id": "mixPan@11",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 13,
+      "id": "mixFad@12",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 13,
+      "id": "mixPan@12",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 14,
+      "id": "mixFad@13",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 14,
+      "id": "mixPan@13",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 15,
+      "id": "mixFad@14",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 15,
+      "id": "mixPan@14",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "channel": 16,
+      "id": "mixFad@15",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "channel": 16,
+      "id": "mixPan@15",
+      "range": true
+    }
+  ]
+}

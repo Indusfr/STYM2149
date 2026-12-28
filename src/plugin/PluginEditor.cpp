@@ -224,10 +224,17 @@ void StymEditor::savePreferences() {
 
 StymEditor::StymEditor(StymProcessor& owner) : StymEditor(owner, userPreferences()) {}
 
+StymEditor::StymEditor(StymProcessor& owner, bool background) : StymEditor(owner, userPreferences(), background) {}
+
 // Message thread (createEditor). Sizes the editor from the preferences and the display, empties the queues filled while
 // the editor was closed, builds the GEM window and starts the frame timer.
-StymEditor::StymEditor(StymProcessor& owner, std::unique_ptr<juce::PropertiesFile> preferences)
-    : AudioProcessorEditor(owner), processor_(owner), prefs_(std::move(preferences)) {
+StymEditor::StymEditor(StymProcessor& owner, std::unique_ptr<juce::PropertiesFile> preferences, bool background)
+    : AudioProcessorEditor(owner), processor_(owner), prefs_(std::move(preferences)), background_(background) {
+    if (!background_) processor_.stopBackground();  // the controllers back in this window
+    // The grid's keyboard and drum pads straight to the engine, on the MIDI thread.
+    grid_.setDirectSink([this](int kind, int target, int velocity, double ms) {
+        processor_.pushGridPad(kind, target, velocity, ms);
+    });
     const int stored = prefs_->getIntValue("zoom", 0);
 #if STYM_PLAYER_APP
     deskW_ = pluginui::PlayerWindow::kDeskW;  // its height follows the main window's: set by applyDesktopSize
@@ -247,6 +254,7 @@ StymEditor::StymEditor(StymProcessor& owner, std::unique_ptr<juce::PropertiesFil
     processor_.dropMonitorMidi();
     processor_.dropLearnMidi();  // likewise for learned messages (the window reads the map again and gives it back)
     processor_.setEditorOpen(true);  // the editor applies the map from now on
+    restoreTaken();  // the inputs a controller held at the last quit, on again before it takes them
     window_ = std::make_unique<StymWindow>(static_cast<pluginui::Host&>(*this));
     setOpaque(true);
     setWantsKeyboardFocus(true);
@@ -271,6 +279,7 @@ StymEditor::StymEditor(StymProcessor& owner, std::unique_ptr<juce::PropertiesFil
         scanMidiInputs(available, enabled);
         midiInputsSeen(available, enabled);
         holder->deviceManager.addChangeListener(this);
+        holder->deviceManager.addMidiInputDeviceCallback({}, this);  // every input, with its port
     }
 #endif
 }
@@ -280,7 +289,10 @@ StymEditor::StymEditor(StymProcessor& owner, std::unique_ptr<juce::PropertiesFil
 StymEditor::~StymEditor() {
     stopTimer();
 #if JucePlugin_Build_Standalone
-    if (auto* holder = standalone() ? standaloneHolder() : nullptr) holder->deviceManager.removeChangeListener(this);
+    if (auto* holder = standalone() ? standaloneHolder() : nullptr) {
+        holder->deviceManager.removeMidiInputDeviceCallback({}, this);
+        holder->deviceManager.removeChangeListener(this);
+    }
 #endif
     // Notes held with the mouse must not stay stuck: on-screen playing is cut (CC 120).
     processor_.pushScreenMidi(0xB0, 120, 0);
@@ -290,6 +302,7 @@ StymEditor::~StymEditor() {
     // The processor moves the learned parameters alone until the editor opens again.
     processor_.setEditorOpen(false, preference("midiMap", "[]"));
     if (prefs_) prefs_->saveIfNeeded();
+    processor_.editorClosed(background_);  // the controllers on with the window closed
 }
 
 // Options > Zoom: in a window, its size, remembered as when it is resized by hand; in full screen, the
@@ -369,7 +382,12 @@ void StymEditor::resized() {
             top != nullptr && !top->isFullScreen()) {
             juce::Component::SafePointer<StymEditor> self(this);
             juce::MessageManager::callAsync([self] {
-                if (self != nullptr && self->fullScreen_) self->window_->toggleFullScreen();
+                if (self == nullptr || !self->fullScreen_) return;
+                // The window left where the system or the drag put it, not moved back (review of 23/12/2026,
+                // N2).
+                self->keepPlace_ = true;
+                self->window_->toggleFullScreen();
+                self->keepPlace_ = false;
             });
         }
         return;
@@ -453,6 +471,8 @@ void StymEditor::measureFullScreen() {
     while (z > kFullZoom && !fits(z)) z -= kFullZoom;
     if (!fits(z)) z = std::max(kZoomMin, int(std::floor(std::min(double(a.getWidth()) * kFullZoom / minW,
                                                                    double(a.getHeight()) * kFullZoom / minH))));
+    fullBase_ = z;
+    fullArea_ = {a.getWidth(), a.getHeight()};
     // Options > Zoom: the desktop's pixels larger or smaller than that, the smallest desktop still held.
     if (fullPick_ != 100) {
         int pick = std::max(kZoomMin, z * fullPick_ / 100);
@@ -470,6 +490,12 @@ void StymEditor::measureFullScreen() {
     if (z % kFullZoom == 0 || fullPick_ != 100)
         fullDesk_ = {a.getWidth() * kFullZoom / z, a.getHeight() * kFullZoom / z};
     else fullDesk_ = {a.getWidth() * kFullZoom / z / 8 * 8, a.getHeight() * kFullZoom / z / 8 * 8};
+}
+
+std::array<int, 2> StymEditor::fullScreenDeskAt(int percent) const {
+    if (!fullScreen_ || fullArea_[0] <= 0) return {0, 0};
+    const int z = std::max(kZoomMin, fullBase_ * std::max(1, percent) / 100);
+    return {fullArea_[0] * kFullZoom / z, fullArea_[1] * kFullZoom / z};
 }
 
 void StymEditor::toggleFullScreen() {
@@ -501,6 +527,40 @@ void StymEditor::setFullScreen(bool on) {
         zoom_ = windowZoom_;
     }
     // MainWindow::toggleFullScreen sizes the desktop next (fitDesk), then flush the editor (applyDesktopSize).
+}
+
+// Always on top: the standalone application's window, kept over the others or not.
+bool StymEditor::canStayOnTop() const {
+    return standalone() && getTopLevelComponent() != nullptr && getTopLevelComponent() != this;
+}
+
+void StymEditor::setOnTop(bool on) {
+    if (!canStayOnTop()) return;
+    if (juce::Component* top = getTopLevelComponent(); top->isAlwaysOnTop() != on) top->setAlwaysOnTop(on);
+}
+
+// The standalone window's top left corner, "" in full screen or in a host.
+std::string StymEditor::windowPlace() const {
+    const juce::Component* top = getTopLevelComponent();
+    if (top == nullptr || top == this || !top->isOnDesktop() || !standalone() || fullScreen_) return {};
+    return std::to_string(top->getX()) + "," + std::to_string(top->getY());
+}
+
+// Moved there once the window has its size again (after the resize of the desktop), kept on a display's user area.
+void StymEditor::setWindowPlace(const std::string& place) {
+    const size_t comma = place.find(',');
+    if (comma == std::string::npos || !standalone() || keepPlace_) return;
+    const int x = std::atoi(place.c_str()), y = std::atoi(place.c_str() + comma + 1);
+    juce::Component::SafePointer<StymEditor> self(this);
+    juce::MessageManager::callAsync([self, x, y] {
+        if (self == nullptr || self->fullScreen_) return;
+        juce::Component* top = self->getTopLevelComponent();
+        if (top == nullptr || top == self.getComponent() || !top->isOnDesktop()) return;
+        juce::Rectangle<int> b = top->getBounds().withPosition(x, y);
+        if (const auto* d = juce::Desktop::getInstance().getDisplays().getDisplayForRect(b))
+            b = b.constrainedWithin(d->userArea);
+        top->setTopLeftPosition(b.getPosition());
+    });
 }
 
 // Windows: JUCE 8 shows a window through Direct2D by default, which uploads the whole image of the desktop to
@@ -810,6 +870,12 @@ void StymEditor::frame() { frame(juce::Time::getMillisecondCounterHiRes()); }
 // and runs the windows' animations), then flush; also media keys, the delayed preference write and the timer rate the
 // window wants.
 void StymEditor::frame(double now) {
+    if (background_) {  // the controllers only, nothing drawn
+        lastFrame_ = now;
+        window_->tick(now);
+        if ((unsavedPrefs_.size() > 0 || !removedPrefs_.isEmpty()) && now >= prefsDueAt_) savePreferences();
+        return;
+    }
     lastFrame_ = now;
     const double start = stats_ ? juce::Time::getMillisecondCounterHiRes() : 0.0;
     window_->tick(now);
@@ -916,7 +982,11 @@ void StymEditor::filesDropped(const juce::StringArray& files, int x, int y) {
     // The point of the drop in logical pixels, as for the mouse: the drawing of a sample under it takes the file.
     const auto p = juce::Point<float>(float(x), float(y)).transformedBy(toScreen().inverted());
     const gemui::Point at{std::clamp(int(std::floor(p.x)), 0, deskW_ - 1), std::clamp(int(std::floor(p.y)), 0, deskH_ - 1)};
+#if STYM_PLAYER_APP
     window_->dropFiles(paths, at);
+#else
+    window_->dropFiles(paths, at, mods(juce::ModifierKeys::getCurrentModifiers()));  // Shift: notes replaced
+#endif
     flush();
 }
 
@@ -1107,13 +1177,54 @@ void StymEditor::screenMidi(uint8_t status, uint8_t data1, uint8_t data2) {
     processor_.pushScreenMidi(status, data1, data2);
 }
 
+void StymEditor::controllerMidi(uint8_t status, uint8_t data1, uint8_t data2) {
+    processor_.pushSeqCommand(UiCommand::ControllerMidi, status, data1, data2);
+}
+
 bool StymEditor::hostNote(std::array<uint8_t, 3>& message) { return processor_.popHostNote(message); }
 
-bool StymEditor::monitorMidi(plugin::MonitorMessage& message) { return processor_.popMonitorMidi(message); }
+// The host's MIDI, then what the grid, the other controllers and the Mackie surfaces received on their own ports,
+// taken from the standalone's inputs.
+bool StymEditor::monitorMidi(plugin::MonitorMessage& message, std::vector<uint8_t>& sysEx) {
+    sysEx.clear();
+    if (processor_.popMonitorMidi(message, sysEx)) return true;
+    if (grid_.monitored(message, sysEx) || surface_.monitored(message, sysEx) || surfaceXt_.monitored(message, sysEx))
+        return true;
+    for (auto& [id, g] : extraGrids_)
+        if (g && g->monitored(message, sysEx)) return true;
+    return false;
+}
 
 void StymEditor::setMidiCapture(const MidiKeys& keys, bool armed) { processor_.setMidiCapture(keys, armed); }
 
 bool StymEditor::learnMidi(std::array<uint8_t, 3>& message) { return processor_.popLearnMidi(message); }
+
+// MIDI thread: the channel messages of an input, with its port; 1024 waiting at most.
+void StymEditor::handleIncomingMidiMessage(juce::MidiInput* source, const juce::MidiMessage& message) {
+    const juce::uint8* d = message.getRawData();
+    if (source == nullptr || message.getRawDataSize() < 1 || d[0] < 0x80 || d[0] >= 0xF0) return;
+    std::array<uint8_t, 3> m{d[0], message.getRawDataSize() > 1 ? d[1] : uint8_t(0),
+                             message.getRawDataSize() > 2 ? d[2] : uint8_t(0)};
+    const juce::ScopedLock lock(portMidiLock_);
+    if (portMidi_.size() < 1024) portMidi_.emplace_back(source->getName(), m);
+}
+
+bool StymEditor::portMidi(std::string& port, std::array<uint8_t, 3>& message) {
+    const juce::ScopedLock lock(portMidiLock_);
+    if (portMidi_.empty()) return false;
+    port = portMidi_.front().first.toStdString();
+    message = portMidi_.front().second;
+    portMidi_.pop_front();
+    return true;
+}
+
+bool StymEditor::portsTagged() const {
+#if JucePlugin_Build_Standalone
+    return standalone() && standaloneHolder() != nullptr;
+#else
+    return false;
+#endif
+}
 
 // Interface command → UiCommand on the on-screen playing queue, its arguments as bytes (0-255).
 void StymEditor::seqCommand(SeqCommand command, int a, int b, int c) {
@@ -1183,7 +1294,24 @@ void StymEditor::seqCommand(SeqCommand command, int a, int b, int c) {
 }
 
 // The grid controller of the Session view: its own port, outside the device manager.
-std::vector<std::string> StymEditor::gridPorts() { return enabledPorts(grid_); }
+std::vector<std::string> StymEditor::gridPorts() {
+    std::vector<std::string> v = enabledPorts(grid_);
+    for (const auto& [id, p] : extraGrids_)  // those the other controllers hold (their inputs turned off)
+        if (p->isOpen() && std::find(v.begin(), v.end(), p->name()) == v.end()) v.push_back(p->name());
+    return v;
+}
+
+GridPort& StymEditor::selGrid() {
+    if (gridSel_ == 0) return grid_;
+    std::unique_ptr<GridPort>& p = extraGrids_[gridSel_];
+    if (!p) {
+        p = std::make_unique<GridPort>();
+        p->setDirectSink([this](int kind, int target, int velocity, double ms) {
+            processor_.pushGridPad(kind, target, velocity, ms);
+        });
+    }
+    return *p;
+}
 
 // The ports a grid controller or a control surface may take (Indus, 20/11/2026 03:30): in the standalone
 // application, those whose input is turned on in Audio/MIDI settings, and the one `port` holds (its input is turned off
@@ -1197,7 +1325,9 @@ std::vector<std::string> StymEditor::enabledPorts(const GridPort& port) const {
         for (const std::string& p : all) {
             bool enabled = p == port.name();
             for (const auto& d : inputs)
-                if (!enabled && d.name.toStdString() == p) enabled = holder->deviceManager.isMidiInputDeviceEnabled(d.identifier);
+                if (!enabled && d.name.toStdString() == p)
+                    enabled = holder->deviceManager.isMidiInputDeviceEnabled(d.identifier) ||
+                              takenInput(d.identifier);
             if (enabled) on.push_back(p);
         }
         return on;
@@ -1206,48 +1336,132 @@ std::vector<std::string> StymEditor::enabledPorts(const GridPort& port) const {
     return all;
 }
 
+std::vector<GridPort*> StymEditor::heldPorts() {
+    std::vector<GridPort*> v{&grid_, &surface_, &surfaceXt_};
+    for (auto& [id, g] : extraGrids_)
+        if (g) v.push_back(g.get());
+    for (auto& g : scouts_) v.push_back(g.get());
+    return v;
+}
+
+bool StymEditor::takenInput(const juce::String& id) const {
+    if (id.isEmpty()) return false;
+    for (GridPort* g : const_cast<StymEditor*>(this)->heldPorts())
+        if (g->takenInput() == id) return true;
+    return false;
+}
+
+// The names of the inputs held now, one a line; kept while the controllers hold them, so that a quit with a
+// controller open finds them on at the next start.
+void StymEditor::rememberTaken() {
+#if JucePlugin_Build_Standalone
+    if (!standalone() || background_) return;
+    std::string names;
+    for (GridPort* g : heldPorts())
+        if (g->takenInput().isNotEmpty() && names.find(g->name() + '\n') == std::string::npos) names += g->name() + '\n';
+    setPreference("midiTaken", names);
+#endif
+}
+
+void StymEditor::restoreTaken() {
+#if JucePlugin_Build_Standalone
+    auto* holder = standalone() ? standaloneHolder() : nullptr;
+    if (!holder || background_) return;
+    const std::string names = preference("midiTaken", "");
+    if (names.empty()) return;
+    for (const auto& d : juce::MidiInput::getAvailableDevices())
+        if (names.find(d.name.toStdString() + '\n') != std::string::npos && !takenInput(d.identifier) &&
+            !holder->deviceManager.isMidiInputDeviceEnabled(d.identifier))
+            holder->deviceManager.setMidiInputDeviceEnabled(d.identifier, true);
+#endif
+}
+
 bool StymEditor::openGridPort(const std::string& port) {
     if (port.empty()) {
-        grid_.close();
+        selGrid().close();
+        if (gridSel_ != 0) extraGrids_.erase(gridSel_);  // made again on its next use
+        rememberTaken();
+        ++devicesVersion_;
         return true;
     }
     juce::AudioDeviceManager* manager = nullptr;
 #if JucePlugin_Build_Standalone
     if (auto* holder = standalone() ? standaloneHolder() : nullptr) manager = &holder->deviceManager;
 #endif
-    const bool ok = grid_.open(port, manager);
+    const bool ok = selGrid().open(port, manager);
+    rememberTaken();
     ++devicesVersion_;
     return ok;
 }
 
-bool StymEditor::gridMessage(std::vector<uint8_t>& message) { return grid_.read(message); }
+bool StymEditor::gridMessage(std::vector<uint8_t>& message) { return selGrid().read(message); }
 
-void StymEditor::sendGrid(const std::vector<uint8_t>& message) { grid_.send(message); }
+void StymEditor::sendGrid(const std::vector<uint8_t>& message) { selGrid().send(message); }
 
 void StymEditor::copyText(const std::string& text) {
     juce::SystemClipboard::copyTextToClipboard(juce::String::fromUTF8(text.c_str()));
 }
 
 // The Mixer's Mackie Control surface: a port of its own, as the grid's.
-std::vector<std::string> StymEditor::surfacePorts() { return enabledPorts(surface_); }
+std::vector<std::string> StymEditor::surfacePorts() { return enabledPorts(selSurface()); }
 
 bool StymEditor::openSurfacePort(const std::string& port) {
     if (port.empty()) {
-        surface_.close();
+        selSurface().close();
+        rememberTaken();
         return true;
     }
     juce::AudioDeviceManager* manager = nullptr;
 #if JucePlugin_Build_Standalone
     if (auto* holder = standalone() ? standaloneHolder() : nullptr) manager = &holder->deviceManager;
 #endif
-    const bool ok = surface_.open(port, manager);
+    const bool ok = selSurface().open(port, manager);
+    rememberTaken();
     ++devicesVersion_;
     return ok;
 }
 
-bool StymEditor::surfaceMessage(std::vector<uint8_t>& message) { return surface_.read(message); }
+bool StymEditor::surfaceMessage(std::vector<uint8_t>& message) { return selSurface().read(message); }
 
-void StymEditor::sendSurface(const std::vector<uint8_t>& message) { surface_.send(message); }
+void StymEditor::sendSurface(const std::vector<uint8_t>& message) { selSurface().send(message); }
+
+// The port scout: each port named opened as a grid's is, those that do not open left out (a port held by
+// another program, the grid's or the surface's own).
+void StymEditor::openScout(const std::vector<std::string>& ports) {
+    closeScout();
+    juce::AudioDeviceManager* manager = nullptr;
+#if JucePlugin_Build_Standalone
+    if (auto* holder = standalone() ? standaloneHolder() : nullptr) manager = &holder->deviceManager;
+#endif
+    for (const std::string& p : ports) {
+        if (p == grid_.name() || p == surface_.name() || p == surfaceXt_.name()) continue;
+        if (std::any_of(extraGrids_.begin(), extraGrids_.end(), [&](const auto& e) { return e.second->name() == p; }))
+            continue;  // another controller's
+        auto port = std::make_unique<GridPort>(100);
+        if (port->open(p, manager)) scouts_.push_back(std::move(port));
+    }
+    rememberTaken();
+}
+
+bool StymEditor::scoutMessage(std::string& port, std::vector<uint8_t>& message) {
+    for (const auto& s : scouts_)
+        if (s->read(message)) {
+            port = s->name();
+            return true;
+        }
+    return false;
+}
+
+void StymEditor::sendScout(const std::string& port, const std::vector<uint8_t>& message) {
+    for (const auto& s : scouts_)
+        if (s->name() == port) s->send(message);
+}
+
+void StymEditor::closeScout() {
+    // Closed in the reverse order, so that each standalone input turned off is turned on again as it was.
+    while (!scouts_.empty()) scouts_.pop_back();
+    rememberTaken();
+}
 
 // MIDI learn feedback: a MIDI output of its own, by name, outside the device manager.
 std::vector<std::string> StymEditor::feedbackPorts() {
@@ -1464,7 +1678,8 @@ StymEditor::AudioDevices StymEditor::audioDevices() const {
     }
 #if !STYM_PLAYER_APP
     for (const juce::MidiDeviceInfo& m : juce::MidiInput::getAvailableDevices())
-        d.midi.push_back({m.name.toStdString(), m.identifier.toStdString(), dm.isMidiInputDeviceEnabled(m.identifier)});
+        d.midi.push_back({m.name.toStdString(), m.identifier.toStdString(),
+                          dm.isMidiInputDeviceEnabled(m.identifier) || takenInput(m.identifier)});
     d.bluetooth = juce::BluetoothMidiDevicePairingDialogue::isAvailable();
 #endif
 #endif
@@ -1613,8 +1828,18 @@ void StymEditor::resetAudioDevice() {
 
 void StymEditor::setMidiInput(const std::string& id, bool on) {
 #if JucePlugin_Build_Standalone
-    if (auto* holder = standalone() ? standaloneHolder() : nullptr)
-        holder->deviceManager.setMidiInputDeviceEnabled(juce::String(id), on);
+    if (auto* holder = standalone() ? standaloneHolder() : nullptr) {
+        // An input a controller holds: turned off by the user, it stays off when the controller lets it go;
+        // turned on, it is on again then. The controller keeps it meanwhile.
+        bool held = false;
+        for (GridPort* g : heldPorts())
+            if (g->takenInput() == juce::String(id)) {
+                held = true;
+                if (!on) g->leaveInputOff();
+            }
+        if (held) rememberTaken();
+        else holder->deviceManager.setMidiInputDeviceEnabled(juce::String(id), on);
+    }
     ++devicesVersion_;
 #else
     juce::ignoreUnused(id, on);
@@ -1710,16 +1935,31 @@ std::string StymEditor::loadYm(std::string_view bytes, const std::string& fileNa
     return error;
 }
 
+bool StymEditor::ymQueue(std::string_view bytes, const std::string& fileName, int subsong) {
+    return processor_.queueYm({reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size()}, fileName, subsong);
+}
+
+void StymEditor::ymUnqueue() { processor_.unqueueYm(); }
+
 std::string StymEditor::playProject(const plugin::ParamValues& values, const plugin::NonParamState& extras, bool song,
-                                    const std::string& name, const plugin::PlayerFileTags& tags) {
-    processor_.playProject(values, extras, song, name, tags);
+                                    const std::string& name, const plugin::PlayerFileTags& tags,
+                                    const plugin::ProjectLength* length) {
+    processor_.playProject(values, extras, song, name, tags, length);
     ++ymLoads_;
     return {};
 }
 
 pluginui::Host::YmPlayer StymEditor::ymPlayer() const {
     YmPlayer y;
-    y.loads = ymLoads_;
+    processor_.syncYm();  // the title queued, once it plays, is the tune loaded
+    y.loads = ymLoads_ + processor_.driver().ymSwitches();
+    y.loop = processor_.driver().ymLooping();  // nothing loaded too: Loop set before Play (Indus, 23/12/2026 16:01)
+    {
+        plugin::Loudness l;  // Normalize
+        y.loudness = processor_.loudnessOf(l);
+        y.lufs = l.lufs;
+        y.peak = l.peak;
+    }
     const Driver& d = processor_.driver();
     if (const std::shared_ptr<const Driver::PlayerProject> p = d.ymProject()) {  // a project played
         const Driver::YmStatus st = d.ymStatus();
@@ -1732,6 +1972,7 @@ pluginui::Host::YmPlayer StymEditor::ymPlayer() const {
         y.title = p->tags.title;  // the title and author its file told, shown as a tune's
         y.author = p->tags.author;
         y.position = st.position;
+        y.played = st.frames;  // the passes of Per title
         y.regs = st.regs;
         y.channels = st.channels;
         y.digi = st.digi;  // channels playing a Digidrum, for VOICES
@@ -1809,6 +2050,12 @@ pluginui::Host::YmPlayer StymEditor::ymPlayer() const {
     y.subsongs = tune->subsongs();
     y.position = st.position;
     y.frames = tune->frames(y.subsong);
+    y.measure = int(tune->measureState(y.subsong));
+    y.loopFrame = tune->measuredLoop(y.subsong);
+    if (tune->ym && tune->ym->frameCount > 0 && y.frames > 0)  // a YM dump's loop frame, in frames of a pass
+        y.loopFrame = uint32_t(uint64_t(y.frames) * std::min<uint64_t>(tune->ym->loopFrame, tune->ym->frameCount - 1) /
+                               tune->ym->frameCount);
+    y.played = st.frames;
     y.rate = tune->frameRate(y.subsong);
     y.regs = st.regs;
     y.channels = st.channels;
@@ -1836,7 +2083,10 @@ void StymEditor::ymCrossfade(double seconds) { processor_.ymCrossfade(seconds); 
 void StymEditor::ymFadeOut(double seconds) { processor_.ymFadeOut(seconds); }  // Player's Fade out/in
 void StymEditor::ymFadeIn(double seconds) { processor_.ymFadeIn(seconds); }
 void StymEditor::ymVolume(float gain) { processor_.ymVolume(gain); }
+void StymEditor::ymNormalize(float gain) { processor_.ymNormalize(gain); }
+void StymEditor::ymMeasureLoudness() { processor_.measureLoudness(); }
 void StymEditor::ymMonitor(int model) { processor_.ymMonitor(model); }
+void StymEditor::ymComputer(int computer) { processor_.ymComputer(computer); }
 void StymEditor::ymVoiceMute(uint8_t mask) { processor_.ymVoiceMute(mask); }
 void StymEditor::ymTrackMutes(uint64_t tracks, uint64_t channels) { processor_.ymTrackMutes(tracks, channels); }
 void StymEditor::ymDmaScopeTracks(uint64_t tracks) { processor_.ymDmaScopeTracks(tracks); }
@@ -2196,8 +2446,51 @@ bool StymEditor::writeFile(const std::string& path, std::string_view bytes) {
     return juce::File(str(path)).replaceWithData(bytes.data(), bytes.size());
 }
 
+// The album's ReplayGain (review, O1): the head of a file read, a few bytes written over it in place.
+std::optional<std::string> StymEditor::readFileHead(const std::string& path, size_t maxBytes) const {
+    if (!juce::File::isAbsolutePath(str(path))) return std::nullopt;
+    juce::FileInputStream in{juce::File(str(path))};
+    if (!in.openedOk()) return std::nullopt;
+    std::string out(size_t(std::min<juce::int64>(in.getTotalLength(), juce::int64(maxBytes))), '\0');
+    out.resize(size_t(std::max(0, in.read(out.data(), int(out.size())))));
+    return out;
+}
+
+bool StymEditor::patchFile(const std::string& path, uint64_t offset, std::string_view bytes) {
+    if (!juce::File::isAbsolutePath(str(path))) return false;
+    const juce::File f(str(path));
+    if (!f.existsAsFile() || juce::uint64(f.getSize()) < offset + bytes.size()) return false;
+    juce::FileOutputStream out(f);  // opened at its end, nothing cut
+    return out.openedOk() && out.setPosition(juce::int64(offset)) && out.write(bytes.data(), bytes.size()) &&
+           (out.flush(), out.getStatus().wasOk());
+}
+
 bool StymEditor::fileExists(const std::string& path) const {
     return juce::File::isAbsolutePath(str(path)) && juce::File(str(path)).existsAsFile();
+}
+
+// The installed documents: the docs folder the installers and the packages fill, beside the executable, one
+// level above it (Windows' suite, the macOS zips beside the bundles), in the shared data folders (Linux packages:
+// /usr/share/doc/<name>), or the repository's for a build.
+static juce::File findDocument(const std::string& name) {
+    const juce::String file = juce::String(name).upToFirstOccurrenceOf("/", false, false);
+    if (file.isEmpty() || file.containsAnyOf("\\:")) return {};
+    std::vector<juce::File> places;
+    juce::File dir = juce::File::getSpecialLocation(juce::File::currentExecutableFile).getParentDirectory();
+    for (int up = 0; up < 6 && dir.exists(); ++up, dir = dir.getParentDirectory()) places.push_back(dir.getChildFile("docs"));
+    for (const juce::File& f : plugin::installedFolders("docs")) places.push_back(f);
+    const juce::String pkg = juce::String(plugin::appFolderName()).toLowerCase().replaceCharacter(' ', '-');
+    for (const char* share : {"/usr/share/doc/", "/usr/local/share/doc/"}) places.push_back(juce::File(share + pkg));
+    for (const juce::File& d : places)
+        if (const juce::File f = d.getChildFile(file); f.existsAsFile()) return f;
+    return {};
+}
+
+bool StymEditor::hasDocument(const std::string& name) const { return findDocument(name) != juce::File(); }
+
+bool StymEditor::openDocument(const std::string& name) {
+    const juce::File f = findDocument(name);
+    return f != juce::File() && f.startAsProcess();
 }
 
 void StymEditor::revealFile(const std::string& path) {

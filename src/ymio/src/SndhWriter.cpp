@@ -944,35 +944,46 @@ SndhWriteResult sndhFile(std::span<const SndhSubsong> subsongs, const SndhWriteI
     if (!info.ripper.empty()) tag(a, "RIPP", atariText(info.ripper));
     if (!info.year.empty()) tag(a, "YEAR", atariText(info.year));
     tag(a, "CONV", info.converter.empty() ? std::string("STYM2149") : atariText(info.converter));
-    if (info.defaultSubsong > 1 && info.defaultSubsong <= int(subsongs.size()))
-        tag(a, "!#", std::to_string(info.defaultSubsong));
     const std::string count = (subsongs.size() < 10 ? "0" : "") + std::to_string(subsongs.size());  // 01 to 99
     for (const char ch : "##" + count) a.b(uint8_t(ch));
-    // !#SN: a word per subsong, the offset of its zero-terminated name from the tag, after ## as the readers
-    // need the count; a subsong without a name points to an empty string.
-    if (std::any_of(info.names.begin(), info.names.end(), [](const std::string& n) { return !n.empty(); })) {
-        a.align();
-        for (const char ch : std::string_view("!#SN")) a.b(uint8_t(ch));
+    // The default subsong and the subsong names, each in both forms: after ## as the
+    // readers need the count.
+    {
         std::vector<std::string> texts;
-        size_t off = 4 + subsongs.size() * 2;
-        for (size_t k = 0; k < subsongs.size(); ++k) {
-            texts.push_back(k < info.names.size() ? atariText(info.names[k]) : std::string());
-            a.w(uint16_t(off));
-            off += texts.back().size() + 1;
-        }
-        for (const std::string& t : texts) {
-            for (const char ch : t) a.b(uint8_t(ch));
-            a.b(0);
-        }
+        for (size_t k = 0; k < subsongs.size(); ++k) texts.push_back(k < info.names.size() ? atariText(info.names[k]) : std::string());
+        a.align();
+        for (const uint8_t byte : sndhSubsongTags(info.defaultSubsong, int(subsongs.size()), texts)) a.b(byte);
     }
     tag(a, "TC", std::to_string(hz));  // before TIME: AtariAudio counts the seconds there in ticks of this rate
+    // FLAG (SNDH 2.2): "~", then a letter per feature the file uses, in the order of the specification, and a
+    // zero byte (as the files of the SNDH collection write it, "FLAG~y"): the timers of the effects (voice A on timer
+    // A, B on B, C on D; the replay's timer C is not counted, as in those files), e an STE, g Digidrums, l the
+    // Microwire (bass, treble, volumes), y always, the DMA rates played (0 to 3) and S a stereo DMA sample.
+    {
+        SndhFlags fl;
+        for (const SndhSubsong& s : subsongs)
+            for (const ymengine::RegisterFrame& f : s.frames)
+                for (int v = 0; v < 3; ++v)
+                    if (f.fx[size_t(v)].on) {
+                        fl.timer[v] = true;
+                        fl.digi = fl.digi || f.fx[size_t(v)].gen == Generator::Digidrum;
+                    }
+        for (const DmaCopy& c : enc.copies()) {
+            fl.rate[c.mode & 3] = true;
+            fl.stereo = fl.stereo || !(c.mode & 0x80);
+        }
+        fl.ste = info.ste;
+        fl.microwire = enc.tone() || enc.lmc();
+        res.flags = sndhFlagLetters(fl);
+        tag(a, "FLAG", "~" + res.flags);
+    }
     a.align();
     // TIME: a word per subsong, its length in seconds, rounded (at least 1); FRMS: a long per subsong, its length in
-    // frames.
+    // frames, 0 for a Song that loops.
     for (const char ch : std::string_view("TIME")) a.b(uint8_t(ch));
     for (const SndhSubsong& s : subsongs) a.w(uint16_t(std::clamp<uint64_t>((s.frames.size() + hz / 2) / hz, 1, 65535)));
     for (const char ch : std::string_view("FRMS")) a.b(uint8_t(ch));
-    for (const SndhSubsong& s : subsongs) a.l(uint32_t(s.frames.size()));
+    for (const SndhSubsong& s : subsongs) a.l(s.loops ? 0u : uint32_t(s.frames.size()));
     for (const char ch : std::string_view("HDNS")) a.b(uint8_t(ch));
     a.align();
 

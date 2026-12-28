@@ -51,6 +51,9 @@ struct MidiBinding {
     std::string id;      // control: prototype id ("ef", "seqPlay"...), "menu:..." or "cmd:..."
     bool range = false;  // slider (otherwise button, menu entry or command)
     int channel = 0;     // 1-16; 0: any
+    // The port it was learned on: a controller's own port, read by the editor (Settings > Controllers), or
+    // "" for any port, the host's stream included. A binding of a port is heard only on that port.
+    std::string port = {};
     double lo = 0, hi = 1;  // the part of the slider's travel the controller covers (0-1)
     bool invert = false;
     MidiTakeover takeover = MidiTakeover::Jump;
@@ -81,12 +84,17 @@ std::string dumpMidiMap(const MidiMap& map);
 // Learns `key` on `channel` for a control. Not stacked: every binding of that key and channel goes, the new one takes
 // the place of the first (midiMap[key] = ...). Stacked (several controls on one key): a binding of the same control
 // is replaced, another control is added.
-void bindMidi(MidiMap& map, std::string_view key, std::string id, bool range, int channel = 0, bool stack = false);
-// First binding of `key` heard on `channel` (1-16; 0 matches any binding), nullptr if none.
-const MidiBinding* findMidi(const MidiMap& map, std::string_view key, int channel = 0) noexcept;
-// Every binding of `key` heard on `channel`, by index.
-std::vector<int> findAllMidi(const MidiMap& map, std::string_view key, int channel) noexcept;
-// The map in use: those of `first` and those of `second` whose key and channel `first` does not have.
+// A binding is identified by its key, channel and port.
+void bindMidi(MidiMap& map, std::string_view key, std::string id, bool range, int channel = 0, bool stack = false,
+              std::string_view port = {});
+// Whether binding b hears `key` on `channel` (1-16; 0 matches any binding) from `port` ("" the host's stream, which
+// only the bindings of any port hear).
+bool midiHeard(const MidiBinding& b, std::string_view key, int channel, std::string_view port = {}) noexcept;
+// First binding of `key` heard on `channel` from `port`, nullptr if none.
+const MidiBinding* findMidi(const MidiMap& map, std::string_view key, int channel = 0, std::string_view port = {}) noexcept;
+// Every binding of `key` heard on `channel` from `port`, by index.
+std::vector<int> findAllMidi(const MidiMap& map, std::string_view key, int channel, std::string_view port = {}) noexcept;
+// The map in use: those of `first` and those of `second` whose key, channel and port `first` does not have.
 MidiMap mergeMidiMaps(const MidiMap& first, const MidiMap& second);
 
 // A controller value of a binding as a fraction of the slider's travel: from the controller's fraction (0-1) through
@@ -122,6 +130,7 @@ struct LearnEvent {
     int step = 0;   // NRPN increment (+1) or decrement (-1); the value is unused then
     int raw = -1;
     bool off = false;  // note off
+    std::string port = {};  // the controller's port it came from ("" the host's stream)
 };
 
 // Message thread: keeps what the MIDI messages of each channel spread over several of them (the NRPN chosen, the data
@@ -158,10 +167,14 @@ struct MidiKeys {
     // Any channel (tests): CC n and note n on every channel.
     bool anyCc(int n) const noexcept;
     bool anyNote(int n) const noexcept;
+    // Whether a channel message is one of these keys (a CC of a 14-bit CC or of an NRPN included), review.
+    bool hears(const std::array<uint8_t, 3>& message) const noexcept;
 };
 // Message thread: computed after each change of the map, then handed to MidiCapture::set. A 14-bit CC takes its MSB and
 // its LSB, an NRPN the CCs 6, 38, 96 to 99 of its channel.
-MidiKeys midiKeys(const MidiMap& map);
+// `port`: the keys heard from that controller's port, its own bindings and those of any port (review,
+// B1); "" the host's stream, which hears only those of any port.
+MidiKeys midiKeys(const MidiMap& map, std::string_view port = {});
 
 // Written on the message thread, read on the audio thread: each set of 128 keys of a channel lives in two atomic
 // 64-bit words, so that both threads reach it without a lock.

@@ -23,12 +23,14 @@
 
 #include "FileText.h"
 #include "gemui/Alert.h"
+#include "gemui/Controls.h"
 #include "plugincore/ArkosImport.h"
 #include "plugincore/AudioExport.h"
 #include "plugincore/MaxYmImport.h"
 #include "plugincore/Parallel.h"
 #include "plugincore/ProjectFiles.h"
 #include "plugincore/RegisterImport.h"
+#include "plugincore/ReplayBinImport.h"
 #include "plugincore/TTrakImport.h"
 #include "plugincore/XmImport.h"
 #include "plugincore/YmtImport.h"
@@ -99,6 +101,20 @@ std::string clock(double seconds) {
 struct PlayerView::Recording {
     std::string folder;
     std::vector<std::string> files;  // the playlist when it started
+    // Folder...: the subfolder of each file under the source folder, made again under `folder`; empty for
+    // the playlist. fileFolder: where the titles of the file being read go.
+    std::vector<std::string> subs;
+    std::string fileFolder;
+    // Mix: every title gathered, then rendered into one file by a single job.
+    bool mix = false;
+    std::string mixPath;
+    std::vector<plugin::PlayerMixTitle> mixTitles;
+    int perTitle = 0;
+    Loops loops;  // the titles' own Loops then
+    bool fromList = false;  // Length > Playlist: perTitle, loops and loopCount for each title
+    int loopCount = 2;
+    double crossfade = 0;
+    plugin::MixJoin join = plugin::MixJoin::Cross;
     Removed removed;                         // the subsongs removed then, left out
     plugin::PlayerExportSettings settings;   // EXPORT's options then
     std::string ext;                         // ".wav", ".flac" or ".mp3"
@@ -130,6 +146,13 @@ struct PlayerView::Recording {
     int written = 0;     // files written
     double seconds = 0;  // their total length
     std::vector<std::pair<std::string, std::string>> refused;  // a file not written and why
+    // Normalize > Tags: each file written, its meter and its peak, for the album's ReplayGain at the end.
+    struct AlbumTrack {
+        std::string path;
+        std::shared_ptr<const plugin::LoudnessMeter> meter;
+        float peak = 0;
+    };
+    std::vector<AlbumTrack> album;
     bool cancelled = false;  // Cancel pressed: the running job stops, and recordStep ends the recording
     gemui::Alert* box = nullptr;  // the box of the progress, until it closes
 };
@@ -140,22 +163,106 @@ void PlayerView::RecordingDelete::operator()(Recording* r) const noexcept { dele
 PlayerView::~PlayerView() = default;
 
 void PlayerView::recordAll() {
-    if (list_.empty() || rec_) return;
+    if (rec_ || list_.empty()) return;  // greyed without a playlist
     if (m_.exporting()) {
         m_.showMessage("An export is already running.");
         return;
     }
-    Host::FileDialog d;
-    d.title = "Record the playlist into a folder";
-    d.path = m_.host_.preference(kRecordFolderPref, "");
-    m_.host_.choosePaths(d, true, [this](const std::vector<std::string>& paths) {
-        if (!paths.empty()) recordAllTo(paths.front());
+    auto toFolder = [this] {
+        Host::FileDialog d;
+        d.title = "Record the playlist into a folder";
+        d.path = m_.host_.preference(kRecordFolderPref, "");
+        m_.host_.choosePaths(d, true, [this](const std::vector<std::string>& paths) {
+            if (!paths.empty()) recordAllTo(paths.front());
+        });
+    };
+    auto mix = [this] {
+        Host::FileDialog d;
+        d.title = "Record the playlist into one file";
+        const plugin::PlayerExportSettings s = panel_.exportSettings();
+        d.patterns = std::string("*") + kExtensions[size_t(s.format)];
+        d.name = std::string("Playlist") + kExtensions[size_t(s.format)];
+        m_.host_.chooseFileToSave(d, [this](const std::string& path) {
+            if (!path.empty()) recordMixTo(path);
+        });
+    };
+    auto folder = [this] {
+        Host::FileDialog d;
+        d.title = "Record the files of a folder";
+        d.path = m_.host_.preference(kRecordFolderPref, "");
+        m_.host_.choosePaths(d, true, [this](const std::vector<std::string>& from) {
+            if (from.empty()) return;
+            Host::FileDialog to;
+            to.title = "Record them into a folder";
+            to.path = m_.host_.preference(kRecordFolderPref, "");
+            m_.host_.choosePaths(to, true, [this, source = from.front()](const std::vector<std::string>& paths) {
+                if (!paths.empty()) recordFolderTo(source, paths.front());
+            });
+        });
+    };
+    gemui::Alert::Spec spec;
+    spec.icon = gemui::AlertIcon::Question;
+    spec.lines = {{"Record all:"},
+                  {"Playlist: a file per title, into a folder."},
+                  {"Mix: the playlist in one file, as it plays."},
+                  {"Folder: the files of a folder and its subfolders."}};
+    // Cancel on the left and the default (Indus, 23/12/2026 17:18).
+    spec.buttons = {"Cancel", "Playlist", "Mix", "Folder..."};
+    spec.defaultButton = 0;
+    spec.escapeButton = 0;
+    gemui::Alert::open(m_.playerDesk(), std::move(spec),
+                       [toFolder, mix, folder](int b, const std::string&) {
+                           if (b == 1) toFolder();
+                           else if (b == 2) mix();
+                           else if (b == 3) folder();
+                       });
+}
+
+void PlayerView::recordMixTo(const std::string& file) {
+    if (list_.empty() || rec_) return;
+    std::string folder = file;
+    if (const size_t slash = folder.find_last_of("/\\"); slash != std::string::npos) folder.resize(slash);
+    recordStart(folder, [&](Recording& r) {
+        r.mix = true;
+        r.mixPath = file;
+        r.perTitle = panel_.perTitle();
+        r.loops = loops_;
+        r.crossfade = double(fadeSeconds());  // No fade: 0, one title right after the other
+        r.join = fadeMode_ == FadeMode::OutIn ? plugin::MixJoin::OutIn
+                 : fadeMode_ == FadeMode::Out ? plugin::MixJoin::Out
+                                              : plugin::MixJoin::Cross;
     });
+}
+
+void PlayerView::recordFolderTo(const std::string& source, const std::string& folder) {
+    if (rec_) return;
+    bool capped = false;
+    const std::vector<std::string> files = expand({source}, nullptr, &capped);
+    if (files.empty()) {
+        m_.showMessage("No file to play in that folder.");
+        return;
+    }
+    // The files of the folder in place of the playlist, each with its subfolder under the source.
+    const std::vector<std::string> list = std::exchange(list_, files);
+    const Removed removed = std::exchange(removed_, Removed{});
+    recordStart(folder, [&](Recording& r) {
+        r.loops.clear();  // files out of the playlist: Per title, else Length's Loops
+        for (const std::string& f : files) {
+            std::string rel = f.size() > source.size() ? f.substr(source.size()) : std::string();
+            while (!rel.empty() && (rel.front() == '/' || rel.front() == '\\')) rel.erase(rel.begin());
+            const size_t slash = rel.find_last_of("/\\");
+            r.subs.push_back(slash == std::string::npos ? std::string() : rel.substr(0, slash));
+        }
+    });
+    list_ = list;
+    removed_ = removed;
 }
 
 // Copies what the recording needs (the list, the options, the parameters and the project, as they are now: later
 // changes do not reach it), opens the progress box with its Cancel, and starts the first step.
-void PlayerView::recordAllTo(const std::string& folder) {
+void PlayerView::recordAllTo(const std::string& folder) { recordStart(folder, {}); }
+
+void PlayerView::recordStart(const std::string& folder, const std::function<void(Recording&)>& setup) {
     if (list_.empty() || rec_) return;
     if (m_.exporting()) {
         m_.showMessage("An export is already running.");
@@ -168,10 +275,16 @@ void PlayerView::recordAllTo(const std::string& folder) {
     r.files = list_;
     r.removed = removed_;
     r.settings = panel_.exportSettings();
+    r.fromList = panel_.lengthFromList();
+    r.loopCount = panel_.loopCount();
+    r.perTitle = panel_.perTitle();
+    r.loops = loops_;
+    r.settings.albumTags = r.settings.normalize == plugin::PlayerNormalize::Tags;  // the album's too
     r.ext = kExtensions[size_t(r.settings.format)];
-    r.values = hostValues(m_.host_);
+    r.values = playedValues(m_);  // the Player view's Computer
     r.base = std::make_shared<const plugin::NonParamState>(m_.host_.extras());
-    r.how = modulePlay(m_.host_);
+    r.how = modulePlay(m_);
+    if (setup) setup(r);
     gemui::Alert::Spec spec;
     spec.lines = {{"Recording the playlist"}, {""}, {"-"}, {"0 / " + std::to_string(r.files.size())}};
     spec.buttons = {"Cancel"};
@@ -192,7 +305,7 @@ void PlayerView::recordProgress() {
     r.box->setLines({{"Recording the playlist"},
                      {""},
                      {r.writing},
-                     {std::to_string(r.shown) + " / " + std::to_string(r.files.size())}});
+                     {std::to_string(r.shown) + "/" + std::to_string(r.files.size())}});
 }
 
 // At each tick (N-1): the box follows the titles of the job as they are written, the next one shown (the
@@ -218,6 +331,7 @@ void PlayerView::recordStep() {
         std::shared_ptr<ymio::ByteSink> sink;
         std::function<std::optional<plugin::AudioExport>(const std::atomic<bool>&)> run;
         size_t at = 0;  // the number of its file in the list (1 for the first)
+        std::string path;  // where it is written (the album's tags)
     };
     std::vector<Task> batch;
     // 2 to 4 titles at once (Indus, 25/11/2026 22:14-22:15): one thread per core but one, 4 at most; up to 4
@@ -253,27 +367,60 @@ void PlayerView::recordStep() {
         const int subsong = r.pending.front();
         r.pending.pop_front();
         const std::string name = plugin::playerExportName(r.title, r.author, r.named, subsong, r.subsongs);
+        if (r.mix) {  // Mix: gathered, rendered into one file once all are
+            plugin::PlayerMixTitle m;
+            m.name = name;
+            // Its own Loops, in the place of Per title: the key of its line, the file's for a file of one.
+            if (const auto it = r.loops.find(r.subsongs > 1 ? r.path + '\t' + std::to_string(subsong) : r.path);
+                it != r.loops.end())
+                m.passes = it->second;
+            if (r.tune)
+                m.render = [tune = r.tune, subsong, values = r.values](const plugin::PlayerExportSettings& s,
+                                                                      ymio::ByteSink& sink, const std::atomic<bool>* c) {
+                    return plugin::exportTune(tune, subsong, values, s, sink, c);
+                };
+            else
+                m.render = [project = r.project](const plugin::PlayerExportSettings& s, ymio::ByteSink& sink,
+                                                 const std::atomic<bool>* c) {
+                    const PlayedProject& p = *project;
+                    return plugin::exportProject(p.song ? plugin::OfflineRender::Source::Song
+                                                        : plugin::OfflineRender::Source::Pattern,
+                                                 p.values, p.extras, s, p.tags, sink, c);
+                };
+            r.mixTitles.push_back(std::move(m));
+            continue;
+        }
         // A name not taken, in the folder or by a title before it in this recording: " (2)", " (3)"...
         std::string file = name + r.ext;
-        for (int k = 2; r.taken.count(caseless(file)) || m_.host_.fileExists(inFolder(r.folder, file)); ++k)
+        const std::string& folder = r.fileFolder.empty() ? r.folder : r.fileFolder;
+        for (int k = 2; r.taken.count(caseless(inFolder(folder, file))) || m_.host_.fileExists(inFolder(folder, file)); ++k)
             file = name + " (" + std::to_string(k) + ")" + r.ext;
-        r.taken.insert(caseless(file));
+        r.taken.insert(caseless(inFolder(folder, file)));
+        if (folder != r.folder) m_.host_.makeFolder(folder);  // a subfolder of Folder...
         if (batch.empty()) {
             r.writing = file;
             r.shown = r.next;
         }
-        std::shared_ptr<ymio::ByteSink> sink = m_.host_.createFile(inFolder(r.folder, file));
+        std::shared_ptr<ymio::ByteSink> sink = m_.host_.createFile(inFolder(folder, file));
         if (!sink) {
             r.refused.emplace_back(file, kNotWritten);
             continue;
         }
-        Task t{file, sink, {}, r.next};
+        Task t{file, sink, {}, r.next, inFolder(folder, file)};
+        // Length > Playlist: each title as the playlist plays it, its own Loops, else Per title, else Length's
+        // Loops (Folder...: Per title, else Length's Loops).
+        plugin::PlayerExportSettings settings = r.settings;
+        if (r.fromList && settings.loop) {
+            const auto it = r.loops.find(r.subsongs > 1 ? r.path + '\t' + std::to_string(subsong) : r.path);
+            const int n = it != r.loops.end() ? it->second : r.perTitle;
+            settings.loops = std::min(n > 0 ? n : r.loopCount, plugin::kPlayerLoopsMax);
+        }
         if (r.tune)
-            t.run = [tune = r.tune, subsong, values = r.values, settings = r.settings, sink](const std::atomic<bool>& cancel) {
+            t.run = [tune = r.tune, subsong, values = r.values, settings, sink](const std::atomic<bool>& cancel) {
                 return plugin::exportTune(tune, subsong, values, settings, *sink, &cancel);
             };
         else
-            t.run = [project = r.project, settings = r.settings, sink](const std::atomic<bool>& cancel) {
+            t.run = [project = r.project, settings, sink](const std::atomic<bool>& cancel) {
                 const PlayedProject& p = *project;
                 return plugin::exportProject(p.song ? plugin::OfflineRender::Source::Song
                                                     : plugin::OfflineRender::Source::Pattern,
@@ -283,6 +430,10 @@ void PlayerView::recordStep() {
     }
     if (!rec_) return;
     rec_->gathering = false;
+    if (batch.empty() && rec_->mix && !rec_->cancelled) {  // every title gathered: the mix
+        recordMix();
+        return;
+    }
     if (batch.empty()) {  // nothing left to write
         recordEnd();
         return;
@@ -319,6 +470,8 @@ void PlayerView::recordStep() {
                 } else {
                     ++rr.written;
                     rr.seconds += out->seconds;
+                    if (rr.settings.albumTags && out->meter)
+                        rr.album.push_back({(*tasks)[k].path, out->meter, out->loudness.peak});
                 }
             }
             if (rr.cancelled) {
@@ -339,7 +492,10 @@ void PlayerView::recordStep() {
 bool PlayerView::recordFile() {
     Recording& r = *rec_;
     // An entry is a path, or a path and some subsongs: the file read, those subsongs in their order (54).
-    const std::string entry = r.files[r.next++];
+    const size_t index = r.next++;
+    const std::string entry = r.files[index];
+    // Folder...: the file's subfolder made again under the destination.
+    r.fileFolder = index < r.subs.size() && !r.subs[index].empty() ? inFolder(r.folder, r.subs[index]) : r.folder;
     r.path = filePath(entry);
     r.only = entrySubsongs(entry);
     r.named = nameOf(r.path);
@@ -449,6 +605,12 @@ bool PlayerView::recordFile() {
                 [&](plugin::NonParamState& x) { return plugin::importArkos(song, x); }, values, *base,
                 {tagText(song.title), tagText(song.author), false}, error);
         };
+    } else if (!plugin::replayBinModule(bytesOf(*data)).empty()) {
+        // A Replay BIN or a .SYR module of STYM2149, imported as the Studio imports it.
+        make = [data, values, base](std::string& error) -> Made {
+            return convertedProject([&](plugin::NonParamState& x) { return plugin::importReplayBin(bytesOf(*data), x); },
+                                    values, *base, {}, error);
+        };
     } else {
         // A YM dump or an SNDH file, which the player reads itself (on the message thread); a MOD module last.
         plugin::YmTuneLoad t = plugin::loadYmTune(bytesOf(*data), r.named);
@@ -510,12 +672,88 @@ void PlayerView::recordMake() {
     }
 }
 
+// Mix: the titles gathered rendered one after the other into one file, by a single job; the box follows
+// them as Record all's titles.
+void PlayerView::recordMix() {
+    Recording& r = *rec_;
+    auto titles = std::make_shared<std::vector<plugin::PlayerMixTitle>>(std::move(r.mixTitles));
+    r.mixTitles.clear();
+    r.mix = false;  // its end ends the recording
+    if (titles->empty()) {
+        recordEnd();
+        return;
+    }
+    std::string file = r.mixPath;
+    if (const size_t slash = file.find_last_of("/\\"); slash != std::string::npos) file = file.substr(slash + 1);
+    std::shared_ptr<ymio::ByteSink> sink = m_.host_.createFile(r.mixPath);
+    if (!sink) {
+        r.refused.emplace_back(file, kNotWritten);
+        recordEnd();
+        return;
+    }
+    auto finished = std::make_shared<std::atomic<size_t>>(0);
+    auto out = std::make_shared<std::optional<plugin::AudioExport>>();
+    r.jobTitles.clear();
+    for (size_t k = 0; k < titles->size(); ++k) r.jobTitles.emplace_back((*titles)[k].name, k + 1);
+    r.jobDone = finished;
+    r.jobShown = 0;
+    r.writing = titles->front().name;
+    r.shown = 1;
+    r.files.assign(titles->size(), std::string());  // the box counts the titles of the mix
+    recordProgress();
+    const bool started = m_.startJob(
+        [titles, out, finished, sink, settings = r.settings, perTitle = r.perTitle, crossfade = r.crossfade,
+         join = r.join](const std::atomic<bool>& cancel) {
+            *out = plugin::exportMix(*titles, settings, perTitle, crossfade, join, *sink, &cancel, finished.get());
+        },
+        [this, out, sink, file] {
+            if (!rec_) return;
+            Recording& rr = *rec_;
+            rr.jobDone.reset();
+            if (!*out) {
+                rr.cancelled = true;
+            } else if ((*out)->failed || !sink->commit()) {
+                rr.refused.emplace_back(file, kNotWritten);
+            } else {
+                rr.written = 1;
+                rr.seconds = (*out)->seconds;
+            }
+            recordEnd();
+        });
+    if (!started) {
+        r.refused.emplace_back(file, kNotWritten);
+        recordEnd();
+    }
+}
+
 // The progress box closed and the summary shown: files written and their length, then up to kRefusedShown files
 // not written with why.
 void PlayerView::recordEnd() {
     if (!rec_) return;
     const std::unique_ptr<Recording, RecordingDelete> r = std::move(rec_);
     if (r->box) m_.playerDesk().closeModal(*r->box);
+    // Normalize > Tags: the album's ReplayGain, all the files written together, filled in each of them.
+    std::string albumLine;
+    if (!r->cancelled && r->album.size() > 1) {
+        std::vector<std::shared_ptr<const plugin::LoudnessMeter>> meters;
+        std::vector<float> peaks;
+        for (const Recording::AlbumTrack& t : r->album) {
+            meters.push_back(t.meter);
+            peaks.push_back(t.peak);
+        }
+        const plugin::Loudness a = plugin::albumLoudness(meters, peaks);
+        const double db = plugin::replayGain(a);
+        // Each file's head read and its few bytes written in place (review, O1: not the whole file).
+        for (const Recording::AlbumTrack& t : r->album) {
+            const std::optional<std::string> head = m_.host_.readFileHead(t.path, 65536);
+            if (!head) continue;
+            const std::span<const uint8_t> view(reinterpret_cast<const uint8_t*>(head->data()), head->size());
+            for (const auto& [at, text] : ymio::replayGainPatches(view, true, db, a.peak))
+                m_.host_.patchFile(t.path, at, text);
+        }
+        albumLine = "Album: level " + gemui::formatDecimal("%.1f", double(a.lufs)) + " dB, gain " +
+                    gemui::formatDecimal("%+.1f", db) + " dB";
+    }
     gemui::Alert::Spec spec;
     spec.icon = r->refused.empty() ? gemui::AlertIcon::Note : gemui::AlertIcon::Stop;
     // "Files written: 12 (1:23:45)", translated as the catalogue's "Files written: {1} ({2})".
@@ -523,6 +761,7 @@ void PlayerView::recordEnd() {
                   {""},
                   {r->written ? "Files written: " + std::to_string(r->written) + " (" + clock(r->seconds) + ")"
                               : std::string("Files written: 0")}};
+    if (!albumLine.empty()) spec.lines.push_back({albumLine});
     if (!r->refused.empty()) {
         spec.lines.push_back({"Not written: " + std::to_string(r->refused.size())});
         for (size_t i = 0; i < std::min(r->refused.size(), kRefusedShown); ++i) {

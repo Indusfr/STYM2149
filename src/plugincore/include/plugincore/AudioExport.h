@@ -19,11 +19,13 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
+#include "plugincore/EngineStatus.h"
 #include "plugincore/Offline.h"
 #include "plugincore/Parameters.h"
 #include "plugincore/State.h"
@@ -45,6 +47,33 @@ struct WavSettings {
     bool dither = false;  // a 16-bit file dithered (TPDF, ymio::WavDither; Master FX)
 };
 
+// ------------------------------------------------------------------------------------------- Normalize
+// Normalize of the Player (Indus, 18/12/2026 15:25-16:34): the loudness of a title (BS.1770 integrated, as the Master's
+// meter, LoudnessMeter) and its sample peak (linear, 1 = full scale) bring it to a target. On playback and with the
+// export's Audio, the gain is at most +12 dB and keeps the peak at -1 dBFS at most; Peak brings the peak to -1 dBFS.
+// The export's Tags write ReplayGain 2.0's gain (to -18 LUFS) and peak instead, the audio left as it is.
+struct Loudness {
+    float lufs = kLufsSilent;  // integrated, kLufsSilent for silence
+    float peak = 0;            // sample peak of both channels
+    bool silent() const noexcept { return lufs <= -70.0f || peak <= 0.0f; }
+};
+inline constexpr double kReplayGainReference = -18.0;  // LUFS, ReplayGain 2.0
+inline constexpr double kNormalizeCeiling = -1.0;      // dBFS, the peak at most after the gain
+// An MP3 written with Audio: its decoded peak can go a little over the samples' (review, N2).
+inline constexpr double kNormalizeCeilingMp3 = -1.5;
+inline constexpr double kNormalizeMaxGain = 12.0;      // dB
+// Loudness targets of Settings > PLAYER, named (Indus, 16:34: in dB rather than LUFS) by their use: Broadcast,
+// Podcast (default), Streaming, Loud.
+inline constexpr std::array<int, 4> kLoudnessTargets = {-23, -16, -14, -11};
+inline constexpr int kDefaultLoudnessTarget = -16;
+// The gain in dB that brings `l` to `target` LUFS, at most +12 dB and the peak at -1 dBFS at most; 0 for silence.
+double loudnessGain(const Loudness& l, double target, double ceiling = kNormalizeCeiling) noexcept;
+// The gain that brings the peak to `ceiling` dBFS (Settings > Peak target, 0 to -6 dB), at most +12 dB; 0 for
+// silence.
+double peakGain(const Loudness& l, double ceiling = kNormalizeCeiling) noexcept;
+// ReplayGain's track or album gain: to -18 LUFS, without a limit (the player keeps the peak); 0 for silence.
+double replayGain(const Loudness& l) noexcept;
+
 // Result of an audio export, for the end-of-export alert.
 struct AudioExport {
     int files = 0;            // WAVs written (stems: 0 if no track plays)
@@ -52,6 +81,10 @@ struct AudioExport {
     double seconds = 0;       // length of each WAV
     bool truncated = false;   // cut at one hour or at the format limit
     bool failed = false;      // write refused by the destination
+    // The Player's exports: the loudness of what was written, and its meter for an album's (merge).
+    Loudness loudness;
+    std::shared_ptr<const LoudnessMeter> meter;
+    double gain = 0;  // dB applied to the audio (Normalize Audio), or written as ReplayGain (Tags)
 };
 
 // Name of a track in the stems (stemName of the prototype): channels A, B, C, Digi with 3 channels (A1 … Digi2 with
@@ -94,6 +127,9 @@ enum class PlayerGenre : uint8_t { Auto, Chip, Module };
 inline constexpr const char* kChipGenre = "Chiptune";
 inline constexpr const char* kModuleGenre = "Tracker";
 
+// Normalize of an export: Tags is a WAV's Off.
+enum class PlayerNormalize : uint8_t { Off, Tags, Audio };
+
 struct PlayerExportSettings {
     PlayerFormat format = PlayerFormat::Wav;
     ymio::WavFormat wav = ymio::WavFormat::Pcm16;  // WAV
@@ -116,6 +152,20 @@ struct PlayerExportSettings {
     // A tune's speed in percent, kYmSpeedMin to kYmSpeedMax, the pitch kept (the Player's Speed): the command
     // line's --speed; the Player's window exports at 100 %.
     int speed = 100;
+    // Normalize: Off; Tags, ReplayGain's track gain and peak in a FLAC or an MP3 (and the album's, filled in by
+    // Record all, `albumTags`); Audio, the gain to `target` LUFS applied, measured by a first render.
+    PlayerNormalize normalize = PlayerNormalize::Off;
+    double target = kDefaultLoudnessTarget;
+    bool albumTags = false;
+    double gainDb = 0;  // applied to every sample written (Audio's second render)
+    // The loudness of what is written measured (AudioExport::loudness, meter): a render measured, Tags; otherwise left
+    // out, the export as fast as before Normalize (review, O3).
+    bool measure = false;
+    // As heard (Indus, 23/12/2026 16:39-16:42): the export as the Player plays it, with Settings' Speaker
+    // (MonitorSpeaker::Model, after the render) and the STE's Bass, Treble and Glide of `values`; off, the chip's
+    // output flat (Speaker direct, Bass and Treble 0 dB, no Glide). The chain, YM mixing and resampling apply either way.
+    bool asHeard = true;
+    int speaker = 0;
 };
 
 // The tags written: none without `settings.tags` or in a WAV; the genre of `module` (or that Genre names).
@@ -152,11 +202,43 @@ uint32_t playerExportRate(const PlayerExportSettings& settings) noexcept;
 std::optional<AudioExport> exportTune(std::shared_ptr<const YmTune> tune, int subsong, const ParamValues& values,
                                       const PlayerExportSettings& settings, ymio::ByteSink& sink,
                                       const std::atomic<bool>* cancel = nullptr);
+// The loudness of a tune's subsong or of a project as the Player plays it: `seconds` of it rendered from its
+// start (with its loop, a YM dump's or an SNDH's routine going on), without a file; nullopt if `cancel` becomes true.
+std::optional<Loudness> measureTuneLoudness(std::shared_ptr<const YmTune> tune, int subsong, const ParamValues& values,
+                                            double seconds, const std::atomic<bool>* cancel = nullptr);
+std::optional<Loudness> measureProjectLoudness(OfflineRender::Source source, const ParamValues& values,
+                                               const NonParamState& extras, double seconds,
+                                               const std::atomic<bool>* cancel = nullptr);
+// The ReplayGain of an album: the loudness of all its tracks together (their meters merged) and the highest
+// peak; the tracks' meters may be null (left out).
+Loudness albumLoudness(const std::vector<std::shared_ptr<const LoudnessMeter>>& meters,
+                       const std::vector<float>& peaks);
+
 // A project played in the YM Player: its Song or its current pattern, with its own settings; `file` for the
 // tags.
 std::optional<AudioExport> exportProject(OfflineRender::Source source, const ParamValues& values,
                                          const NonParamState& extras, const PlayerExportSettings& settings,
                                          const PlayerFileTags& file, ymio::ByteSink& sink,
                                          const std::atomic<bool>* cancel = nullptr);
+
+// Record all > Mix (Indus, 18/12/2026 13:47): the titles of the playlist in one file, as the playlist plays
+// them. Each title renders itself (`render`, with the settings it is given: a 32-bit float WAV at the mix's rate, no
+// tags, no fade) into memory, one at a time; `crossfade` seconds join two titles, overlapped with the equal-power
+// curve of the player's Cross-fade (`join` Cross), or the first fading out then the next one fading in (OutIn, Fade
+// out/in) or starting at full volume (Out, Fade out); `crossfade` 0: one right after the other (No
+// fade). `perTitle` with the settings' Loop: each title its first pass and its loops that many times; 0 or
+// without Loop: one pass (a title of unknown length: `seconds`). The settings' Fade out ends the mix. `done` (may be
+// null) counts the titles rendered. nullopt if `cancel` becomes true; `files` 1 and `seconds` the mix's length.
+enum class MixJoin : uint8_t { Cross, OutIn, Out };
+struct PlayerMixTitle {
+    std::string name;  // shown while it renders
+    std::function<std::optional<AudioExport>(const PlayerExportSettings& settings, ymio::ByteSink& sink,
+                                              const std::atomic<bool>* cancel)>
+        render;
+    int passes = -1;  // its own passes with Loop (0: ∞, one pass in the mix), -1: perTitle
+};
+std::optional<AudioExport> exportMix(const std::vector<PlayerMixTitle>& titles, const PlayerExportSettings& settings,
+                                     int perTitle, double crossfade, MixJoin join, ymio::ByteSink& sink,
+                                     const std::atomic<bool>* cancel = nullptr, std::atomic<size_t>* done = nullptr);
 
 }  // namespace stym::plugin

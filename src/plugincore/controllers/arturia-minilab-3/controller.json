@@ -1,0 +1,103 @@
+{
+  "format": 1,
+  "id": "arturia-minilab-3",
+  "name": "MiniLab 3",
+  "status": "documentation",
+  "vendor": "Arturia",
+  "ports": {
+    "in": [
+      "Minilab3"
+    ],
+    "out": [
+      "Minilab3"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC74",
+      "id": "knob@0",
+      "range": true
+    },
+    {
+      "key": "CC71",
+      "id": "knob@1",
+      "range": true
+    },
+    {
+      "key": "CC76",
+      "id": "knob@2",
+      "range": true
+    },
+    {
+      "key": "CC77",
+      "id": "knob@3",
+      "range": true
+    },
+    {
+      "key": "CC93",
+      "id": "knob@4",
+      "range": true
+    },
+    {
+      "key": "CC18",
+      "id": "knob@5",
+      "range": true
+    },
+    {
+      "key": "CC19",
+      "id": "knob@6",
+      "range": true
+    },
+    {
+      "key": "CC16",
+      "id": "knob@7",
+      "range": true
+    },
+    {
+      "key": "CC82",
+      "id": "mixFad@0",
+      "range": true
+    },
+    {
+      "key": "CC83",
+      "id": "mixFad@1",
+      "range": true
+    },
+    {
+      "key": "CC85",
+      "id": "mixFad@2",
+      "range": true
+    },
+    {
+      "key": "CC17",
+      "id": "mixFad@3",
+      "range": true
+    }
+  ],
+  "grid": {
+    "rows": 2,
+    "cols": 4,
+    "channel": 10,
+    "notes": [
+      [
+        40,
+        41,
+        42,
+        43
+      ],
+      [
+        36,
+        37,
+        38,
+        39
+      ]
+    ],
+    "colors": {
+      "off": 0,
+      "clip": 127,
+      "playing": 127,
+      "queued": 127,
+      "stopping": 127
+    }
+  }
+}

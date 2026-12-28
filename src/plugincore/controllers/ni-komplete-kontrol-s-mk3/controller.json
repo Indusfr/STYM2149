@@ -1,0 +1,73 @@
+{
+  "format": 1,
+  "id": "ni-komplete-kontrol-s-mk3",
+  "name": "Komplete Kontrol S49 / S61 / S88 MK3 (MIDI mode)",
+  "status": {
+    "level": "documentation",
+    "note": "Controller Editor template STYM2149"
+  },
+  "vendor": "Native Instruments",
+  "script": "controller.lua",
+  "ports": {
+    "in": [
+      "S49 MK3",
+      "S61 MK3",
+      "S88 MK3"
+    ],
+    "out": [
+      "S49 MK3",
+      "S61 MK3",
+      "S88 MK3"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC14",
+      "id": "knob@0",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC15",
+      "id": "knob@1",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC16",
+      "id": "knob@2",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC17",
+      "id": "knob@3",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC18",
+      "id": "knob@4",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC19",
+      "id": "knob@5",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC20",
+      "id": "knob@6",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC21",
+      "id": "knob@7",
+      "range": true,
+      "channel": 1
+    }
+  ]
+}

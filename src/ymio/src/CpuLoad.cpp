@@ -72,6 +72,7 @@ std::vector<std::string> CpuLoad::lines() const {
             " (" + percent(worst) + ")."};
     if (worst > kStVblCycles) out.push_back("The busiest VBLs need more time than a VBL has.");
     out.push_back("Estimate: cycles rounded as on the ST, timer interrupts included.");
+    if (hooked) out.push_back("Not counted: the timer C or VBL hook that calls the play.");
     return out;
 }
 
@@ -104,6 +105,7 @@ CpuLoad replayBinCpuLoad(std::span<const uint8_t> bin, int subsong, uint32_t vbl
     if (bin.size() < kReplayBinHeader) return l;
     const uint32_t hz = uint32_t(bin[16] << 8 | bin[17]);
     if (!hz) return l;
+    l.hooked = (bin[20] << 8 | bin[21]) >> 2 & 3;  // the header's flags, bits 2-3: ReplayRun
     l.cut = vbls > kCpuLoadMaxVbls;
     vbls = std::min(vbls, kCpuLoadMaxVbls);
     const AtariMachinePtr m = newAtariMachine();  // (Sndh.h)
@@ -112,6 +114,10 @@ CpuLoad replayBinCpuLoad(std::span<const uint8_t> bin, int subsong, uint32_t vbl
     std::vector<uint8_t> copy(bin.begin(), bin.end());
     asMaster(copy);
     if (!m->Upload(copy.data(), kBinBase, uint32_t(copy.size()))) return l;
+    // A BIN played by the VBL takes a slot of the TOS's VBL queue: one of 8, empty, at $700. (The machine
+    // runs no timer C: the play is called here at the replay rate whatever plays it on the Atari.)
+    for (uint32_t a = 0x700; a < 0x720; a += 2) m->memWrite16(a, 0);
+    m->memWrite16(0x456, 0), m->memWrite16(0x458, 0x700), m->memWrite16(0x454, 8);
     if (!m->Jsr(kBinBase, uint32_t(subsong))) return l;
     m->SetCycleCount(true, true);
     m->SetSynth(false);  // the chip's synthesis left out: the cycles do not depend on it

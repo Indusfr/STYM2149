@@ -224,8 +224,8 @@ int ArpRows::value(const ymengine::TrackArp& a, int row, int step) noexcept {
     return row == kVol ? a.vol[k] : row == kGate ? a.gate[k] : a.ratchet[k];
 }
 
-// Labels VOL, GAT, RAT; each cell a bar (VOL / 15, GAT / 100) or the ratchet's number; the played step green, every
-// 4th step shaded, steps past the length darkened.
+// Labels VOL, GAT, RAT; each cell a bar (VOL / 15, GAT / 100) with its value written over it, or the ratchet's
+// number; the played step green, every 4th step shaded, steps past the length darkened.
 void ArpRows::paint(gemui::Painter& p) {
     const Rect r = bounds();
     p.fill(r, colors::kBlack);
@@ -255,7 +255,20 @@ void ArpRows::paint(gemui::Painter& p) {
             } else {
                 const double f = row == kVol ? v / 15.0 : v / 100.0;
                 const int h = int(std::round(f * (cr.h - 2)));
-                if (h > 0) p.fill({cr.x + 3, cr.bottom() - 1 - h, cr.w - 6, h}, shade(colors::kBlack));
+                const Rect bar{cr.x + 3, cr.bottom() - 1 - h, cr.w - 6, h};
+                if (h > 0) p.fill(bar, shade(colors::kBlack));
+                // The value in figures too (Indus, 11/12/2026 20:16): black on the cell, in the cell's
+                // colour where the bar covers it, so it reads at every height.
+                // Tightened by one pixel per letter beyond two, as the Modulation's VOL: 100 within the bar.
+                const std::string t = std::to_string(v);
+                const double sp = t.size() > 2 ? -1 : 0;
+                const double w = gemui::Font::width(t, kSmallPx, sp, gemui::Face::kSmall);
+                const double tx = cr.x + (cr.w - w) / 2, ty = cr.y + (cr.h - 6) / 2;
+                p.text(t, tx, ty, kSmallPx, shade(colors::kBlack), sp, gemui::Face::kSmall);
+                if (h > 0) {
+                    const gemui::ClipScope inBar(p, bar);
+                    p.text(t, tx, ty, kSmallPx, shade(bg), sp, gemui::Face::kSmall);
+                }
             }
         }
     }

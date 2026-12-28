@@ -74,6 +74,9 @@ void clampTable(ymengine::TrackPatch& p) {
 Color kZeroShade() { return gemui::rgb(0xDD, 0xDD, 0xDD); }  // the tracker's selected lines
 // Monochrome: the step played and the loop point.
 constexpr Color kPlayMono = gemui::rgb(0xC0, 0xC0, 0xC0), kLoopMono = gemui::rgb(0x80, 0x80, 0x80);
+// The playhead's inks as the Piano Roll's: a black cell under it, the VOL bar; in monochrome a black cell grey.
+constexpr Color kPlayOn = gemui::rgb(0x00, 0x55, 0x00), kPlayBar = gemui::rgb(0x00, 0x44, 0x00),
+                kMonoPlay = gemui::rgb(0x70, 0x70, 0x70);
 
 // Semitones with a "+" when positive ("+7", "0", "-3").
 std::string signedSemis(int semi) { return semi > 0 ? "+" + std::to_string(semi) : std::to_string(semi); }
@@ -109,11 +112,13 @@ Rect OrnGrid::volumeRect(int step) const noexcept {
 void OrnGrid::paint(gemui::Painter& p) {
     const Rect r = bounds();
     const Color ink = colors::kBlack;
-    // Monochrome (Indus, 02/12/2026, choice C with cursor D): the step played a grey column framed in black,
-    // the cursor a white cell framed in black, the loop point grey.
+    // Monochrome (Indus, 02/12/2026, choice C with cursor D): the cursor a white cell framed in black, the loop
+    // point grey. The step played as the Piano Roll's playhead (Indus, 11/12/2026 20:10): its whole column
+    // green, a black cell in dark green; in monochrome black, a black cell grey.
     const bool mono = !gemui::falconLook() && !gemui::prototypeLook();
-    const Color played = mono ? colors::kBlack : colors::kGreen;
-    auto playBg = [mono](Color bg) { return mono && bg != colors::kBlack ? kPlayMono : bg; };
+    auto playCell = [&](const Rect& c, bool black) {
+        p.fill(c, mono ? (black ? kMonoPlay : colors::kBlack) : black ? kPlayOn : colors::kGreen);
+    };
     // .olab: 10 px (9 px for NSE and VOL), 9 px line box, right-aligned 2 px from the edge; 6×6 font in the 20 px
     // column.
     auto label = [&](const std::string& t, int top, int px) {
@@ -140,21 +145,26 @@ void OrnGrid::paint(gemui::Painter& p) {
             const int v = st_.pitch[size_t(c)];
             const bool on = v == semi;
             const Color bg = on ? colors::kBlack : semi == 0 ? kZero : colors::kWhite;
-            cell(cr, c == st_.play ? playBg(bg) : bg, dead);
-            if (c == st_.play) p.frame(cr, 1, played);  // the step played
+            const bool play = c == st_.play && !dead;  // the step played
+            if (play) playCell(cr, on);
+            else cell(cr, bg, dead);
             if (c == st_.curStep && row == st_.curRow) {
                 // box-shadow inset 4 px inside the border: the whole interior (8 × 7 px) turns green; in monochrome
                 // white framed in black.
-                const Color k = mono ? colors::kBlack : colors::kGreen;
+                // On the green playhead, framed in black so that it shows.
+                const Color k = mono || play ? colors::kBlack : colors::kGreen;
                 const Color g = dead ? gemui::mix(k, colors::kWhite, kDeadAlpha) : k;
                 p.fill({cr.x + 1, cr.y + 1, cr.w - 2, cr.h - 2}, g);
-                if (mono) p.fill({cr.x + 2, cr.y + 2, cr.w - 4, cr.h - 4}, colors::kWhite);
+                if (mono || play)
+                    p.fill({cr.x + 2, cr.y + 2, cr.w - 4, cr.h - 4}, mono ? colors::kWhite : colors::kGreen);
             }
             // A step above or below the rows shown: an arrow pointing to it in the top or bottom row, 2, 4
             // and 6 px wide in the middle of the cell.
             const bool up = row == 0 && v > top, down = row == kRows - 1 && v < st_.base;
             if (up || down) {
-                const Color k = dead ? gemui::mix(colors::kBlack, colors::kWhite, kDeadAlpha) : colors::kBlack;
+                const Color k = dead ? gemui::mix(colors::kBlack, colors::kWhite, kDeadAlpha)
+                                : play && mono ? colors::kWhite  // on the black playhead
+                                               : colors::kBlack;
                 for (int i = 0; i < 3; ++i) {
                     const int w = 2 + 2 * (up ? i : 2 - i);
                     p.fill({cr.x + (cr.w - w) / 2, cr.y + 3 + i, w, 1}, k);
@@ -207,19 +217,23 @@ void OrnGrid::paint(gemui::Painter& p) {
     const int nPlay = st_.noiseLen ? st_.playNoise : st_.play, vPlay = st_.volLen ? st_.playVol : st_.play;
     for (int c = st_.first; c < st_.first + kVisible; ++c) {
         if (st_.showNoise) {
-            const Color bg = st_.noise[size_t(c)] ? colors::kBlack : colors::kWhite;
-            cell(noiseRect(c), c == nPlay ? playBg(bg) : bg, c >= nLen || noiseOff);
-            if (c == nPlay) p.frame(noiseRect(c), 1, played);
+            const bool on = st_.noise[size_t(c)] != 0, nDead = c >= nLen || noiseOff;
+            if (c == nPlay && !nDead) playCell(noiseRect(c), on);
+            else cell(noiseRect(c), on ? colors::kBlack : colors::kWhite, nDead);
         }
         if (!st_.showVol) continue;
         const bool dead = c >= vLen;
         const Rect vr = volumeRect(c);
-        cell(vr, c == vPlay ? playBg(colors::kWhite) : colors::kWhite, dead);
+        // The playhead's VOL cell as the Piano Roll's: green and a dark green bar in Color, grey and
+        // a black bar with a white value in monochrome.
+        const bool play = c == vPlay && !dead;
+        if (play) p.fill(vr, mono ? kMonoPlay : colors::kGreen);
+        else cell(vr, colors::kWhite, dead);
         auto shade = [dead](Color k) { return dead ? gemui::mix(k, colors::kWhite, kDeadAlpha) : k; };
         const Rect in{vr.x + 1, vr.y + 1, vr.w - 2, vr.h - 2};  // padding box (padding 0)
         const int v = std::min<int>(st_.volume[size_t(c)], 15);
         const int bh = int(std::ceil(in.h * v / 15.0 - 0.5));  // .vbar: height v/15 × 100 %
-        if (bh > 0) p.fill({in.x, in.bottom() - bh, in.w, bh}, shade(colors::kBlack));
+        if (bh > 0) p.fill({in.x, in.bottom() - bh, in.w, bh}, play && !mono ? kPlayBar : shade(colors::kBlack));
         // .vnum: 8 px, at the top (top 1 px), or in white at the bottom (bottom 1 px) when the bar goes above 70 %; 6×6
         // font centred, tightened by one pixel per letter beyond two characters.
         const bool low = v * 100 > 70 * 15;  // v / 15 > 70 %, in whole numbers
@@ -227,8 +241,8 @@ void OrnGrid::paint(gemui::Painter& p) {
         const int base = low ? baselineIn(in.bottom() - 1 - 8, 8, 8) : baselineIn(in.y + 1, 8, 8);
         const double sp = Font::length(t) > 2 ? -1 : 0;
         const double tw = Font::width(t, 9, sp, Face::kSmall);
-        p.textAt(t, in.x + (in.w - tw) / 2, base, 9, shade(low ? colors::kWhite : colors::kBlack), sp, Face::kSmall);
-        if (c == vPlay) p.frame(vr, 1, played);
+        const Color k = play && mono ? colors::kWhite : shade(low ? colors::kWhite : colors::kBlack);
+        p.textAt(t, in.x + (in.w - tw) / 2, base, 9, k, sp, Face::kSmall);
     }
 }
 
@@ -1175,6 +1189,7 @@ void ModulationWindow::refresh() {
     const int amp = range();
     range_.setText("-" + std::to_string(amp) + "/+" + std::to_string(amp));
     lenv_.setDim(!lv);
+    labLen_.setDim(!lv);  // the label greyed with its slider
     if (m_.dragging_ != &len_) len_.setValue(p.ornamentLength);
     if (!lenv_.editing()) lenv_.setText(std::to_string(p.ornamentLength));
     loop_.setText(p.ornamentLoop ? "Loop" : "Hold");
@@ -1256,13 +1271,13 @@ void ModulationWindow::refreshGrid() {
     st.selB = selB_;
     st.showPitch = rowShown('P');
     st.showSeq = rowShown('S');
-    // A pitch table of the bank: the NSE and VOL rows are the sound's, not shown; no step played (the
-    // engine's status follows the sound's table).
+    // A pitch table of the bank: the NSE and VOL rows are the sound's, not shown; the step played is the
+    // bank table's (refreshEngineStatus).
     const bool bank = m_.modTable() != 0;
     st.showNoise = rowShown('N') && !bank;
     st.showVol = rowShown('V') && !bank;
-    if (bank) st.play = st.playNoise = st.playVol = -1;
     grid_.setState(st);
+    seqx_.setPlay(play_);
     ModTracker::State t;
     t.pitch = p.ornamentPitch;
     t.noise = p.ornamentNoise;
@@ -1551,13 +1566,25 @@ bool ModulationWindow::mouseWheel(const gemui::WheelEvent& e) {
 // -------------------------------------------------------------------------------------------
 
 // Repaints only when a playhead moved, and only while open and on.
+// The playhead only on the table shown (Indus, 11/12/2026 20:11): the focused track's newest note playing
+// the track's sound or its instrument (the chained one while it sounds) for the sound's table, the bank's table it
+// took (Mxx) for a pitch table of the bank.
 void ModulationWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
-    if (t.ornStep == play_ && t.ornNoiseStep == playNoise_ && t.ornVolStep == playVol_ && t.ornRelease == playRel_)
-        return;
-    play_ = t.ornStep;
-    playNoise_ = t.ornNoiseStep;
-    playVol_ = t.ornVolStep;
-    playRel_ = t.ornRelease;
+    int step = t.ornStep, noise = t.ornNoiseStep, vol = t.ornVolStep;
+    bool rel = t.ornRelease;
+    if (const int bank = m_.modTable()) {
+        step = t.ornBank == bank ? t.ornBankStep : -1;
+        noise = vol = -1;
+        rel = false;
+    } else if (t.ornIns != 0 && t.ornIns != m_.trackInstrument(m_.cur_)) {
+        step = noise = vol = -1;
+        rel = false;
+    }
+    if (step == play_ && noise == playNoise_ && vol == playVol_ && rel == playRel_) return;
+    play_ = step;
+    playNoise_ = noise;
+    playVol_ = vol;
+    playRel_ = rel;
     if (isOpen() && live()) refreshGrid();
 }
 

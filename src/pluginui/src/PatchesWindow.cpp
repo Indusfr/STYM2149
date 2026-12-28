@@ -939,7 +939,7 @@ void PatchesWindow::refresh() {
     fav_.setChecked(m_.host_.session().libFavOnly);
     const int first = page_ * pageSlots();
     const int last = std::min(first + pageSlots(), int(shown_.size()));
-    pageLab_.setText(shown_.empty() ? "0" : std::to_string(first + 1) + "-" + std::to_string(last) + " / " +
+    pageLab_.setText(shown_.empty() ? "0" : std::to_string(first + 1) + "-" + std::to_string(last) + "/" +
                                                std::to_string(shown_.size()));
     pagePrev_.setEnabled(page_ > 0);
     pageNext_.setEnabled(page_ < pages() - 1);

@@ -1,0 +1,122 @@
+{
+  "format": 1,
+  "id": "akai-apc-key-25-mk2",
+  "name": "APC Key 25 mk2",
+  "status": "documentation",
+  "vendor": "Akai",
+  "ports": {
+    "in": [
+      "APC Key 25 mk2"
+    ],
+    "out": [
+      "APC Key 25 mk2"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC48",
+      "id": "mixFad@f0",
+      "range": true
+    },
+    {
+      "key": "CC49",
+      "id": "mixFad@f1",
+      "range": true
+    },
+    {
+      "key": "CC50",
+      "id": "mixFad@f2",
+      "range": true
+    },
+    {
+      "key": "CC51",
+      "id": "mixFad@f3",
+      "range": true
+    },
+    {
+      "key": "CC52",
+      "id": "mixFad@f4",
+      "range": true
+    },
+    {
+      "key": "CC53",
+      "id": "mixFad@f5",
+      "range": true
+    },
+    {
+      "key": "CC54",
+      "id": "mixFad@f6",
+      "range": true
+    },
+    {
+      "key": "CC55",
+      "id": "mixFad@f7",
+      "range": true
+    },
+    {
+      "key": "Note91",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "Note93",
+      "id": "cmd:record"
+    }
+  ],
+  "grid": {
+    "rows": 5,
+    "cols": 8,
+    "channel": 7,
+    "notes": {
+      "first": 0,
+      "rowStep": 8
+    },
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 10,
+    "buttons": {
+      "scenes": [
+        "Note82",
+        "Note83",
+        "Note84",
+        "Note85",
+        "Note86"
+      ],
+      "tracks": [
+        "Note64",
+        "Note65",
+        "Note66",
+        "Note67",
+        "Note68",
+        "Note69",
+        "Note70",
+        "Note71"
+      ],
+      "shift": "Note98",
+      "stopAll": "Note81",
+      "dim": 0
+    }
+  }
+}

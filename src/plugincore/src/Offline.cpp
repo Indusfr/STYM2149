@@ -10,6 +10,7 @@
 
 #include "plugincore/Driver.h"
 #include "plugincore/Mapping.h"
+#include "ymengine/SoftLimit.h"
 
 namespace stym::plugin {
 
@@ -97,6 +98,18 @@ void OfflineRender::songStep(int d) noexcept {
     stop_ = -1;
 }
 
+void OfflineRender::songLocate(int entry, int step, int pass) noexcept {
+    if (playable_.empty()) return;
+    const auto it = std::lower_bound(playable_.begin(), playable_.end(), entry);
+    if (it == playable_.end()) return;
+    pending_ = int(it - playable_.begin());
+    driver_->engine().seqPlayFrom(0, *it);
+    driver_->engine().seqLocate(0, *it, step, pass);
+    started_ = true;
+    finished_ = false;
+    stop_ = -1;
+}
+
 void OfflineRender::setTempoScale(double scale) noexcept { driver_->setTempoScale(scale); }
 
 void OfflineRender::setVblReplay(int preset) noexcept {
@@ -127,6 +140,8 @@ void OfflineRender::restartAtLoop() noexcept {
     started_ = true;
 }
 
+bool OfflineRender::softClips() const noexcept { return softClipOn(values_); }
+
 void OfflineRender::process(const ymengine::Outputs& out, uint32_t n) {
     log_.clear();
     // midi_ is kept between chunks (12 KB not cleared at each one, optimisation review 22/11/2026, O5): each event
@@ -156,6 +171,11 @@ void OfflineRender::process(const ymengine::Outputs& out, uint32_t n) {
     }
     if (muted_) driver_->engine().setOutputMuted(true);  // (at each chunk: the driver may have a new engine)
     driver_->process(values_, std::span<const MidiEvent>(midi.data(), count), out, n, true, nullptr);
+    // The Soft Clip, last: a protection beyond −1 dBFS, as the plugin applies it after its Output.
+    if (!muted_ && softClip_ && softClipOn(values_)) {  // 16 to 64 ch only
+        ymengine::softLimit(out.left, n);
+        ymengine::softLimit(out.right, n);
+    }
     pending_ = -1;
     // The first stop of the log, kept within the chunk.
     if (stop_ < 0)
@@ -213,6 +233,23 @@ std::optional<ProjectLength> measureProject(const ParamValues& values, const Non
         const uint32_t frame = uint32_t(r.position() / kFrame);
         if (const int e = r.songEntry(); e >= 0 && size_t(e) < out.starts.size() && out.starts[size_t(e)] == kNone)
             out.starts[size_t(e)] = frame;
+        // A mark each second: the entry, its step over its repeats, the pass.
+        if (frame % 50 == 0 && frame / 50 == out.marks.size()) {
+            ProjectLength::Mark m;
+            if (r.songEntries() > 0) {
+                const ymengine::Engine::SeqStatus st = r.engine().seqStatus();
+                const auto& es = r.extras().seq.song.entries;
+                if (st.playing && st.step >= 0 && st.songPos >= 0 && size_t(st.songPos) < es.size()) {
+                    const auto& e = es[size_t(st.songPos)];
+                    const int pat = std::clamp(e.pat, 0, ymseq::kPatterns - 1);
+                    const int steps = e.kind == ymseq::SongKind::Pattern
+                                          ? std::max(1, r.extras().seq.patterns[size_t(pat)].steps)
+                                          : std::max(1, e.arg);
+                    m = {st.songPos, std::max(0, st.songRep) * steps + st.step, std::max(0, st.songPass)};
+                }
+            }
+            out.marks.push_back(m);
+        }
         if (r.advance(kFrame) == 0) break;
     }
     out.frames = uint32_t(r.position() * 50 / kRate);
@@ -220,6 +257,8 @@ std::optional<ProjectLength> measureProject(const ParamValues& values, const Non
     for (size_t i = 0; i < out.starts.size(); ++i)
         if (out.starts[i] == kNone) out.starts[i] = i > 0 ? out.starts[i - 1] : 0;
     if (const int l = r.loopEntry(); l > 0 && size_t(l) < out.starts.size()) out.loopFrame = out.starts[size_t(l)];
+    out.vblRate = intValue(values, Global::VblRate);  // the cadence it was measured at (review)
+    out.vblHz = intValue(values, Global::VblHz);
     return out;
 }
 

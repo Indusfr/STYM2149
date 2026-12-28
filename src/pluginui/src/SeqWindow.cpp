@@ -147,6 +147,9 @@ ymseq::Row laneRow(SeqLane l) noexcept {
 SeqWindow::SeqWindow(MainWindow& main) : m_(main) {
     build();
     wire();
+    // A double click on the title: the name of the clip edited (Indus, 23/12/2026 04:46).
+    titleBar().onDoubleClick = [this] { clipNamePrompt(proj().current); };
+    titleBar().setTip("Double click: the name of the clip edited, as in the Session");
     place({double(kX), double(kY), double(kW), 675});
     // The size kept from the last time: "W+H", the width and the height added.
     if (const auto size = sizePreference(m_.host_, "seqSize", '+')) {
@@ -256,15 +259,15 @@ void SeqWindow::build() {
     bpmv_.setMinChars(6);
     gate_.setRange(5, 95, 1);
     gate_.setTip("Note length as a share of the step");
-    // Button of the slider row: 16 px high at most (11 px text, margins 0 / 4 px), 22 px wide at least like the .mstrip
-    // buttons of the Mixer.
+    // Button of the slider row: 16 px high at most (11 px text, margins 1 / 4 px: a little thicker, Indus, 23/12/2026
+    // 10:02), 22 px wide at least like the .mstrip buttons of the Mixer.
     gateAll_.setPx(11);
-    gateAll_.setPadding(0, 4);
+    gateAll_.setPadding(1, 4);
     gateAll_.setMinWidth(22);
     gateAll_.setTip("One gate for all tracks: the Gate slider then sets it");
-    tap_.setPx(11);
-    tap_.setPadding(0, 4);
-    tap_.setMinWidth(22);
+    // Tap in the transport row, right of the metronome, as big as its buttons (Indus, 23/12/2026 10:00, « le
+    // bouton "Tap" est trop petit pour être utilisable »).
+    tap_.setMinWidth(38);
     tap_.setTip("Tap tempo: click on the beat, the tempo follows the last taps");
     gatev_.setMask("99");
     gatev_.setMinChars(2);
@@ -322,13 +325,13 @@ void SeqWindow::build() {
     // box.
     for (auto [l, b] : std::initializer_list<std::pair<SwitchLabel*, Button*>>{
              {&labKeys_, &keysBtn_}, {&labSnap_, &scaleSnap_}, {&labGhost_, &ghost_}, {&labOver_, &over_},
-             {&labLaunch_, &launch_}, {&labToolbar_, &toolbarBtn_}}) {
+             {&labLaunch_, &launch_}, {&labToolbar_, &toolbarBtn_}, {&labStep_, &stepRec_}}) {
         add(*l);
         b->setCheckLook(true);
         l->bind(*b);
     }
     launch_.setTip("Launch: the MIDI keys and pads C2 to G2 pick the patterns 1 to 8, G#2 to B2 the banks A to D "
-                   "(Options > Launch keys: white and black keys), instead of playing\nMIDI learn can switch it from a button of the controller");
+                   "(Settings > Controllers > Launch keys: white and black keys), instead of playing\nMIDI learn can switch it from a button of the controller");
     add(labTrack_);
     add(trackSel_);
     trackSel_.setRaw(true);  // a name the user gives, or the chip's
@@ -470,6 +473,7 @@ void SeqWindow::wire() {
     };
     // Tempo, gate and swing: host parameters; bindSlider frames the slider's drag as one host gesture.
     m_.bindSlider(bpm_, [this](double v) { setTempo(v); });
+    bpm_.arrowTo = [this](double v, int dir) { return tempoArrow(v, dir); };
     bpmv_.onCommit = [this](const std::string& t) {
         const auto v = sliderValue(bpm_, t, 0.01);
         if (!v) return false;
@@ -1462,6 +1466,20 @@ bool SeqWindow::ticksRun() const {
            clock != ymengine::SeqClock::Host;
 }
 
+double SeqWindow::tempoArrow(double bpm, int dir) const {
+    const double lo = bpm_.min(), hi = bpm_.max();
+    if (!ticksRun()) return std::clamp(dir > 0 ? std::floor(bpm + 1e-6) + 1 : std::ceil(bpm - 1e-6) - 1, lo, hi);
+    // The first tempo past this one that the ticks play, by hundredths of a BPM (other ticks may play the same tempo:
+    // speed 5 on 5 frames of 6 is 125 BPM as speed 6).
+    const ymengine::GlobalParams& g = st().global;
+    const double vblHz = 1000 / m_.msPerTick() / g.framesRatio();
+    for (double b = bpm + dir * 0.01; b >= lo - 1e-9 && b <= hi + 1e-9; b += dir * 0.01) {
+        const ymseq::TicksTempo t = ymseq::ticksForBpm(vblHz, b, resolution());
+        if (dir * (t.bpm - bpm) > 0.005) return std::clamp(t.bpm, lo, hi);
+    }
+    return bpm;
+}
+
 void SeqWindow::setTempo(double bpm) {
     if (!ticksRun()) {
         m_.set(Global::FreeTempo, float(bpm));
@@ -1666,12 +1684,17 @@ UndoEntry SeqWindow::patternEntry(int idx) const {
     UndoEntry e;
     e.kind = UndoEntry::Kind::Pattern;
     e.index = idx;
-    if (proj().used.test(size_t(idx)))
+    e.existed = proj().used.test(size_t(idx));
+    if (e.existed)
         e.pattern = proj().patterns[size_t(idx)];
     else
         e.pattern.steps = steps();  // emptyPattern
     for (int t = 0; t < ymseq::kTracks; ++t)
         if (proj().session.noCurves.contains(ymseq::Project::SessionState::cellKey(t, idx))) e.noCurves.set(size_t(t));
+    for (int t = 0; t < ymseq::kTracks; ++t)  // the names of its clips
+        if (const auto it = proj().session.names.find(ymseq::Project::SessionState::cellKey(t, idx));
+            it != proj().session.names.end())
+            e.names[t] = it->second;
     return e;
 }
 
@@ -1789,6 +1812,13 @@ bool SeqWindow::setStepSend(int p, int t, int s, int v, bool undo) {
 void SeqWindow::pushUndoFor(int idx) { ses().undo.push(patternEntry(idx)); }
 void SeqWindow::pushUndo() { pushUndoFor(proj().current); }
 
+int SeqWindow::dropStep(gemui::Point p) const {
+    const SeqGrid::Hit h = grid_.hitAt(p);
+    if (h.col < 0 || !(h.cell() || h.kind == SeqGrid::Hit::Kind::Step)) return -1;
+    const int s = absCol(h.col);
+    return s < proj().cur().steps ? s : -1;
+}
+
 // Each kind of step is compared with the current state of what it describes: patterns and Song here, the rest by
 // MainWindow.
 UndoEntry SeqWindow::entryLike(const UndoEntry& e) const {
@@ -1832,20 +1862,37 @@ void SeqWindow::applyUndo(const UndoEntry& e) {
     // then play instead of its next entry (as ArrangeWindow::selectItem, 68).
     const bool other = idx != proj().current && !(playing_ && st().global.songMode), play = playing_;
     bool changed = false;
+    // A pattern that did not exist before the step goes again, its name with it (Indus, 23/12/2026 04:15:
+    // « Quand on duplique un pattern et qu'on fait undo [...] le nom du nouveau pattern reste »); the current one, if it
+    // was that one, the nearest pattern before it (after it when none).
+    int back = -1;
     edit([&](plugin::NonParamState& s) {
         s.seq.patterns[size_t(idx)] = p;
-        s.seq.used.set(size_t(idx));
+        s.seq.used.set(size_t(idx), e.existed);
+        if (!e.existed && (s.seq.current == idx || s.seq.pending == idx)) {
+            for (int k = idx - 1; k >= 0 && back < 0; --k)
+                if (s.seq.used.test(size_t(k))) back = k;
+            for (int k = idx + 1; k < ymseq::kPatterns && back < 0; ++k)
+                if (s.seq.used.test(size_t(k))) back = k;
+            if (back >= 0) {
+                if (s.seq.pending == idx) s.seq.pending = -1;
+                s.seq.viewBank = back / ymseq::kBankSize;
+                changed = s.seq.select(back, play);
+            }
+        }
         for (int t = 0; t < ymseq::kTracks; ++t) {  // the cells' « Play the curves »
             const int key = ymseq::Project::SessionState::cellKey(t, idx);
             if (e.noCurves.test(size_t(t))) s.seq.session.noCurves.insert(key);
             else s.seq.session.noCurves.erase(key);
+            if (const auto it = e.names.find(t); it != e.names.end()) s.seq.session.names[key] = it->second;
+            else s.seq.session.names.erase(key);
         }
-        if (other) {
+        if (other && e.existed) {
             s.seq.viewBank = idx / ymseq::kBankSize;
             changed = s.seq.select(idx, play);
         }
     });
-    if (changed) m_.host_.seqCommand(Host::SeqCommand::Select, idx);
+    if (changed) m_.host_.seqCommand(Host::SeqCommand::Select, back >= 0 ? back : idx);
     refresh();
 }
 
@@ -1868,6 +1915,15 @@ void SeqWindow::show() {
 }
 
 void SeqWindow::layout() {
+    if (!relayout_) overCrowded_ = keysCrowded_ = false;
+    // Laid out again from the start (rows given back, the overview or the keys hidden, the window moved): the
+    // crowded parts kept.
+    const auto again = [this] {
+        const bool was = relayout_;
+        relayout_ = true;
+        layout();
+        relayout_ = was;
+    };
     // The width asked, within the desktop; the window moved left first.
     const gemui::Desktop& desk = m_.desktop();
     // The order column: the window wider by it, the grid's columns kept.
@@ -1906,7 +1962,7 @@ void SeqWindow::layout() {
     // Follow as wide as the longest of its three modes, so the row does not move when the mode changes.
     follow_.setMinWidth(0);
     follow_.setMinWidth(std::max({follow_.widthFor("Centered"), follow_.widthFor("Paged"), follow_.widthFor("No follow")}));
-    std::vector<FlexItem> r1 = {{nullptr, toolsW, 29}, spacer(14), btn(stepRec_), btn(clear_), spacer(0, true),
+    std::vector<FlexItem> r1 = {{nullptr, toolsW, 29}, spacer(14), lab(labStep_), btn(stepRec_), btn(clear_), spacer(0, true),
                                 btn(euclid_), btn(rotL_, 14), btn(rotR_), btn(trDn_, 14), btn(trUp_),
                                 btn(trOctDn_, 14), btn(trOctUp_), spacer(0, true), btn(follow_), btn(plen_),
                                 btn(song_), lab(labKeys_, 14), btn(keysBtn_)};  // Keys in place of Tracker
@@ -1961,28 +2017,23 @@ void SeqWindow::layout() {
     // BPM keeps the width of the prototype's "Tempo": the row does not move.
     FlexItem bpmLab = lab(labBpm_);
     bpmLab.width = std::max(bpmLab.width, gemui::Font::width("Tempo", labBpm_.px()));
-    // Tap after the tempo's value, laid out as the All button of the gate.
-    std::vector<FlexItem> r3 = {bpmLab, {&bpm_, 0, 16}, {&bpmv_, bpmv_.naturalWidth(), 16}, btn(tap_),
-                                lab(labGate_),  {&gate_, 0, 16}, {nullptr, gw, 16},
+    // Tap in the transport row.
+    std::vector<FlexItem> r3 = {bpmLab, {&bpm_, 0, 16}, {&bpmv_, bpmv_.naturalWidth(), 16},
+                                lab(labGate_, 14),  {&gate_, 0, 16}, {nullptr, gw, 16},
                                 lab(labSwing_), {&swing_, 0, 16}, {nullptr, sw, 16},
                                 lab(labToolbar_, 14),
                                 {&toolbarBtn_, toolbarBtn_.naturalWidth(), 16}};  // at the end, row kept 16 px
-    r3[1].grow = r3[5].grow = r3[8].grow = 1;
+    r3[1].grow = r3[4].grow = r3[7].grow = 1;
     y += flexRow(x, y, w, r3) + 6;
-    {
-        const gemui::Box t = r3[3].box;
-        const double th = tap_.naturalHeight();
-        tap_.setBox({t.x, r3[2].box.y + std::floor((16 - th) / 2), t.w, th});
-    }
-    gatev_.setBox({r3[6].box.x, r3[6].box.y, gatev_.naturalWidth(), 16});
-    gatePct_.setBox({r3[6].box.x + gatev_.naturalWidth(), r3[6].box.y, gatePct_.naturalWidth(), 16});
-    swingv_.setBox({r3[9].box.x, r3[9].box.y, swingv_.naturalWidth(), 16});
-    swingPct_.setBox({r3[9].box.x + swingv_.naturalWidth(), r3[9].box.y, swingPct_.naturalWidth(), 16});
+    gatev_.setBox({r3[5].box.x, r3[5].box.y, gatev_.naturalWidth(), 16});
+    gatePct_.setBox({r3[5].box.x + gatev_.naturalWidth(), r3[5].box.y, gatePct_.naturalWidth(), 16});
+    swingv_.setBox({r3[8].box.x, r3[8].box.y, swingv_.naturalWidth(), 16});
+    swingPct_.setBox({r3[8].box.x + swingv_.naturalWidth(), r3[8].box.y, swingPct_.naturalWidth(), 16});
     // All button of the global gate, after the Gate label: it takes its space from the Gate slider alone, the
     // Tempo and Swing sliders keep the prototype's.
     {
-        const gemui::Box g = r3[5].box;
-        const double bw = gateAll_.naturalWidth(), bh = gateAll_.naturalHeight();
+        const gemui::Box g = r3[4].box;
+        const double bw = gateAll_.naturalWidth(), bh = std::min(16.0, double(gateAll_.naturalHeight()));  // the row's 16 px
         gateAll_.setBox({g.x, g.y + std::floor((g.h - bh) / 2), bw, bh});
         gate_.setBox({g.x + bw + 8, g.y, std::max(16.0, g.w - bw - 8), g.h});
     }
@@ -2047,13 +2098,14 @@ void SeqWindow::layout() {
 
     // Overview (#overRow, margin-top 6). No legend under it or under the grid (the overview kept its line alone
     // from the twelfth DAW test, item 151).
-    overMap_.setVisible(ses().overview);
-    if (ses().overview) {
+    const bool overShown = ses().overview && !overCrowded_;
+    overMap_.setVisible(overShown);
+    if (overShown) {
         overMap_.setBox({x, y + 6, gridW, double(SeqOverview::kCanvasH + 4)});  // the grid's width
         y += 6 + SeqOverview::kCanvasH + 4;
     }
     // The keyboard or the pads under it all.
-    if (const int kh = keys_.place(int(x), int(y + 8), int(w), keysShown(), W - int(kW))) {
+    if (const int kh = keys_.place(int(x), int(y + 8), int(w), keysShown() && !keysCrowded_, W - int(kW))) {
         keys_.sync();
         y += 8 + kh;
     }
@@ -2068,15 +2120,40 @@ void SeqWindow::layout() {
     {
         const int room = int(std::floor(desk.height() - desk.workTop() - natural));
         int px = extraH_;
-        if (grid_.extraUsedFor(px) > room) px = std::max(0, room);
-        while (px > 0 && grid_.extraUsedFor(px) > room) px -= SeqGrid::kNoteH + SeqGrid::kGap;
-        px = std::max(0, px);
+        // Below 0 on a desktop too low for the note rows at least and what is under them (Indus, 24/12/2026
+        // 07:45-07:51, zoomed 125 % to 200 %, full, the keyboard drawn over the bottom scroll bar): fewer note
+        // rows, down to SeqGrid::kMinRows.
+        constexpr int step = SeqGrid::kNoteH + SeqGrid::kGap, least = -SeqGrid::kMaxRows * step;
+        if (grid_.extraUsedFor(px) > room) px = std::min(px, room);
+        while (px > least && grid_.extraUsedFor(px) > room) px -= step;
+        px = std::max(least, px);
         if (px != grid_.extraHeight()) {
             grid_.setExtraHeight(px);
             grid_.refresh();
-            return layout();
+            return again();
+        }
+        // Still too low at the fewest rows (Indus, 24/12/2026 08:40, zoomed 175 % and 200 %): the overview hidden,
+        // then the keys, their buttons greyed out with the reason.
+        if (grid_.extraUsedFor(px) > room) {
+            if (ses().overview && !overCrowded_) {
+                overCrowded_ = true;
+                return again();
+            }
+            if (keysShown() && !keysCrowded_) {
+                keysCrowded_ = true;
+                return again();
+            }
         }
     }
+    over_.setEnabled(!overCrowded_);
+    over_.setTip(overCrowded_ ? "Overview strip: hidden while the window has no room for it under the note rows (a high "
+                                "zoom or a low screen)"
+                              : "Overview strip: one line per channel; in Song mode, the next patterns (right click: the "
+                                "whole Song)");
+    keysBtn_.setEnabled(!keysCrowded_);
+    keysBtn_.setTip(keysCrowded_ ? "Keys: hidden while the window has no room for them under the note rows (a high zoom "
+                                   "or a low screen)"
+                                 : "Keys: the keyboard, or the pads of a percussion track, under the window");
     // Item 6 (Indus, 25/11/2026 09:12): from a melodic track (YM, DMA) to a percussion one (Digidrum,
     // Chipdrum) and back, the window takes the height of what it shows: the height added for the note rows, which
     // a percussion track does not have, no longer stays as an empty band under its content; it comes back with the
@@ -2088,7 +2165,7 @@ void SeqWindow::layout() {
     const double top = std::max(double(desk.workTop()), std::min(oy, double(desk.height()) - h));
     if (h > box().h + 0.01 && top < oy) {
         place({ox, top, double(W), h});
-        return layout();
+        return again();
     }
     if (std::abs(h - box().h) > 0.01 || std::abs(W - box().w) > 0.01 || std::abs(ox - box().x) > 0.01) {
         setBox({ox, oy, double(W), h});
@@ -2178,8 +2255,13 @@ void SeqWindow::refresh() {
     s.curRow = std::clamp(s.curRow, drum() ? SeqGrid::kRows - 8 : 0, drum() ? SeqGrid::kRows - 1 : topRow());
     if (!isOpen()) return;
     // In Session, the clip edited (P1): « Clip A3 - Bass ».
-    setTitle(sessionMode() ? "PIANO ROLL - " + clipTitle() + " [" + fxName(cur()) + "]"
-                           : "PIANO ROLL - " + m_.trackName(cur()) + " [" + fxName(cur()) + "]");
+    // The project's title first.
+    // A clip with a name (Indus, 23/12/2026 04:46): « Piano Roll - Lead Intro » in either mode.
+    const std::string clipName = m_.sessionWindow().nameOf(cur(), proj().current);
+    setTitle(m_.projectTitled("PIANO ROLL",
+                              " - " + (sessionMode() || !clipName.empty() ? clipTitle() : m_.trackName(cur())) + " [" +
+                                  fxName(cur()) + "]",
+                              bounds().w));
     trackSel_.setText(fitName(trackSel_, m_.trackName(cur()), trackSel_.bounds().w));  // as laid out
     m_.showInstrumentNumber(insNum_, cur());
     refreshClipButtons();
@@ -2233,6 +2315,7 @@ void SeqWindow::refreshControls() {
     bpm_.setEnabled(!shown.locked);
     tap_.setEnabled(!shown.locked);
     bpmv_.setDim(shown.locked);
+    labBpm_.setDim(shown.locked);  // the label greyed with its slider (Indus, 22/12/2026 04:51)
     // MIDI clock: measured tempo ("ext"), like the prototype; Host sync: tempo of the host.
     if (!bpmv_.editing()) bpmv_.setText(shown.prefix + fmt2(shown.bpm));
     const bool gateAll = m_.iv(Global::GateAll) != 0;
@@ -2244,6 +2327,8 @@ void SeqWindow::refreshControls() {
     if (!keep(swing_)) swing_.setValue(swing);
     swing_.setEnabled(!ticksRun);
     swingv_.setDim(ticksRun);
+    labSwing_.setDim(ticksRun);
+    swingPct_.setDim(ticksRun);
     if (!swingv_.editing()) swingv_.setText(std::to_string(swing));  // without "%"
 
     // Scale (refreshScale, refreshScaleEnable).
@@ -2324,7 +2409,7 @@ void SeqWindow::refreshControls() {
     toolbarBtn_.setOn(toolbarShown());
     if (toolbarShown()) toolbar_.refresh();
     over_.setOn(s.overview);
-    for (SwitchLabel* l : {&labKeys_, &labSnap_, &labGhost_, &labOver_}) l->follow();
+    for (SwitchLabel* l : {&labKeys_, &labSnap_, &labGhost_, &labOver_, &labStep_}) l->follow();
 
     // Transposition of the view (not applicable to a drum track) and scrolling.
     tr_.setEnabled(!dr);
@@ -2403,11 +2488,7 @@ void SeqWindow::refreshPatterns() {
     const int first = p.viewBank / ymseq::kBankGroup * ymseq::kBankGroup;
     // The small square of an occupied pattern, and of a bank holding one (Indus, 08/12/2026 04:36).
     const auto occupied = [&p](int idx) {
-        if (idx < 0 || idx >= ymseq::kPatterns || !p.used.test(size_t(idx))) return false;
-        const ymseq::Pattern& pt = p.patterns[size_t(idx)];
-        for (const ymseq::LanePtr& l : pt.lanes)  // the shared empty track skipped without a comparison
-            if (l && l != ymseq::emptyLane() && !l->empty()) return true;
-        return std::any_of(pt.bpm.begin(), pt.bpm.end(), [](uint8_t v) { return v != 0; });
+        return idx >= 0 && idx < ymseq::kPatterns && p.used.test(size_t(idx)) && p.patterns[size_t(idx)].occupied();
     };
     for (int i = 0; i < ymseq::kBankGroup; ++i) {
         const int b = first + i;
@@ -2654,6 +2735,8 @@ void SeqWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
     // which is no longer its pattern (P2); the clip's own step takes its place (R-1.3).
     patStep_ = playing_ && s.step >= 0 ? (sess && stEff >= 0 ? stEff : s.step) : -1;
     trackStep_ = stEff;  // set before the view scrolls, which rebuilds the grid's columns
+    if (playing_) tracksStep_ = s.trackStep;
+    else tracksStep_.fill(-1);
     const double fracBefore = playFrac_;
     playFrac_ = patStep_ >= 0 ? s.stepFrac : 0;  // for smooth scrolling
     // In Session or out of it: the title, the clip's buttons and the brackets of the loop; the Tracker's
@@ -2668,7 +2751,28 @@ void SeqWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
     // when playback stops, without the page moving.
     const std::array<int, 3> ahead{pagedAhead() ? 1 : 0, songPos_, songRep_};
     const bool aheadMoved = ahead != aheadKey_ && (ahead[0] != 0 || aheadKey_[0] != 0);
+    // The next entry or repeat shown whole on the page (Indus, 11/12/2026 19:54): the page stays, the playhead
+    // going on into it; otherwise the page starts again with the pattern played.
+    if (aheadMoved) {
+        const auto& pats = proj().patterns;
+        const auto len = [&](int p) { return p >= 0 && p < int(pats.size()) ? std::max(1, pats[size_t(p)].steps) : 0; };
+        const bool next = ahead[0] && aheadKey_[0] &&
+                          ((songPos_ == aheadKey_[1] && songRep_ == aheadKey_[2] + 1) ||
+                           (songPos_ == aheadKey_[1] + 1 && songRep_ == 0));
+        const int at = len(aheadPat_) - ses().viewStart;  // the column where the pattern played now starts
+        if (next && len(aheadPat_) > 0 && len(lastPat_) > 0 && at > 0 && at + len(lastPat_) <= grid_.cols()) {
+            pageLead_ = at;
+            ses().viewStart = -at;
+        } else {
+            pageLead_ = 0;
+            // Paged left (Follow or the Song mode off while playing): a page begun before step 1 comes back to it
+            // (review of 11/12/2026, N1).
+            if (ahead[0] || ses().viewStart < 0) ses().viewStart = 0;
+        }
+        if (isOpen()) refreshControls();
+    }
     aheadKey_ = ahead;
+    aheadPat_ = lastPat_;
     if (!isOpen()) return;
     if (aheadMoved) grid_.refresh();
     if (fixedPlayhead() && patStep_ >= 0 && int(fracBefore * 64) != int(playFrac_ * 64)) {
@@ -2679,10 +2783,15 @@ void SeqWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
     if (stEff >= 0) {
         if (fixedPlayhead()) {
             setViewStart(stEff - grid_.cols() / 2);  // the grid scrolls under the playhead
-        } else if (ses().follow && steps() > 16) {  // the view follows playback
-            const int page = stEff / grid_.cols() * grid_.cols();
-            const int want = std::clamp(page, 0, viewRange().second);
-            if (want != ses().viewStart) setViewStart(want);
+        } else if (ses().follow && (steps() > 16 || pagedAhead())) {  // the view follows playback
+            const int v = ses().viewStart;
+            // A page begun on an earlier pattern stays while the playhead is on it.
+            if (!(pagedAhead() && v < 0 && stEff >= v && stEff < v + grid_.cols())) {
+                pageLead_ = 0;
+                const int page = stEff / grid_.cols() * grid_.cols();
+                const int want = std::clamp(page, 0, viewRange().second);
+                if (want != ses().viewStart) setViewStart(want);
+            }
         }
         grid_.markStep(stEff);
     } else {
@@ -2690,6 +2799,7 @@ void SeqWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
     }
     if (was != playing_) {
         refreshTransport();
+        if (!playing_) pageLead_ = 0;
         if (!playing_) setViewStart(ses().viewStart);  // stopped: the view back inside the pattern
     }
     if (m_.seqClock() != ymengine::SeqClock::Internal) refreshControls();
@@ -2743,14 +2853,20 @@ SeqWindow::SongSides SeqWindow::songSides() const {
 }
 
 bool SeqWindow::pagedAhead() const {
-    return playing_ && ses().follow && !fixedPlayhead() && st().global.songMode && !sessionMode();
+    // The Session window open while the Song plays is not the Session playing (Indus, 12/12/2026 04:06, « Le
+    // piano roll fonctionne avec l'ancien mode d'affichage paged quand la fenêtre Session est ouverte »).
+    return playing_ && ses().follow && !fixedPlayhead() && st().global.songMode && !sessionOn_;
 }
 SeqWindow::SongSides SeqWindow::viewSides() const {
     if (fixedPlayhead()) return songSides();
     if (!pagedAhead()) return {};
     SongSides r = songSides();
     r.prev = -1;
-    r.before.clear();
+    // Only the patterns played before it on the same page.
+    int lead = 0;
+    size_t keep = 0;
+    while (keep < r.before.size() && lead < pageLead_) lead += std::max(1, r.before[keep++].steps);
+    r.before.resize(keep);
     return r;
 }
 
@@ -2758,16 +2874,36 @@ SeqWindow::SongSides SeqWindow::viewSides() const {
 bool SeqWindow::fixedPlayhead() const {
     return playing_ && ses().follow && m_.host_.preference("seqPlayhead", "moving") == "fixed";
 }
+bool SeqWindow::pagedPlayhead() const {
+    return playing_ && ses().follow && m_.host_.preference("seqPlayhead", "moving") != "fixed";
+}
 
 // Without a fixed playhead the view stays inside the pattern; with it, half a grid of empty columns on each side.
 std::pair<int, int> SeqWindow::viewRange() const {
     const int normal = std::max(0, steps() - grid_.cols());
     // Paged in a Song: whole pages, the last one going on into the patterns that follow.
-    if (pagedAhead()) return {0, std::max(normal, (std::max(1, steps()) - 1) / std::max(1, grid_.cols()) * grid_.cols())};
+    if (pagedAhead())
+        return {-pageLead_, std::max(normal, (std::max(1, steps()) - 1) / std::max(1, grid_.cols()) * grid_.cols())};
     if (!fixedPlayhead()) return {0, normal};
     // A track with a length of its own longer than the pattern: its last step centred too.
     const int half = grid_.cols() / 2;
     return {-half, std::max(normal, std::max(steps(), length()) - 1 - half)};
+}
+
+// The frame of a grid controller moved by its arrows: the steps scrolled to show it whole (not while Centered
+// follows the playback, where they move by themselves), the notes too (not on a percussion track, nor with Fold).
+void SeqWindow::showCtrlFrame() {
+    const SessionWindow::SeqFrame& f = m_.sessionWindow().seqFrame();
+    if (!f.pianoRoll || !isOpen()) return;
+    const int start = ses().viewStart, n = grid_.cols();
+    if (!(fixedPlayhead() && playing_)) {
+        if (f.col0 < start || f.cols > n) setViewStart(f.col0);
+        else if (f.col0 + f.cols > start + n) setViewStart(f.col0 + f.cols - n);
+    }
+    if (drum() || fold() != 0) return;
+    const int lo = viewSemi(), rowsShown = grid_.noteRows(), base = ses().viewAbsBase;
+    if (f.row0 < lo || f.rows > rowsShown) setViewBase(base + f.row0 - lo);
+    else if (f.row0 + f.rows > lo + rowsShown) setViewBase(base + f.row0 + f.rows - lo - rowsShown);
 }
 
 void SeqWindow::setViewStart(int start) {
@@ -2847,6 +2983,20 @@ void SeqWindow::transportStart() {
     refreshTransport();
 }
 
+// The Sequencer's Start (Indus, 16/12/2026 04:48, « quand Session est ouverte et a été utilisée, un clic sur
+// le bouton "rejouer depuis le début" ne rejoue que depuis le début du pattern et non le début du morceau »): the Song
+// from its first entry, in Song mode, whatever the Session played.
+void SeqWindow::restartSong() {
+    if (m_.seqClock() == ymengine::SeqClock::Host) return;
+    if (playing_) m_.host_.seqCommand(Host::SeqCommand::Stop);
+    if (!m_.extras_.global.songMode) edit([](plugin::NonParamState& s) { s.global.songMode = true; });
+    m_.host_.seqCommand(Host::SeqCommand::Play, 0, 1);
+    playing_ = true;
+    paused_ = false;
+    refreshTransport();
+    m_.syncWindowButtons();
+}
+
 std::string SeqWindow::viewSpan() const {
     const EditorSession& s = ses();
     return std::to_string(std::max(0, s.viewStart) + 1) + "-" + std::to_string(std::min(steps(), s.viewStart + grid_.cols()));
@@ -2874,9 +3024,22 @@ void SeqWindow::toggleRecord() {
     ses().record = !ses().record;
     // Arming the recording starts playback, after the bars of count-in of the settings (the internal clock:
     // MIDI clock and Host sync start from outside).
-    if (ses().record && !playing_) togglePlay(std::clamp(std::atoi(m_.host_.preference("countIn", "0").c_str()), 0, 2));
+    // Wait for input (the Fire's Shift + PLAY, F-C4): playback starts with the first note played.
+    if (ses().record && !playing_ && m_.host_.preference("recWait", "0") != "1")
+        togglePlay(std::clamp(std::atoi(m_.host_.preference("countIn", "0").c_str()), 0, 2));
     refreshTransport();
 }
+
+// The first note played while Rec waits for it (F-C4): playback starts, without count-in.
+void SeqWindow::noteForRec() {
+    if (ses().record && !playing_ && m_.host_.preference("recWait", "0") == "1") togglePlay(0);
+}
+
+void SeqWindow::toggleSnap() {
+    if (scaleSnap_.onClick) scaleSnap_.onClick();
+}
+
+bool SeqWindow::snapOn() const { return scale() > 0 && ses().snap; }
 
 void SeqWindow::toggleLoop() {
     edit([](plugin::NonParamState& s) { s.global.loop = !s.global.loop; });
@@ -2944,6 +3107,37 @@ void SeqWindow::stepPattern(int by) {
     edit([idx](plugin::NonParamState& s) { s.seq.viewBank = idx / ymseq::kBankSize; });
     selectPattern(idx);
     refreshPatterns();
+}
+
+// The first empty pattern after the current one (the Fire's ALT + PATTERN ▼, F-C1), its bank shown.
+// The current pattern copied into the first empty pattern after it, which becomes current: FL Studio's Clone pattern
+// (the FLkey's Shift + Preset down). One undo step.
+void SeqWindow::clonePattern() {
+    if (!proj().used[size_t(proj().current)]) return;  // an empty pattern: nothing to clone
+    for (int k = 1; k < ymseq::kPatterns; ++k) {
+        const int idx = (proj().current + k) % ymseq::kPatterns;
+        if (proj().used[size_t(idx)]) continue;
+        const ymseq::Pattern p = proj().patterns[size_t(proj().current)];  // read as it is (review, O3)
+        pushUndoFor(idx);
+        edit([&](plugin::NonParamState& s) {
+            s.seq.pastePattern(idx, p);
+            s.seq.viewBank = idx / ymseq::kBankSize;
+        });
+        selectPattern(idx);
+        refreshPatterns();
+        return;
+    }
+}
+
+void SeqWindow::pickEmptyPattern() {
+    for (int k = 1; k < ymseq::kPatterns; ++k) {
+        const int idx = (proj().current + k) % ymseq::kPatterns;
+        if (proj().used[size_t(idx)]) continue;
+        edit([idx](plugin::NonParamState& s) { s.seq.viewBank = idx / ymseq::kBankSize; });
+        selectPattern(idx);
+        refreshPatterns();
+        return;
+    }
 }
 
 bool SeqWindow::shortcutKey(const gemui::KeyEvent& e) {
@@ -3393,7 +3587,29 @@ void SeqWindow::patternMenu(int slot) {
         });
     items.push_back(MenuItem::separatorItem());
     patternLookItems(idx, items);
+    MenuItem clip;  // the clip of the current track in it
+    clip.label = "Clip name...";
+    clip.tip = "The name of this pattern's clip on the current track, as in the Session: in this window's title, the "
+               "Session's cell and the Sequencer's block";
+    clip.disabled = !proj().used.test(size_t(idx));
+    clip.why = "This pattern is not created yet";
+    clip.pick = [this, idx] { clipNamePrompt(idx); };
+    items.push_back(std::move(clip));
     popup(pats_[size_t(slot)], std::move(items), -1);
+}
+
+// The clip's name (Indus, 23/12/2026 04:46): the Session's, one undo step of its pattern.
+void SeqWindow::clipNamePrompt(int idx) {
+    if (idx < 0 || idx >= ymseq::kPatterns || !proj().used.test(size_t(idx))) return;
+    const int t = cur();
+    gemui::Alert::Spec spec;
+    spec.lines = {{"Name of this clip (blank = none):"}};
+    spec.promptButtons();
+    spec.inputText = m_.sessionWindow().nameOf(t, idx);
+    spec.inputChars = ymseq::Project::kClipNameMax;
+    gemui::Alert::open(desk(), std::move(spec), [this, t, idx](int button, const std::string& text) {
+        if (button == gemui::Alert::kPromptOk) m_.sessionWindow().setName(t, idx, text);
+    });
 }
 
 void SeqWindow::patternLookItems(int idx, std::vector<MenuItem>& items) {
@@ -3779,7 +3995,7 @@ void SeqWindow::setNoteLen(int s, int n) {
 
 bool SeqWindow::stepRecord(int note, int velocity) {
     // Writing at the cursor, then advance (step entry, window open).
-    if (!ses().stepRec || !isOpen()) return false;
+    if (!ses().stepRec || !isOpen() || m_.noteTo_ == 3) return false;  // a keyboard of another window
     if (m_.iv(Global::Velocity) == 2) velocity = 127;  // Velocity Off: VOL stays 15
     armChan();
     pushUndo();
@@ -3808,7 +4024,10 @@ void SeqWindow::recordNote(int note, int velocity) {
     if (m_.iv(Global::Velocity) == 2) velocity = 127;  // Velocity Off: VOL stays 15
     // Step entry first; otherwise, while playing with Rec armed, the note is written at the played step.
     if (!tracker && stepRecord(note, velocity)) return;
-    if (!(ses().record || hostRec_) || !playing_ || recStep_ < 0) return;  // Capture host
+    if (!(ses().record || hostRec_) || !playing_ || recStep_ < 0) {  // Capture host
+        if (!tracker && !ses().record && !hostRec_) captureNote(note, velocity);  // kept for Capture
+        return;
+    }
     armChan();
     pushUndo();
     const int s = recStep_, t = cur(), p = proj().current;
@@ -3880,6 +4099,7 @@ void SeqWindow::recordNote(int note, int velocity) {
 // Key released while recording: the note it wrote keeps the time it was held.
 void SeqWindow::recordRelease(int note) {
     m_.tracker_.recordRelease(note);  // the end of a chord typed in the Tracker
+    captureRelease(note);
     // Length: the time held, rounded to the nearest step, one at least.
     for (RecNote& r : recNotes_) {
         if (!r.held || r.note != note) continue;
@@ -3919,6 +4139,94 @@ void SeqWindow::recordHold() {
         recordLength(r, int(recAbs_ - r.abs) + 1);  // up to the played step
     }
     std::erase_if(recNotes_, [&](const RecNote& r) { return !on || (!r.held && r.abs != recAbs_); });
+}
+
+// ------------------------------------------------------------------------------------------- capture
+
+// Indus, 12/12/2026 23:06 (lot 3, P11): the notes played without Rec, kept to be written afterwards, as Live's Capture
+// MIDI. Playing: those of the current track's last loop (its length in steps), at the step played; stopped: the last
+// 64, a step apart (those within 50 ms of each other a chord).
+void SeqWindow::captureNote(int note, int velocity) {
+    CapNote c;
+    c.note = note;
+    c.velocity = velocity;
+    c.track = cur();
+    c.pattern = proj().current;
+    c.step = playing_ ? recStep_ : -1;
+    c.abs = playing_ ? recAbs_ : -1;
+    c.ms = m_.nowMs_;
+    // Another track, pattern, or playing where it was stopped (or the reverse): the notes kept before are dropped.
+    if (!capNotes_.empty()) {
+        const CapNote& b = capNotes_.back();
+        if (b.track != c.track || b.pattern != c.pattern || (b.step < 0) != (c.step < 0)) capNotes_.clear();
+    }
+    if (c.step >= 0) {
+        const int64_t loop = std::max(1, length());
+        std::erase_if(capNotes_, [&](const CapNote& o) { return o.abs < c.abs - loop + 1; });
+    } else if (capNotes_.size() >= 64) {
+        capNotes_.erase(capNotes_.begin());
+    }
+    capNotes_.push_back(c);
+}
+
+void SeqWindow::captureRelease(int note) {
+    for (CapNote& c : capNotes_)
+        if (c.note == note && c.len < 0)
+            c.len = c.step >= 0 ? int(std::max<int64_t>(1, recAbs_ - c.abs)) : 1;
+}
+
+bool SeqWindow::capture() {
+    std::vector<CapNote> notes;
+    for (const CapNote& c : capNotes_)
+        if (c.track == cur() && c.pattern == proj().current) notes.push_back(c);
+    if (notes.empty()) return false;
+    // Stopped: a step each, from the first step; the notes played within 50 ms of the one before on its step.
+    if (notes.front().step < 0) {
+        int s = -1;
+        double at = -1e9;
+        for (CapNote& c : notes) {
+            if (c.ms - at > 50) ++s;
+            at = c.ms;
+            c.step = s % std::max(1, length());
+            c.len = 1;
+        }
+    }
+    armChan();
+    pushUndo();
+    const bool hit = drum();
+    const int len = std::max(1, length());
+    editLane([&](ymseq::LaneEditor& ed, ymseq::Lane& l) {
+        std::vector<int> used;  // the steps written by this capture: a second note there joins as a chord voice
+        for (const CapNote& c : notes) {
+            const int s = std::clamp(c.step, 0, len - 1);
+            if (!hit && std::find(used.begin(), used.end(), s) != used.end()) {
+                ed.recordVoiceAt(s, c.note);
+                continue;
+            }
+            ed.recordAt(s, c.note, m_.iv(Global::Velocity) == 2 ? 127 : c.velocity, m_.velocitySubtracts(cur()));
+            if (const int ins = m_.writeIns(cur())) l.ins[size_t(s)] = uint16_t(ins);
+            if (!hit) ed.setNoteLen(s, std::clamp(c.len < 0 ? 1 : c.len, 1, len - s));
+            used.push_back(s);
+        }
+        return true;
+    });
+    capNotes_.clear();
+    grid_.refresh();
+    return true;
+}
+
+void SeqWindow::toggleStepRec() {
+    ses().stepRec = !ses().stepRec;
+    refreshControls();
+    m_.tracker_.refresh();
+}
+
+double SeqWindow::tempo() const {
+    // As the BPM slider shows it, from the state (the slider of a closed window is not refreshed).
+    const ymengine::SeqClock clock = m_.seqClock();
+    const bool ticksRun = st().global.timing == ymengine::SeqTiming::Ticks && clock != ymengine::SeqClock::Midi &&
+                          clock != ymengine::SeqClock::Host;
+    return ticksRun ? std::clamp(tempoShown().bpm, bpm_.min(), bpm_.max()) : double(m_.pv(Global::FreeTempo));
 }
 
 // Writes length n (clamped to the end of the track) to a recorded note still in place; the track and pattern must not
@@ -4171,6 +4479,7 @@ bool SeqWindow::followsSession() const {
 
 std::string SeqWindow::clipTitle() const {
     const int p = proj().current;
+    if (std::string name = m_.sessionWindow().nameOf(cur(), p); !name.empty()) return name;
     return "Clip " + std::string(1, ymseq::bankLetter(p)) + std::to_string(p % ymseq::kBankSize + 1) + " - " +
            m_.trackName(cur());
 }

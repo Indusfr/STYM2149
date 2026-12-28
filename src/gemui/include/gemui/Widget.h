@@ -190,6 +190,8 @@ public:
     // The press ends without a release (a modal box opened, the widget hidden or detached): the widget drops what the
     // press started (gesture, repeat timer, held note) without acting as a release would.
     virtual void mouseCancel() {}
+    // Esc while the button is held cancels the press (mouseCancel), as a drag and drop between windows.
+    virtual bool escapeCancels() const noexcept { return false; }
     // Double click (the browser's dblclick: after the second release, to the widget that had received the press).
     virtual void mouseDoubleClick(const MouseEvent&) {}
     virtual void mouseMove(const MouseEvent&) {}

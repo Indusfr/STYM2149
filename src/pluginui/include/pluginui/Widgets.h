@@ -295,7 +295,9 @@ private:
 // (a SysEx); one that comes again just after itself is counted on a line under it, "repeated xN". The Clear
 // button of its row empties it (Indus, 28/10/2026 10:20). Lines are selected with the mouse (a click, a drag,
 // Shift + click), copied with Ctrl+C, all selected with Ctrl+A; the right click opens its menu (Copy, Select all,
-// Export as text..., Clear) through onMenu (Indus, 19/11/2026 16:38).
+// Export as text..., Clear) through onMenu (Indus, 19/11/2026 16:38). A SysEx is cut on the screen only
+// (Indus, 27/12/2026 21:52): its bytes kept whole go into the copy and the export, 16 a line, and the pointer
+// over its lines shows them in a bubble (8 lines at most, in the 8×8 font of the tooltips).
 class MidiLog : public gemui::Widget {
 public:
     static constexpr std::array kKeptChoices = {100, 500, 1000, 5000};  // Settings > MIDI monitor
@@ -308,7 +310,14 @@ public:
     void setKept(int lines);  // kKeptMin to kKeptMax lines; the oldest beyond leave
     int kept() const noexcept { return kept_; }
     // Its lines separated by '\n'; `stamp`: when it came, in seconds since 1970 (0: unknown), for the export.
-    void push(const std::string& message, double stamp = 0);
+    // `sysEx`: the bytes of a SysEx (F0 and F7 included), its first ones when `length` (its whole length) is
+    // more; they take the place of its cut line (the last) in the copy and the export.
+    void push(const std::string& message, double stamp = 0, std::span<const uint8_t> sysEx = {}, int length = 0);
+    static constexpr int kWholeLine = 16;  // bytes a line of a SysEx kept whole
+    static constexpr int kBubbleLines = 8;  // lines of bytes the bubble shows
+    // The bytes in hexadecimal, kWholeLine a line ('\n' between them), "... (n bytes)" when `length` is more.
+    static std::string hexLines(std::span<const uint8_t> bytes, int length);
+    std::string tipAt(gemui::Point p) const override;  // a SysEx kept whole: its bytes
     void clear();  // every line gone
     bool empty() const noexcept { return lines_.empty(); }
     std::vector<std::string> lines() const { return {lines_.begin(), lines_.end()}; }  // oldest first
@@ -346,6 +355,12 @@ private:
     long long lineAt(gemui::Point p) const;  // the line under the pointer (its serial), clamped to those shown
     std::deque<std::string> lines_;
     std::deque<double> stamps_;   // when each line's message came
+    // A SysEx kept whole: its first line and its bytes (hexLines), shared by each of its lines; null for the
+    // other lines.
+    struct Whole {
+        std::string head, hex;
+    };
+    std::deque<std::shared_ptr<const Whole>> wholes_;
     long long base_ = 0;          // serial of lines_.front(): lines that left before it
     long long selA_ = -1, selB_ = -1;  // the selection, from the anchor to the line under the pointer (serials)
     int kept_ = kKeptDefault;
@@ -887,6 +902,9 @@ struct SliderPopupSpec {
 // The Windows menu (Indus, 02/12/2026): the first `n` windows in the alphabetical order of their titles as
 // shown, in the interface language, letter case and accents ignored; those after them keep their order.
 void sortWindowsMenu(std::vector<gemui::FloatWindow*>& windows, size_t n);
+// The key that order: lower case, the accented letters of the GEM font as their base letter (also the MIDI map's
+// Window menu).
+std::string windowSortKey(std::string_view title);
 // A key for an open slider box made with onTyped: the digits go into its value, Backspace erases, Enter sets
 // the value typed and closes it; false for any other key or box, which the caller then handles.
 bool sliderPopupKey(gemui::Widget& popup, const gemui::KeyEvent& e);

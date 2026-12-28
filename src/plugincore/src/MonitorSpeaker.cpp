@@ -49,7 +49,7 @@ void MonitorSpeaker::prepare(uint32_t sampleRate) noexcept {
     const double nyq = 0.45 * double(rate_);
     for (int m = 1; m < kModels; ++m) {
         const Voicing& v = kVoicings[size_t(m)];
-        Chain& c = chains_[size_t(m)];
+        Chain& c = chains_[size_t(m)][0];
         const auto w = [&](double hz) { return 2 * std::numbers::pi * std::min(hz, nyq) / double(rate_); };
         {
             const double w0 = w(v.highPassHz), cs = std::cos(w0), al = std::sin(w0) / (2 * v.highPassQ);
@@ -66,34 +66,51 @@ void MonitorSpeaker::prepare(uint32_t sampleRate) noexcept {
         }
         c.clip = v.clip;
         c.reset();
+        chains_[size_t(m)][1] = c;
     }
 }
 
-double MonitorSpeaker::sample(int m, double x) noexcept { return m == kDirect ? x : chains_[size_t(m)].run(x); }
+double MonitorSpeaker::sample(int m, int ch, double x) noexcept {
+    return m == kDirect ? x : chains_[size_t(m)][size_t(ch)].run(x);
+}
+
+void MonitorSpeaker::start(Model m) noexcept {
+    now_ = Model(std::clamp(int(m), 0, int(kModels) - 1));
+    if (now_ != kDirect)
+        for (Chain& c : chains_[size_t(now_)]) c.reset();
+}
 
 void MonitorSpeaker::process(Model m, float* left, float* right, uint32_t n) noexcept {
     m = Model(std::clamp(int(m), 0, int(kModels) - 1));
     if (!left || n == 0) return;
     if (m == kDirect && now_ == kDirect) return;  // nothing to do: the signal passes unchanged
     const Model was = now_;
-    if (m != was && m != kDirect) chains_[size_t(m)].reset();  // starts from rest, faded in
+    if (m != was && m != kDirect)
+        for (Chain& c : chains_[size_t(m)]) c.reset();  // starts from rest, faded in
     if (right == left) right = nullptr;
-    for (uint32_t i = 0; i < n; ++i) {
-        // The speaker is mono: one cone for both channels; Direct keeps the stereo.
-        const double mono = right ? 0.5 * (double(left[i]) + double(right[i])) : double(left[i]);
-        const double y = sample(m, mono);
-        if (m == was) {
-            left[i] = float(y);
-            if (right) right[i] = float(y);
-            continue;
+    // Each channel through its own chain: the stereo kept.
+    const auto channel = [&](float* x, int ch) {
+        for (uint32_t i = 0; i < n; ++i) {
+            const double in = double(x[i]), y = sample(m, ch, in);
+            if (m == was) {
+                x[i] = float(y);
+                continue;
+            }
+            const double g = double(i + 1) / double(n);  // model change: linear cross-fade over the block
+            const double o = sample(was, ch, in);
+            x[i] = float(o + (y - o) * g);
         }
-        const double g = double(i + 1) / double(n);  // model change: linear cross-fade over the block
-        const double ol = was == kDirect ? double(left[i]) : sample(was, mono);
-        const double orr = was == kDirect ? (right ? double(right[i]) : ol) : ol;
-        const double nl = m == kDirect ? double(left[i]) : y;
-        const double nr = m == kDirect ? (right ? double(right[i]) : nl) : y;
-        left[i] = float(ol + (nl - ol) * g);
-        if (right) right[i] = float(orr + (nr - orr) * g);
+    };
+    // The same samples on both sides (Stereo Mono, a mono tune; review of 26/12/2026, O1): the left alone, copied to
+    // the right, its chains taking the left's state so that the next block different starts from it without a click.
+    const bool same = right && std::equal(left, left + n, right);
+    channel(left, 0);
+    if (same) {
+        std::copy(left, left + n, right);
+        chains_[size_t(m)][1] = chains_[size_t(m)][0];
+        chains_[size_t(was)][1] = chains_[size_t(was)][0];
+    } else if (right) {
+        channel(right, 1);
     }
     now_ = m;
 }

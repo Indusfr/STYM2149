@@ -130,6 +130,12 @@ bool readBinding(const json::Value& t, size_t index, MidiBinding& b, std::string
             return false;
         }
     }
+    // A fader or knob of a bank's or a frame's strips ("@") changes track with them: without a
+    // "takeover" of its own it picks the new track's value up instead of making it jump (Indus, 12/12/2026, lot 1).
+    const int kind = midiKeyKind(b.key, n);  // a continuous control: CC, pitch bend, 14-bit CC, NRPN
+    if (!t.find("takeover") && b.encoder == MidiEncoder::Absolute && b.id.find('@') != std::string::npos &&
+        (kind == 0 || kind == 2 || kind == 6 || kind == 7))
+        b.takeover = MidiTakeover::Pickup;
     return true;
 }
 
@@ -191,9 +197,29 @@ bool readGrid(const json::Value& g, ControllerDef& d, std::string& error) {
             error = "grid.colors must be an object";
             return false;
         }
-        const char* names[] = {"off", "clip", "playing", "queued", "stopping"};
-        for (size_t i = 0; i < 5; ++i)
+        // Recording and waiting to record: as stopping unless given.
+        const char* names[] = {"off", "clip", "playing", "queued", "stopping", "recording", "recQueued", "held"};
+        for (size_t i = 0; i < 8; ++i)
             if (!readInt(*c, names[i], 0, 127, l.colors[i], error, "grid.colors: ")) return false;
+    }
+    // The RGB colours of the states: "#RRGGBB" each, the defaults kGridRgbDefaults.
+    if (const json::Value* c = g.find("rgbColors")) {
+        if (!c->isObject()) {
+            error = "grid.rgbColors must be an object";
+            return false;
+        }
+        const char* names[] = {"clip", "playing", "queued", "stopping", "recording", "button"};
+        for (size_t i = 0; i < 6; ++i) {
+            const json::Value* v = c->find(names[i]);
+            if (!v) continue;
+            const std::string t = v->isString() ? v->string() : std::string();
+            if (t.size() != 7 || t[0] != '#' ||
+                !std::all_of(t.begin() + 1, t.end(), [](char ch) { return std::isxdigit(uint8_t(ch)) != 0; })) {
+                error = std::string("grid.rgbColors: \"") + names[i] + "\" must be a colour \"#RRGGBB\"";
+                return false;
+            }
+            l.rgbColors[i] = uint32_t(std::stoul(t.substr(1), nullptr, 16));
+        }
     }
     if (const json::Value* t = g.find("trackColors")) {
         if (!t->isArray() || t->size() != 16) {
@@ -217,6 +243,8 @@ bool readGrid(const json::Value& g, ControllerDef& d, std::string& error) {
             return false;
         }
         if (!readInt(*r, "max", 1, 255, l.rgbMax, error, "grid.rgb: ")) return false;
+        if (!readInt(*r, "batch", 0, 32, l.rgbBatch, error, "grid.rgb: ")) return false;
+        if (!readInt(*r, "batchLength", -1, 30, l.rgbBatchLength, error, "grid.rgb: ")) return false;
         std::string word;
         const std::string text = m->string() + " ";
         for (const char ch : text) {
@@ -245,9 +273,60 @@ bool readGrid(const json::Value& g, ControllerDef& d, std::string& error) {
             return false;
         }
     }
+    // The buttons around the grid: "scenes" and "tracks" lists of keys, and one key for each named button.
+    if (const json::Value* b = g.find("buttons")) {
+        if (!b->isObject()) {
+            error = "grid.buttons must be an object";
+            return false;
+        }
+        const auto key = [&](const json::Value& v, const std::string& what, GridKey& out) {
+            int n = 0;
+            const int kind = v.isString() ? midiKeyKind(v.string(), n) : -1;
+            if (kind != 0 && kind != 1) {
+                error = "grid.buttons." + what + ": a button is a key such as \"CC89\" or \"Note82\"";
+                return false;
+            }
+            out = {uint8_t(kind == 1 ? 1 : 2), uint8_t(n)};
+            return true;
+        };
+        for (const char* list : {"scenes", "tracks"})
+            if (const json::Value* v = b->find(list)) {
+                if (!v->isArray() || v->size() > size_t(kGridMaxSize)) {
+                    error = std::string("grid.buttons.") + list + " must list at most 16 keys";
+                    return false;
+                }
+                auto& to = list[0] == 's' ? l.buttons.scenes : l.buttons.tracks;
+                for (const json::Value& x : v->items()) {
+                    GridKey k;
+                    if (!key(x, list, k)) return false;
+                    to.push_back(k);
+                }
+            }
+        if (!readInt(*b, "dim", 0, 127, l.buttons.dim, error, "grid.buttons: ")) return false;
+        if (!readInt(*b, "on", 0, 127, l.buttons.on, error, "grid.buttons: ")) return false;
+        if (const json::Value* v = b->find("light")) {
+            if (!v->isString() || (v->string() != "cc" && v->string() != "message")) {
+                error = "grid.buttons.light must be \"cc\" or \"message\"";
+                return false;
+            }
+            l.buttons.cc = v->string() == "cc";
+        }
+        if (const json::Value* v = b->find("heldOnly")) l.buttons.heldOnly = v->truthy();
+        for (size_t i = size_t(GridButton::Stop); i < size_t(GridButton::Count); ++i)
+            if (const char* name = gridButtonName(GridButton(i)))
+                if (const json::Value* v = b->find(name))
+                    if (!key(*v, name, l.buttons.keys[i])) return false;
+    }
     if (const json::Value* f = g.find("scenes")) d.scenes = f->truthy();
     if (const json::Value* f = g.find("navigation")) d.navigation = f->truthy();
     if (const json::Value* f = g.find("patterns")) d.patterns = f->truthy();
+    if (const json::Value* f = g.find("lines")) {
+        if (!f->isString() || (f->string() != "track" && f->string() != "tracks")) {
+            error = "grid.lines must be \"track\" or \"tracks\"";
+            return false;
+        }
+        l.linesTrack = f->string() == "track";
+    }
     d.grid = l.clamped();
     return true;
 }
@@ -321,6 +400,29 @@ std::optional<ControllerDef> parseController(std::string_view text, std::string&
     if (!text_("id", d.id, true) || !text_("name", d.name, true) || !text_("vendor", d.vendor, false) ||
         !text_("script", d.scriptName, false))
         return std::nullopt;
+    if (const json::Value* st = v->find("status")) {
+        using L = ControllerDef::Status::Level;
+        std::string level;
+        const auto field = [&](const char* name, std::string& out) {
+            if (const json::Value* f = st->find(name); f && f->isString()) out = f->string();
+        };
+        if (st->isString()) level = st->string();
+        else if (st->isObject()) {
+            field("level", level);
+            field("date", d.status.date);
+            field("by", d.status.by);
+            field("firmware", d.status.firmware);
+            field("note", d.status.note);
+        }
+        if (level == "tested") d.status.level = L::Tested;
+        else if (level == "partly") d.status.level = L::Partly;
+        else if (level == "pending") d.status.level = L::Pending;
+        else if (level == "documentation") d.status.level = L::Documentation;
+        else {
+            error = "\"status\" must be \"tested\", \"partly\", \"pending\" or \"documentation\" (or { \"level\": ... })";
+            return std::nullopt;
+        }
+    }
     if (d.scriptName.find_first_of("/\\:") != std::string::npos || d.scriptName.rfind("..", 0) == 0) {
         error = "\"script\" must be a file of the controller's folder";
         return std::nullopt;
@@ -348,7 +450,74 @@ std::optional<ControllerDef> parseController(std::string_view text, std::string&
     }
     if (const json::Value* g = v->find("grid"))
         if (!readGrid(*g, d, error)) return std::nullopt;
+    if (const json::Value* f = v->find("screen")) d.screen = f->truthy();
+    if (const json::Value* s = v->find("display")) {
+        if (!s->isObject()) {
+            error = "\"display\" must be { \"name\": \"F0 ... {text} F7\", \"value\": \"...\", \"width\": 16 }";
+            return std::nullopt;
+        }
+        ControllerDef::Display disp;
+        if (!readInt(*s, "width", 1, 64, disp.width, error, "display: ")) return std::nullopt;
+        if (const json::Value* sc = s->find("screen")) {
+            if (!sc->isString() || sc->string() != "fire") {
+                error = "display.screen must be \"fire\" (the Akai Fire's OLED)";
+                return std::nullopt;
+            }
+            disp.screen = sc->string();
+        }
+        for (const char* line : {"name", "value"}) {
+            const json::Value* m = s->find(line);
+            if (!m) continue;
+            std::vector<int>& out = std::string_view(line) == "name" ? disp.name : disp.value;
+            if (!m->isString()) {
+                error = std::string("display.") + line + " must be a message (\"F0 ... {text} F7\")";
+                return std::nullopt;
+            }
+            std::string word;
+            for (const char ch : m->string() + " ") {
+                if (ch != ' ' && ch != ',' && ch != '\t') {
+                    word += ch;
+                    continue;
+                }
+                if (word.empty()) continue;
+                const std::string w = lower(word);
+                if (w == "{text}") out.push_back(ControllerDef::Display::kText);
+                else if (auto by = w.size() == 2 ? parseMidiHex("80 " + w) : std::nullopt) out.push_back((*by)[1]);
+                else {
+                    error = std::string("display.") + line + ": \"" + word + "\" is neither a byte in hexadecimal nor {text}";
+                    return std::nullopt;
+                }
+                word.clear();
+            }
+            if (out.empty() || out[0] < 0x80) {
+                error = std::string("display.") + line + " must start with a status byte (F0 for a SysEx)";
+                return std::nullopt;
+            }
+        }
+        d.display = std::move(disp);
+    }
     return d;
+}
+
+std::vector<uint8_t> displayMessage(const std::vector<int>& message, std::string_view text, int width) {
+    std::vector<uint8_t> out;
+    for (const int b : message) {
+        if (b != ControllerDef::Display::kText) {
+            out.push_back(uint8_t(b));
+            continue;
+        }
+        // A character of the text a byte: one of UTF-8 beyond ASCII a single '?' (its continuation bytes skipped).
+        int n = 0;
+        for (const char ch : text) {
+            const auto c = static_cast<unsigned char>(ch);
+            if ((c & 0xC0) == 0x80) continue;
+            if (n == width) break;
+            out.push_back(c >= 0x20 && c < 0x7F ? c : '?');
+            ++n;
+        }
+        for (; n < width; ++n) out.push_back(' ');
+    }
+    return out;
 }
 
 size_t controllerMatch(const std::vector<std::string>& patterns, std::string_view port) noexcept {
@@ -420,6 +589,105 @@ std::vector<ControllerDef> mergeControllers(std::vector<ControllerDef> user) {
         else out.push_back(std::move(u));
     }
     return out;
+}
+
+
+const char* ControllerDef::statusWord(Status::Level l) noexcept {
+    switch (l) {
+        case Status::Level::Tested: return "Tested";
+        case Status::Level::Partly: return "Partly tested";
+        case Status::Level::Pending: return "To test";
+        case Status::Level::Documentation: break;
+    }
+    return "From the documentation";
+}
+
+std::string ControllerDef::statusDetails() const {
+    std::string t;
+    if (status.level == Status::Level::Pending) {
+        if (!status.by.empty()) t = "To test by " + status.by;
+    } else if (status.level != Status::Level::Documentation) {
+        t = statusWord(status.level);
+        if (!status.date.empty()) t += " on " + status.date;
+        if (!status.by.empty()) t += " by " + status.by;
+        if (!status.firmware.empty()) t += ", firmware " + status.firmware;
+    }
+    if (!status.note.empty()) t += (t.empty() ? "" : ": ") + status.note;
+    return t;
+}
+
+namespace {
+// The controller.json of a pack: its id, name and author set, the rest as it was.
+std::string withIdentity(std::string_view text, const std::string& id, const std::string& name, const std::string& author) {
+    auto v = json::parse(text);
+    if (!v || !v->isObject()) return std::string(text);
+    v->set("id", json::Value(id));
+    v->set("name", json::Value(name));
+    if (!author.empty()) v->set("author", json::Value(author));
+    return json::dump(*v, 2) + "\n";
+}
+}  // namespace
+
+std::string packController(const ControllerDef& d, const std::string& name, const std::string& author) {
+    json::Value files = json::Value::object();
+    files.set("controller.json", json::Value(withIdentity(d.json, d.id, name.empty() ? d.name : name, author)));
+    if (!d.script.empty()) files.set(d.scriptName.empty() ? "controller.lua" : d.scriptName, json::Value(d.script));
+    json::Value v = json::Value::object();
+    v.set("stymctl", json::Value(1));
+    v.set("id", json::Value(d.id));
+    v.set("name", json::Value(name.empty() ? d.name : name));
+    v.set("author", json::Value(author));
+    v.set("files", std::move(files));
+    return json::dump(v, 2) + "\n";
+}
+
+std::optional<ControllerPack> unpackController(std::string_view text, std::string& error) {
+    std::string why;
+    const auto v = json::parse(text, &why);
+    const json::Value* files = v && v->isObject() ? v->find("files") : nullptr;
+    if (!v || !v->isObject() || !v->find("stymctl") || !files || !files->isObject()) {
+        error = "This is not a controller file (.stymctl)";
+        return std::nullopt;
+    }
+    ControllerPack p;
+    const auto text_ = [&](const json::Value& o, const char* key) {
+        const json::Value* f = o.find(key);
+        return f && f->isString() ? f->string() : std::string();
+    };
+    p.author = text_(*v, "author");
+    p.json = text_(*files, "controller.json");
+    std::string e;
+    const auto d = parseController(p.json, e);
+    if (!d) {
+        error = "Its controller.json does not read: " + e;
+        return std::nullopt;
+    }
+    p.id = d->id;
+    p.name = d->name;
+    if (p.id.empty() || p.id.find_first_of("/\\:.") != std::string::npos) {
+        error = "Its id is not a file name: " + p.id;
+        return std::nullopt;
+    }
+    if (!d->scriptName.empty()) {
+        p.scriptName = d->scriptName;  // a plain file name: the reading of controller.json checked it
+        p.lua = text_(*files, d->scriptName.c_str());
+        if (p.lua.empty()) {
+            error = "Its script " + d->scriptName + " is missing";
+            return std::nullopt;
+        }
+    }
+    return p;
+}
+
+void renameControllerPack(ControllerPack& p, const std::vector<ControllerDef>& list) {
+    for (int n = 2;; ++n) {
+        const std::string id = p.id + "-" + std::to_string(n);
+        if (controllerById(list, id)) continue;
+        p.id = id;
+        p.name += " (" + std::to_string(n) + ")";
+        p.json = withIdentity(p.json, p.id, p.name, p.author);
+        return;
+    }
 }
 
 }  // namespace stym::plugin

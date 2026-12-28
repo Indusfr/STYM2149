@@ -32,8 +32,9 @@ class ByteSink;
 namespace stym::pluginui::cli {
 
 // What the command line asks: None when no action was given (an error), Play (--play: to the audio output), List
-// (--list: the subsongs and lengths printed), Export (--export: into files), Help, Version.
-enum class Action : uint8_t { None, Play, List, Export, Help, Version };
+// (--list: the subsongs and lengths printed), Export (--export: into files), Playlist (--playlist-out: the list
+// written, nothing played), Help, Version.
+enum class Action : uint8_t { None, Play, List, Export, Playlist, Help, Version };
 
 // The arguments once parsed (parse); the defaults are those of the Player's export.
 struct Options {
@@ -41,6 +42,7 @@ struct Options {
     std::vector<std::string> files;  // the arguments that are not options, in order (playlists not expanded yet)
     int subsong = 0;              // 0: the file's default subsong; --subsong all: every one (-1)
     int loops = 1;                // passes of each file
+    bool loopsGiven = false;      // --loops given: it wins over a playlist's own Loops
     bool forever = false;         // the list again and again, until Ctrl+C
     int speed = 100;              // percent, kYmSpeedMin to kYmSpeedMax (a tune; a project plays at its tempo)
     std::optional<bool> ste;      // --machine st|ste; by default ST, STE for a tune that plays the DMA sound
@@ -50,9 +52,22 @@ struct Options {
     std::string output;           // --export: a file (one input), or a folder
     plugin::PlayerFormat format = plugin::PlayerFormat::Wav;  // --format, for the files written into a folder
     uint32_t rate = 0;            // --rate; 0: the device's (play) or 48000 (export)
+    int speaker = 0;              // --speaker direct|12|14: Settings' Speaker models (MonitorSpeaker), direct by default
+    bool raw = false;             // --raw: the chip's output flat, no Speaker nor STE Bass, Treble, Glide
     bool quiet = false;           // --quiet, -q: print nothing but the errors
+    // The playlists (Indus, 27/12/2026 09:23): --shuffle, the titles in a random order (each once a round,
+    // drawn again each round with --forever); --start N, the list from its title N; --playlist-out, the file written.
+    bool shuffle = false;
+    int start = 1;
+    std::string playlistOut;
+    // --no-length (Indus, 27/12/2026 10:35): --list measures no project; one whose file holds no length
+    // counted as of unknown length.
+    bool noLength = false;
     std::string error;            // the arguments refused, and why
     std::map<std::string, std::set<int>> removed;  // the subsongs the playlists removed, by file (run fills it)
+    // A title's Loops kept in a playlist (#STYM2149-LOOPS; review of 23/12/2026, B4): "path" for a file of one
+    // title, "path<TAB>subsong" for one of several, = passes (0: on and on, --seconds of music). run fills it.
+    std::map<std::string, int> playlistLoops;
 };
 
 // Whether the arguments ask for the command line rather than the window: --play, --list, --export, --help, --version
@@ -85,7 +100,10 @@ struct Io {
     std::function<std::shared_ptr<ymio::ByteSink>(const std::string& path)> createFile;
     // Whether a path is a folder (--export into a folder).
     std::function<bool(const std::string& path)> isFolder;
+    // --playlist-out: a path as the playlist writes it, from the current folder (review); unset: as given.
+    std::function<std::string(const std::string& path)> absolute;
     const std::atomic<bool>* cancel = nullptr;  // Ctrl+C
+    uint32_t seed = 0;                          // --shuffle's draw (tests); 0: a random one
     std::string version;                        // --version, --help
 };
 
@@ -97,6 +115,7 @@ int run(const Options& options, Io& io, const std::string& program = "stym2149-p
 // The files of a playlist (.m3u, .m3u8: one path per line, # for comments, relative to the list's folder), as they
 // are written; other files as they are.
 std::vector<std::string> expandPlaylists(const std::vector<std::string>& files, Io& io,
-                                         std::map<std::string, std::set<int>>* removed = nullptr);
+                                         std::map<std::string, std::set<int>>* removed = nullptr,
+                                         std::map<std::string, int>* loops = nullptr);  // #STYM2149-LOOPS (review B4)
 
 }  // namespace stym::pluginui::cli

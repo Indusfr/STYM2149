@@ -43,7 +43,7 @@ constexpr std::array kVelocities = {"Accent"sv, "Vol 4-bit"sv, "Off"sv};
 // MIDI expression: ymengine::BendTarget, ExpressTarget and SlideTarget, in their order.
 constexpr std::array kBendTargets = {"Pitch"sv, "Volume"sv, "Envelope"sv};
 constexpr std::array kExpressTargets = {"Off"sv, "Vibrato"sv, "Volume"sv, "Envelope"sv, "LFO"sv};
-constexpr std::array kSlideTargets = {"Volume"sv, "Envelope"sv, "Vibrato"sv};
+constexpr std::array kSlideTargets = {"Volume"sv, "Envelope"sv, "Vibrato"sv, "Pitch"sv};  // Pitch
 // Drum pads: Off, then the 16 MIDI channels.
 constexpr std::array kDrumChannels = {"Off"sv,        "Channel 1"sv,  "Channel 2"sv,  "Channel 3"sv,  "Channel 4"sv,
                                       "Channel 5"sv,  "Channel 6"sv,  "Channel 7"sv,  "Channel 8"sv,  "Channel 9"sv,
@@ -157,7 +157,8 @@ ParamSpec globalSpec(Global g) {
     if (const auto [chip, f] = machineOf(g); chip > 0) return machineSpec(chip, f);
     if (const auto [chip, f] = psgOf(g); chip >= 0) return psgSpec(chip, f);
     switch (g) {
-    case Global::Master: return num("master", "Master", ParamKind::Int, 0, 100, 1, 70, "%");
+    // Master: level of the mix, linear: at 100 %, the three voices of a YM at their highest level are full scale.
+    case Global::Master: return num("master", "Master", ParamKind::Int, 0, 100, 1, 100, "%");
     case Global::VoiceMode: return choice("voiceMode", "Voice Mode", kVoiceModes, 0);
     case Global::ChipClock: return choice("chipClock", "Chip Clock", kClocks, 1);  // Atari ST, Computer ST
     case Global::OutputChain: return choice("outputChain", "Output Chain", kChains, 0);
@@ -190,7 +191,7 @@ ParamSpec globalSpec(Global g) {
     case Global::ArpSync: return since(choice("arpSync", "Arp Sync", kArpSyncs, 0), 4);
     // Second Master, balance, link: left and right levels of the stereo outputs, chips 1 and 2 in 2x3 ch (seventh
     // DAW test).
-    case Global::Master2: return since(num("master2", "Master 2", ParamKind::Int, 0, 100, 1, 70, "%"), 5);
+    case Global::Master2: return since(num("master2", "Master 2", ParamKind::Int, 0, 100, 1, 100, "%"), 5);
     case Global::MasterPan: return since(num("masterPan", "Master Pan", ParamKind::Int, -100, 100, 1, 0), 5);
     case Global::MasterLink: return since(flag("masterLink", "Master Link", true), 5);
     // Audio delay (eighth DAW test): 1/8D at the tempo, 35 % of feedback, repeats darkened from 6 kHz.
@@ -430,6 +431,8 @@ ParamSpec globalSpec(Global g) {
     case Global::ReverbBPre:
         return since(num("reverbBPre", "Send B Reverb Pre-delay", ParamKind::Int, float(0), float(ymengine::kPreDelayMaxMs), 1, 20, "ms"), 18);
     case Global::FxCompare: return since(flag("fxCompare", "FX Compare", false), 18);
+    // Output of the application (main window): after Master FX and the metronome, before the Soft clip, 70 % = 0 dB.
+    case Global::Output: return since(num("output", "Output", ParamKind::Int, 0, 100, 1, 70, "%"), 19);
     case Global::MachineFirst:
     case Global::MachineLast:
     case Global::PsgFirst:

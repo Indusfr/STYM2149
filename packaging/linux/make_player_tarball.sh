@@ -37,7 +37,7 @@ cp "$root"/languages/*.po "$dir/Languages/"
 # Fonts, icons and data, read when the program starts: beside it, and installed by install.sh.
 cp -R "$art/Assets" "$dir/"
 cp "$root/LICENSE" "$root/THIRD_PARTY.md" "$dir/"
-cp "$root/docs/MANUAL.md" "$root/docs/MANUAL.fr.md" "$root/docs/MANUAL.pdf" "$root/docs/MANUAL.fr.pdf" "$root/docs/CONTROLLERS.md" "$root/docs/CONTROLLERS.fr.md" "$dir/docs/"
+cp "$root/docs/MANUAL.md" "$root/docs/MANUAL.fr.md" "$root/docs/MANUAL.pdf" "$root/docs/MANUAL.fr.pdf" "$root/docs/CONTROLLERS.md" "$root/docs/CONTROLLERS.fr.md" "$root/docs/CONTROLLERS.pdf" "$root/docs/CONTROLLERS.fr.pdf" "$dir/docs/"
 # The man pages, for install.sh.
 mkdir -p "$dir/man/man1" "$dir/man/fr/man1"
 for p in stym2149-player stym2149-player-cli; do

@@ -1,0 +1,134 @@
+{
+  "format": 1,
+  "id": "novation-flkey-daw",
+  "name": "FLkey 37 / 49 / 61 (DAW mode)",
+  "status": { "level": "pending", "by": "Indus", "note": "FLkey 37, for sale: test first" },
+  "vendor": "Novation",
+  "script": "controller.lua",
+  "ports": {
+    "in": [
+      "FLkey 37 DAW",
+      "FLkey 49 DAW",
+      "FLkey 61 DAW",
+      "MIDIIN2 (FLkey 37",
+      "MIDIIN2 (FLkey 49",
+      "MIDIIN2 (FLkey 61"
+    ],
+    "out": [
+      "FLkey 37 DAW",
+      "FLkey 49 DAW",
+      "FLkey 61 DAW",
+      "MIDIIN2 (FLkey 37",
+      "MIDIIN2 (FLkey 49",
+      "MIDIIN2 (FLkey 61"
+    ]
+  },
+  "init": [
+    "9F 0C 7F",
+    "BF 03 02",
+    "BF 09 02"
+  ],
+  "exit": [
+    "9F 0C 00"
+  ],
+  "map": [
+    {
+      "key": "CC115",
+      "id": "cmd:playStop",
+      "channel": 16
+    },
+    {
+      "key": "CC116",
+      "id": "cmd:stop",
+      "channel": 16
+    },
+    {
+      "key": "CC117",
+      "id": "cmd:record",
+      "channel": 16
+    },
+    {
+      "key": "CC118",
+      "id": "cmd:capture",
+      "channel": 16
+    },
+    {
+      "key": "CC74",
+      "id": "cmd:quantize",
+      "channel": 16
+    },
+    {
+      "key": "CC75",
+      "id": "cmd:metronome",
+      "channel": 16
+    },
+    {
+      "key": "CC76",
+      "id": "cmd:undo",
+      "channel": 16
+    },
+    {
+      "key": "CC77",
+      "id": "cmd:redo",
+      "channel": 16
+    },
+    {
+      "key": "CC65",
+      "id": "cmd:tapTempo",
+      "channel": 16
+    }
+  ],
+  "grid": {
+    "rows": 2,
+    "cols": 8,
+    "channel": 1,
+    "notes": [
+      [
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103
+      ],
+      [
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119
+      ]
+    ],
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "lines": "track"
+  }
+}

@@ -926,6 +926,7 @@ struct Writer {
     std::map<std::tuple<int, uint32_t, long>, int> dmaIndex;
     std::array<int, kSyrDmaTracks> dmaTrackSound{};
     std::array<uint16_t, kSyrDmaTracks> dmaVols{};  // bit v: a step of the track plays at VOL v
+    std::array<uint16_t, kSyrDmaTracks> dmaRtgVols{};  // bit v: a step at VOL v has RTG (the STYF routines)
     int dmaRate = 1, dmaLongest = 0;
     uint32_t dmaWords = 0;
     // Sample Mix YM: the tracks of the block mixed for the YM, played by MFP timer A at mixHz.
@@ -1138,6 +1139,11 @@ struct Writer {
                 f.push_back(uint8_t(vol));
             }
             if (l->tie[i]) f.push_back(kSyrTie);
+            if (l->rtg[i] > 0 && note >= 0 && rtg) {  // RTG: the note struck again, at 0.92 of its level
+                f.push_back(kSyrRtg);
+                f.push_back(uint8_t(std::min<int>(l->rtg[i], 3)));
+                dmaRtgVols[size_t(t - kSyrDmaTrack0)] |= uint16_t(1u << vol);
+            }
             const size_t next = size_t((st + 1) % len);
             const bool tiedNext = l->tie[next] && l->pat[next] < 0;
             if (l->gat[i] && (note >= 0 || (l->tie[i] && !tiedNext))) {
@@ -1166,7 +1172,7 @@ struct Writer {
             if (l->mix[i] && held) rep.add("SRC row not played on a DMA track");
             if (l->slide[i]) rep.add("SLD (slide) not played");
             if (l->fx[i]) rep.add("GEN row not played");
-            if (l->rtg[i]) rep.add("RTG (retrigger) not played");
+            if (l->rtg[i] && note >= 0 && !rtg) rep.add("RTG (retrigger) not played");
             if (l->cnd[i]) rep.add("CND (condition) not played: the step always plays");
             if (l->afl[i]) rep.add("ARP row not played");
             for (const auto& vp : l->vpat)
@@ -1180,7 +1186,7 @@ struct Writer {
     // The block of the DMA tracks; the offsets of the samples are written by writeDmaSamples().
     size_t writeDma() {
         // The volume tables: each level a VOL played on a track gives, 16 of them at most.
-        std::array<std::array<int, 16>, kSyrDmaTracks> gain{};
+        std::array<std::array<int, 16>, kSyrDmaTracks> gain{}, gainRtg{};  // (the hits of RTG: 0.92)
         std::vector<int> levels;
         // Sample Mix YM: each track adds its byte × 64 / ymMix at full volume, as MVOL of the ST trackers.
         const double main = mixYm ? 64.0 / std::max<int>(1, g0.ymMix) : 1.0;
@@ -1195,6 +1201,10 @@ struct Writer {
                 if (on && ((dmaVols[size_t(k)] >> v) & 1u) &&
                     std::find(levels.begin(), levels.end(), gain[size_t(k)][size_t(v)]) == levels.end())
                     levels.push_back(gain[size_t(k)][size_t(v)]);
+                gainRtg[size_t(k)][size_t(v)] = int(std::min(32767L, std::lround(lv * main * v / 15.0 * 0.92 * 32768)));
+                if (on && ((dmaRtgVols[size_t(k)] >> v) & 1u) &&
+                    std::find(levels.begin(), levels.end(), gainRtg[size_t(k)][size_t(v)]) == levels.end())
+                    levels.push_back(gainRtg[size_t(k)][size_t(v)]);
             }
         }
         std::sort(levels.begin(), levels.end());
@@ -1220,15 +1230,17 @@ struct Writer {
         for (const int snd : dmaTrackSound) o.u16(snd);
         for (int k = 0; k < kSyrDmaTracks; ++k)
             o.u16(std::clamp(int(std::lround(src.tracks[size_t(kSyrDmaTrack0 + k)].seq.gate * 32768)), 0, 65535));
+        const auto nearest = [&](int g) {
+            int best = 0;
+            for (int j = 1; j < kSyrDmaVolumes; ++j)
+                if (std::abs(levels[size_t(j)] - g) < std::abs(levels[size_t(best)] - g)) best = j;
+            return best;
+        };
+        // (the high nibble: the volume table of the hits of RTG after the first)
         for (int k = 0; k < kSyrDmaTracks; ++k)
-            for (int v = 0; v < 16; ++v) {
-                int best = 0;
-                for (int j = 1; j < kSyrDmaVolumes; ++j)
-                    if (std::abs(levels[size_t(j)] - gain[size_t(k)][size_t(v)]) <
-                        std::abs(levels[size_t(best)] - gain[size_t(k)][size_t(v)]))
-                        best = j;
-                o.u8(best);
-            }
+            for (int v = 0; v < 16; ++v)
+                o.u8(nearest(gain[size_t(k)][size_t(v)]) |
+                     ((dmaRtgVols[size_t(k)] >> v) & 1u ? nearest(gainRtg[size_t(k)][size_t(v)]) << 4 : 0));
         for (const int g : levels) o.u16(g);
         // The sounds, their step tables after them.
         const size_t recs = o.here();
@@ -1341,6 +1353,8 @@ struct Writer {
         // Reached by a jump back (a Loop entry, the Song's loop): the tempo of the BPM rows before it (0: none), as the
         // engine takes it up (songTempoAt); -1 otherwise (bug review 26/11/2026).
         int back = -1;
+        // Ticks: the speed of the Sxx before it (0 or more: the engine's songSpeedAt); -1 otherwise.
+        int speedBack = -1;
     };
     // VOL: the patterns played in order, each track's level in force carried from one to the next. A
     // pattern's streams are written once, with the level of the first time it plays; a pattern that a note is held
@@ -1374,7 +1388,7 @@ struct Writer {
     }
     // The Song walked as the engine walks it (songArm, songOnWrap, songNext): `first` the first pass, `loop` the pass
     // after its restart point.
-    bool orderList(const SeqData& d, std::vector<Item>& first, std::vector<Item>& loop) {
+    bool orderList(const SeqData& d, std::vector<Item>& first, std::vector<Item>& loop, int speed0) {
         const auto& song = d.song;
         const int size = int(song.size());
         int songFirst = -1;
@@ -1446,12 +1460,33 @@ struct Writer {
             }
             return 0;
         };
+        // The engine's songSpeedAt(entry, last step), on the streams written: the last Sxx of the entries up to `entry`
+        // (the last stream winning, as the routine reads them), back to an entry of a TK of its own; none: the song's
+        // speed.
+        auto speedAt = [&](int entry) {
+            for (int j = std::min(entry, size - 1); j >= 0; --j) {
+                const SeqSongEntry& x = song[size_t(j)];
+                if (x.kind == SeqSongKind::Loop) continue;
+                if (const int pat = entryPattern(j); pat < kSeqPatterns) {
+                    const SeqPattern& p = d.patterns[size_t(pat)];
+                    for (int s = std::clamp(p.steps, 1, kSeqSteps) - 1; s >= 0; --s)
+                        for (int t = kSyrDmaTrack0 + kSyrDmaTracks - 1; t >= 0; --t) {
+                            if (!volTrack(t)) continue;  // at the Song's step, as the engine (review)
+                            const SeqLane* l = p.lanes[size_t(t)].get();
+                            if (const int v = l ? seqCmdParam(l->cmdAt(SeqCmd::Speed, s)) : 0; v > 0)
+                                return std::min(v, kSpeedMax);
+                        }
+                }
+                if (x.speed > 0) return std::min<int>(x.speed, kSpeedMax);
+            }
+            return std::clamp(speed0, 1, kSpeedMax);
+        };
         auto play = [&](int e, std::vector<Item>& out, bool back) {
             const SeqSongEntry& x = song[size_t(e)];
             const int reps = std::max<int>(1, x.repeats);
             for (int r = 0; r < reps; ++r)
                 out.push_back({entryPattern(e), x.bpm, r == 0 && x.kind == SeqSongKind::NoteOff,
-                               r == 0 && back ? tempoAt(e - 1) : -1});
+                               r == 0 && back ? tempoAt(e - 1) : -1, r == 0 && back ? speedAt(e - 1) : -1});
         };
         constexpr size_t kMaxItems = 8192;
         int pos = songFirst;
@@ -1610,8 +1645,11 @@ struct Writer {
             for (int k = 0; s.data && k < kSeqPatterns; ++k)
                 for (int t = kSyrDrumTrack; t < kSyrDmaTrack0 + kSyrDmaTracks; ++t)
                     if (const SeqLane* l = (trackMask >> t) & 1u ? s.data->patterns[size_t(k)].lanes[size_t(t)].get() : nullptr)
-                        for (int st = 0; st < kSeqSteps && !rtg; ++st)
+                        for (int st = 0; st < kSeqSteps && !rtg; ++st) {
                             if (const uint16_t c = l->cmdAt(SeqCmd::Delay, st); c && seqCmdParam(c)) rtg = true;
+                            // RTG on a DMA track: the STYF routines
+                            if (t >= kSyrDmaTrack0 && l->rtg[size_t(st)] > 0 && l->pat[size_t(st)] >= 0) rtg = true;
+                        }
         // A sound LFO or echo: the STYF routines, whatever plays it.
         for (int t = kSyrDrumTrack; t < kSyrDmaTrack0 + kSyrDmaTracks; ++t)
             if ((trackMask >> t) & 1u && trackPatch(t).echo.on)
@@ -1792,12 +1830,13 @@ struct Writer {
                 return false;
             }
             std::vector<Item> first, loop;
-            if (!orderList(*s.data, first, loop)) {
+            if (!orderList(*s.data, first, loop, s.global.speed)) {
                 error = "A Song without a pattern to play, or too long once its repeats are unrolled.";
                 return false;
             }
             walkVolIn(*s.data, first, loop);
             const GlobalParams& g = s.global;
+            const bool ticks = g.timing == SeqTiming::Ticks;
             if (g.timing == SeqTiming::Bpm && std::fabs(g.swing - 50) > 1e-9) rep.add("Swing not played");
             if (g.seqClock != SeqClock::Internal) rep.add("Sequencer clock other than Free run: played at its tempo");
             o.even();
@@ -1818,7 +1857,9 @@ struct Writer {
                     patRefs.push_back({o.here(), {s.data, it.pattern}});
                     o.u16(0);
                     o.u16(it.bpm);
-                    o.u16((it.noteOff ? 1 : 0) | (it.back >= 0 ? 2 | std::min(it.back, 255) << 8 : 0));
+                    // (bit 1: the BPM rows' tempo after a jump back; bits 3-7, in Ticks: the speed)
+                    o.u16((it.noteOff ? 1 : 0) | (it.back >= 0 ? 2 | std::min(it.back, 255) << 8 : 0) |
+                          (ticks && it.speedBack > 0 ? std::min(it.speedBack, kSpeedMax) << 3 : 0));
                 }
         }
         o.even();

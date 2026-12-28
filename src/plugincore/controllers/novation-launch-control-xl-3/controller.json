@@ -1,0 +1,105 @@
+{
+  "format": 1,
+  "id": "novation-launch-control-xl-3",
+  "name": "Launch Control XL 3 (DAW mode)",
+  "status": {
+    "level": "pending",
+    "by": "Indus",
+    "note": "Launch Control XL 3"
+  },
+  "vendor": "Novation",
+  "script": "controller.lua",
+  "ports": {
+    "in": [
+      "LCXL3 1 DAW",
+      "LCXL3 2 DAW",
+      "LCXL3 3 DAW",
+      "LCXL3 4 DAW",
+      "LCXL3 5 DAW",
+      "LCXL3 6 DAW",
+      "LCXL3 7 DAW",
+      "LCXL3 8 DAW",
+      "MIDIIN2 (LCXL3",
+      "Launch Control XL 3 DAW"
+    ],
+    "out": [
+      "LCXL3 1 DAW",
+      "LCXL3 2 DAW",
+      "LCXL3 3 DAW",
+      "LCXL3 4 DAW",
+      "LCXL3 5 DAW",
+      "LCXL3 6 DAW",
+      "LCXL3 7 DAW",
+      "LCXL3 8 DAW",
+      "MIDIIN2 (LCXL3",
+      "Launch Control XL 3 DAW"
+    ]
+  },
+  "init": [
+    "9F 0C 7F",
+    "B6 1E 01"
+  ],
+  "exit": [
+    "9F 0C 00"
+  ],
+  "map": [
+    {
+      "key": "CC5",
+      "id": "mixFad@0",
+      "range": true,
+      "channel": 16
+    },
+    {
+      "key": "CC6",
+      "id": "mixFad@1",
+      "range": true,
+      "channel": 16
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad@2",
+      "range": true,
+      "channel": 16
+    },
+    {
+      "key": "CC8",
+      "id": "mixFad@3",
+      "range": true,
+      "channel": 16
+    },
+    {
+      "key": "CC9",
+      "id": "mixFad@4",
+      "range": true,
+      "channel": 16
+    },
+    {
+      "key": "CC10",
+      "id": "mixFad@5",
+      "range": true,
+      "channel": 16
+    },
+    {
+      "key": "CC11",
+      "id": "mixFad@6",
+      "range": true,
+      "channel": 16
+    },
+    {
+      "key": "CC12",
+      "id": "mixFad@7",
+      "range": true,
+      "channel": 16
+    },
+    {
+      "key": "CC116",
+      "id": "cmd:playStop",
+      "channel": 1
+    },
+    {
+      "key": "CC118",
+      "id": "cmd:record",
+      "channel": 1
+    }
+  ]
+}

@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <string_view>
 #include <mutex>
 #include <new>
 
@@ -82,6 +83,53 @@ bool looksLikeSndh(std::span<const uint8_t> data) noexcept {
 
 // Unpacks Ice, checks the mark and the size (the image must fit above the load address), reads the header tags
 // (AtariAudio's rules, with bounds), then the subsong names and the play-entry patch.
+std::vector<uint8_t> sndhSubsongTags(int defaultSubsong, int subsongs, const std::vector<std::string>& names) {
+    std::vector<uint8_t> o;
+    const auto text = [&o](std::string_view s) { o.insert(o.end(), s.begin(), s.end()); };
+    if (defaultSubsong > 1 && defaultSubsong <= subsongs) {
+        const std::string nn = (defaultSubsong < 10 ? "0" : "") + std::to_string(defaultSubsong);
+        text("!#"), text(nn), o.push_back(0);
+        text("#!"), text(nn);
+    }
+    if (o.size() & 1) o.push_back(0);
+    const size_t n = size_t(std::max(subsongs, 0));
+    if (std::none_of(names.begin(), names.end(), [](const std::string& s) { return !s.empty(); })) return o;
+    const size_t table = 4 + 2 * n;  // a tag and its words
+    std::vector<size_t> at(n);  // each name's offset from the first table
+    size_t off = 2 * table;
+    for (size_t k = 0; k < n; ++k) {
+        at[k] = off;
+        off += (k < names.size() ? names[k].size() : 0) + 1;
+    }
+    for (const size_t t : {size_t(0), table}) {
+        text(t ? "#!SN" : "!#SN");
+        for (size_t k = 0; k < n; ++k) {
+            const size_t d = at[k] - t;
+            o.push_back(uint8_t(d >> 8)), o.push_back(uint8_t(d));
+        }
+    }
+    for (size_t k = 0; k < n; ++k) {
+        if (k < names.size()) text(names[k]);
+        o.push_back(0);
+    }
+    return o;
+}
+
+std::string sndhFlagLetters(const SndhFlags& f) {
+    std::string s;
+    if (f.timer[0]) s += 'a';
+    if (f.timer[1]) s += 'b';
+    if (f.timer[2]) s += 'd';
+    if (f.ste) s += 'e';
+    if (f.digi) s += 'g';
+    if (f.microwire) s += 'l';
+    s += 'y';
+    for (int r = 0; r < 4; ++r)
+        if (f.rate[r]) s += char('0' + r);
+    if (f.stereo) s += 'S';
+    return s;
+}
+
 SndhParseResult parseSndh(std::span<const uint8_t> data) {
     SndhParseResult r;
     SndhFile f;
@@ -120,7 +168,8 @@ SndhParseResult parseSndh(std::span<const uint8_t> data) {
     // Tags from byte 16 to the target of the first BRA, in AtariAudio's order of tests; an unknown byte is skipped
     // one at a time, so padding and unknown tags are passed over.
     for (size_t at = 16; at + 4 <= end;) {
-        if (h.has(at, "!#SN")) {  // table of the subsong names, read below
+        // The table of the subsong names, read below: "!#SN" (AtariAudio) or "#!SN" (the SNDH 2.2 specification).
+        if (h.has(at, "!#SN") || h.has(at, "#!SN")) {
             namesAt = at;
             namesCount = si.subsongs;
             // The names after the table are text, not tags: a name such as "TITLE THEME" or "Track ##2" changed the
@@ -136,6 +185,11 @@ SndhParseResult parseSndh(std::span<const uint8_t> data) {
         if (h.has(at, "!#")) {
             si.defaultSubsong = h.number(at + 2);
             at = h.skip(at + 2);
+            ++tags;
+        } else if (h.has(at, "#!") && at + 4 <= end && d[at + 2] >= '0' && d[at + 2] <= '9' && d[at + 3] >= '0' && d[at + 3] <= '9') {
+            // "#!nn" of the specification: two digits, no zero byte.
+            si.defaultSubsong = h.number(at + 2, 2);
+            at += 4;
             ++tags;
         } else if (h.has(at, "TITL")) {
             si.title = h.text(at + 4);
@@ -556,9 +610,13 @@ bool SndhStream::waitFor(uint64_t end, int timeoutMs) const noexcept {
 // routine sets ready_ to UINT64_MAX, so the reader no longer waits for it.
 void SndhStream::work() {
     using namespace std::chrono_literals;
-    SndhCapture capture(*file_, subsong_, options_.rate);
-    capture.setSpeed(speed_.load(std::memory_order_relaxed));
-    capture.setVbl(vbl_.load(std::memory_order_relaxed));
+    auto capture = std::make_unique<SndhCapture>(*file_, subsong_, options_.rate);
+    capture->setSpeed(speed_.load(std::memory_order_relaxed));
+    capture->setVbl(vbl_.load(std::memory_order_relaxed));
+    // The cycle where the capture running started: its events are timed from there, a capture started again
+    // from the init after the last one's pass.
+    uint64_t base = 0;
+    const auto readyAt = [&] { return base + capture->cycleOf(capture->sample()); };
     const uint64_t ahead = uint64_t(options_.lookahead * double(SndhCapture::kClock));
     const uint64_t chunk = std::max<uint64_t>(1, options_.rate / 100);  // 10 ms of capture at a time
     std::vector<SndhEvent> events;
@@ -577,7 +635,7 @@ void SndhStream::work() {
                 std::this_thread::sleep_for(2ms);
                 continue;
             }
-            ready_.store(alive ? capture.cycleOf(capture.sample()) : UINT64_MAX, std::memory_order_release);
+            ready_.store(alive ? readyAt() : UINT64_MAX, std::memory_order_release);
             if (!alive) {
                 failed_.store(true, std::memory_order_release);
                 return;
@@ -595,11 +653,29 @@ void SndhStream::work() {
         }
         events.clear();
         sent = 0;
-        if (const uint32_t speed = speed_.load(std::memory_order_relaxed); speed != capture.speed())
-            capture.setSpeed(speed);
-        if (const uint32_t vbl = vbl_.load(std::memory_order_relaxed); vbl != capture.vbl()) capture.setVbl(vbl);
-        alive = capture.run(capture.sample() + chunk, events);
-        if (events.empty()) ready_.store(alive ? capture.cycleOf(capture.sample()) : UINT64_MAX, std::memory_order_release);
+        if (const uint32_t speed = speed_.load(std::memory_order_relaxed); speed != capture->speed())
+            capture->setSpeed(speed);
+        if (const uint32_t vbl = vbl_.load(std::memory_order_relaxed); vbl != capture->vbl()) capture->setVbl(vbl);
+        // The end of the pass of a routine that falls silent there: the capture stops at the sample of the
+        // play call after it, then starts again from the init, timed on from there.
+        uint64_t until = capture->sample() + chunk;
+        if (const uint64_t at = restart_.load(std::memory_order_relaxed); at > 0) {
+            if (capture->ticks() >= at) {
+                base = readyAt();
+                capture = std::make_unique<SndhCapture>(*file_, subsong_, options_.rate);
+                capture->setSpeed(speed_.load(std::memory_order_relaxed));
+                capture->setVbl(vbl_.load(std::memory_order_relaxed));
+            } else {
+                // The play calls before the end: the next at samplesToTick(), then one per tick; up to the one after.
+                const uint64_t calls = at - capture->ticks();
+                until = std::min(until, capture->sample() + capture->samplesToTick() + calls * capture->samplesPerTick());
+            }
+        }
+        const size_t from = events.size();
+        alive = capture->run(until, events);
+        if (base > 0)
+            for (size_t i = from; i < events.size(); ++i) events[i].cycle += base;
+        if (events.empty()) ready_.store(alive ? readyAt() : UINT64_MAX, std::memory_order_release);
     }
 }
 

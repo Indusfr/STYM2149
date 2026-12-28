@@ -34,6 +34,9 @@ public:
     void cancel() noexcept { cancel_.store(true, std::memory_order_relaxed); }
     // Message thread: true if the job has just finished (`done` called).
     bool poll();
+    // Message thread: waits up to maxMs for the job to end by itself (not cancelled), then poll (a saved
+    // file's length finished before the editor closes). True if it ended.
+    bool finish(int maxMs);
 
 private:
     std::thread thread_;

@@ -116,6 +116,11 @@ double placeTransportRow(const TransportRow& r, double x, double y, double w, bo
     r.insNum.setMinWidth(std::max(40.0, r.insNum.widthFor("127")));
     std::vector<FlexItem> rt = {{nullptr, tbarW, 38}, btn(r.metro, 14), lab(r.labLaunch, 14), btn(r.launch),
                                 lab(r.labTrack, 14), btn(r.trackSel)};
+    // Tap after the metronome: the two as wide as the transport, 4 px apart, their room one item, placed by
+    // hand below; the row keeps its room (52 px for the metronome before, the Piano Roll's row full).
+    constexpr double kTapGap = 4;
+    const double metroW = r.tap ? kTransW : rt[1].width;
+    if (r.tap) rt[1].width = metroW + kTapGap + kTransW;
     // M over S of the track, in a column as wide as one of them, 2 px apart: placed by hand below.
     constexpr double kMsW = 18, kMsH = 18;
     const size_t msAt = rt.size();
@@ -159,6 +164,11 @@ double placeTransportRow(const TransportRow& r, double x, double y, double w, bo
             b->setBox({bx, by, kArrowW, 38});
             bx += kArrowW + 6;
         }
+    }
+    if (r.tap) {
+        const gemui::Box mt = rt[1].box;
+        r.metro.setBox({mt.x, mt.y, metroW, mt.h});
+        r.tap->setBox({mt.x + metroW + kTapGap, mt.y, kTransW, mt.h});
     }
     if (r.mute && r.solo) {
         const gemui::Box ms = rt[msAt].box;

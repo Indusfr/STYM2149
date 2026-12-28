@@ -1,5 +1,5 @@
 STARTFONT 2.1
-COMMENT STYM2149: GEM 8x8 system font (EmuTOS bios/fnt_st_8x8.c), the 151 characters of the interface.
+COMMENT STYM2149: GEM 8x8 system font (EmuTOS bios/fnt_st_8x8.c), the 152 characters of the interface.
 COMMENT Glyphs of EmuTOS (https://emutos.sourceforge.io), GPL-2.0-or-later; see assets/README.md.
 FONT -EmuTOS-GEM 8x8-Medium-R-Normal--8-80-72-72-C-80-ISO10646-1
 SIZE 8 72 72
@@ -14,7 +14,7 @@ FONT_DESCENT 1
 CHARSET_REGISTRY "ISO10646"
 CHARSET_ENCODING "1"
 ENDPROPERTIES
-CHARS 151
+CHARS 152
 STARTCHAR U+0020
 ENCODING 32
 SWIDTH 1000 0
@@ -2277,6 +2277,21 @@ BITMAP
 00
 00
 00
+00
+00
+ENDCHAR
+STARTCHAR U+221E
+ENCODING 8734
+SWIDTH 1000 0
+DWIDTH 8 0
+BBX 8 8 0 -1
+BITMAP
+66
+F7
+99
+99
+EF
+66
 00
 00
 ENDCHAR

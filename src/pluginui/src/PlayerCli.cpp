@@ -13,6 +13,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <random>
 #include <span>
 #include <set>
 #include <utility>
@@ -23,6 +24,8 @@
 #include "plugincore/MaxYmImport.h"
 #include "plugincore/Offline.h"
 #include "plugincore/ProjectFiles.h"
+#include "plugincore/ReplayBinImport.h"
+#include "plugincore/RegisterImport.h"
 #include "plugincore/TTrakImport.h"
 #include "plugincore/XmImport.h"
 #include "plugincore/YmTune.h"
@@ -219,6 +222,12 @@ std::optional<Item> openItem(const std::string& path, const Options& o, Io& io, 
         return converted([song](plugin::NonParamState& x) { return plugin::importArkos(*song, x); },
                          {tagText(song->title), tagText(song->author), false}, "Arkos Tracker");
     }
+    // Replay BIN or .SYR module of STYM2149: imported as the Studio imports it.
+    if (!plugin::replayBinModule(data).empty()) {
+        auto bin = std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
+        return converted([bin](plugin::NonParamState& x) { return plugin::importReplayBin(*bin, x); }, {},
+                         replayBinKind(data));
+    }
     plugin::YmTuneLoad load = plugin::loadYmTune(data, it.name);
     if (load.tune) {
         it.tune = std::move(load.tune);
@@ -232,7 +241,8 @@ std::optional<Item> openItem(const std::string& path, const Options& o, Io& io, 
     }
     if (load.error == "Unsupported file" && mod) return module(*mod);
     error = load.error == "Unsupported file"
-                ? "not a YM, SNDH, SC68, PT3, VGM, maxYMiser, YM-Tracker, TTrak, Arkos Tracker, XM, MOD, S3M, OKT or STYM2149 file"
+                ? "not a YM, SNDH, SC68, PT3, VGM, maxYMiser, YM-Tracker, TTrak, Arkos Tracker, XM, MOD, S3M, OKT, Replay BIN or "
+                  "STYM2149 file"
                 : load.error;
     return std::nullopt;
 }
@@ -367,6 +377,15 @@ std::string heading(const Item& it, int subsong) {
     return s;
 }
 
+// The passes of a title: --loops, otherwise the playlist's own (0: on and on), otherwise 1.
+int loopsOf(const Item& it, int subsong, const Options& o) {
+    if (o.loopsGiven || o.playlistLoops.empty()) return o.loops;
+    if (const auto f = o.playlistLoops.find(it.path + '\t' + std::to_string(subsong)); f != o.playlistLoops.end())
+        return f->second;
+    if (const auto f = o.playlistLoops.find(it.path); f != o.playlistLoops.end()) return f->second;
+    return o.loops;
+}
+
 // The settings of one pass, or of `loops` passes of a tune of known length.
 plugin::PlayerExportSettings settingsFor(const Item& it, int subsong, const Options& o, uint32_t rate) {
     plugin::PlayerExportSettings s;
@@ -374,31 +393,44 @@ plugin::PlayerExportSettings settingsFor(const Item& it, int subsong, const Opti
     s.speed = o.speed;
     s.seconds = o.seconds;
     s.fade = o.fade;
+    s.asHeard = !o.raw;
+    s.speaker = o.raw ? 0 : o.speaker;  // --raw wins over --speaker
     if (it.tune) {
-        const double pass = passSeconds(*it.tune, subsong, o.speed);
-        if (pass <= 0) {
-            s.loop = true;  // unknown length: --seconds of music
-        } else if (o.loops > 1) {
+        double pass = passSeconds(*it.tune, subsong, o.speed);
+        // A tune without its length: measured until its loop, else --seconds of music.
+        if (pass <= 0 && plugin::measureTuneLength(*it.tune, subsong) > 0) pass = passSeconds(*it.tune, subsong, o.speed);
+        const int loops = loopsOf(it, subsong, o);
+        if (pass <= 0 || loops == 0) {
+            s.loop = true;  // unknown length, or on and on: --seconds of music
+        } else if (loops > 1) {
             s.loop = true;
-            s.seconds = std::min(plugin::kOfflineMaxSeconds, pass * o.loops);
+            s.seconds = std::min(plugin::kOfflineMaxSeconds, pass * loops);
         }
     }
     return s;
 }
 
 // --list: what each file is, its tags, and for a tune the length and replay rate of each subsong (nothing rendered).
+// A list of several titles (a playlist): each one numbered, then their count and total length (a pass of
+// each subsong that plays), the titles of unknown length told apart.
 int list(const std::vector<std::string>& files, const Options& o, Io& io) {
     int status = 0;
-    for (const std::string& f : files) {
+    const bool numbered = files.size() > 1;
+    double total = 0;
+    int unknown = 0;
+    for (size_t at = 0; at < files.size(); ++at) {
+        const std::string& f = files[at];
         if (cancelled(io)) return 130;
         std::string error;
         const std::optional<Item> it = openItem(PlayerView::filePath(f), o, io, error);
         if (!it) {
             io.err(PlayerView::filePath(f) + ": " + error);
             status = 1;
+            ++unknown;
             continue;
         }
-        std::string line = it->name + "\n  format: " + it->kind;
+        std::string line = (numbered ? std::to_string(at + 1) + "/" + std::to_string(files.size()) + "  " : "") +
+                           it->name + "\n  format: " + it->kind;
         if (!it->title.empty()) line += "\n  title: " + it->title;
         if (!it->author.empty()) line += "\n  author: " + it->author;
         if (it->tune) {
@@ -411,15 +443,73 @@ int list(const std::vector<std::string>& files, const Options& o, Io& io) {
                         "  " + std::to_string(it->tune->frameRate(k)) + " Hz";
             }
             if (it->tune->steDma) line += "\n  plays the STE DMA sound";
+            for (const int k : subsongsOf(*it, o, f)) {
+                const double pass = passSeconds(*it->tune, k, o.speed);
+                if (pass > 0) total += pass;
+                else ++unknown;
+            }
         } else {
-            line += "\n  plays as a project (" +
-                    std::string(it->project->song && !it->project->extras.seq.song.entries.empty() ? "its Song"
-                                                                                                     : "its pattern") +
-                    ")";
+            const bool song = it->project->song && !it->project->extras.seq.song.entries.empty();
+            line += "\n  plays as a project (" + std::string(song ? "its Song" : "its pattern") + ")";
+            // Its length measured (about a hundred times faster than real time) for a list, or its file's.
+            if (numbered || (it->project->length && it->project->song)) {
+                // The one its file holds, else measured, unless --no-length.
+                const std::atomic<bool> never{false};
+                const std::optional<plugin::ProjectLength> l =
+                    it->project->length && it->project->song ? it->project->length
+                    : o.noLength ? std::nullopt
+                                 : plugin::measureProject(it->project->values, it->project->extras, song,
+                                                          io.cancel ? *io.cancel : never);
+                if (l && l->frames) {
+                    const double pass = l->frames / 50.0 * 100.0 / o.speed;
+                    line += "\n  length: " + clock(pass);
+                    total += pass;
+                } else {
+                    ++unknown;
+                }
+            }
         }
         io.out(line);
     }
+    if (numbered)
+        io.out(std::to_string(files.size()) + " titles, " + clock(total) + " in all (a pass of each)" +
+               (unknown ? ", " + std::to_string(unknown) + " of unknown length not counted" : std::string()));
     return status;
+}
+
+// --playlist-out: the list, playlists opened and --shuffle/--start applied, written as the Player writes its
+// playlists (#EXTM3U, its #STYM2149 lines), nothing played.
+int writePlaylist(const std::vector<std::string>& files, const Options& o, Io& io) {
+    // Each path from the current folder, as the Player's Save playlist writes them (review): a relative one
+    // would be read from the playlist's own folder. Its subsongs, removed subsongs and Loops follow it.
+    std::vector<std::string> list;
+    std::map<std::string, std::set<int>> removed;
+    std::map<std::string, int> loops;
+    const auto full = [&io](const std::string& p) { return io.absolute ? io.absolute(p) : p; };
+    for (const std::string& e : files) {
+        const std::string path = PlayerView::filePath(e), to = full(path);
+        list.push_back(to + e.substr(path.size()));
+        if (const auto r = o.removed.find(path); r != o.removed.end()) removed[to] = r->second;
+    }
+    for (const auto& [k, n] : o.playlistLoops) {
+        const size_t tab = k.find('\t');
+        loops[full(k.substr(0, tab)) + (tab == std::string::npos ? std::string() : k.substr(tab))] = n;
+    }
+    const std::string text = PlayerView::m3uOf(list, removed, loops);
+    const std::shared_ptr<ymio::ByteSink> out = io.createFile ? io.createFile(o.playlistOut) : nullptr;
+    if (!out || !out->write(std::span(reinterpret_cast<const uint8_t*>(text.data()), text.size())) || !out->commit()) {
+        io.err(o.playlistOut + ": cannot be written");
+        return 1;
+    }
+    if (!o.quiet) io.out(o.playlistOut + ": " + std::to_string(files.size()) + " titles");
+    return 0;
+}
+
+// --shuffle: the titles in a random order, `first` (an index, -1: none) kept at the head.
+std::vector<std::string> shuffled(std::vector<std::string> files, int first, std::mt19937& draw) {
+    if (first >= 0 && first < int(files.size())) std::rotate(files.begin(), files.begin() + first, files.begin() + first + 1);
+    std::shuffle(files.begin() + (first >= 0 ? 1 : 0), files.end(), draw);
+    return files;
 }
 
 // --export: every file opened first (the jobs: a file and a subsong each), then rendered one after the other.
@@ -494,8 +584,15 @@ int play(const std::vector<std::string>& files, const Options& o, Io& io) {
     if (!out) return 1;
     int status = 0;
     bool any = false;
+    // --start N: the first round from its title N (in a random order, that title first), the next ones whole.
+    std::mt19937 draw(io.seed ? io.seed : std::random_device{}());
+    int first = o.start - 1;
     do {
-        for (const std::string& f : files) {
+        const std::vector<std::string> round =
+            o.shuffle ? shuffled(files, first, draw)
+                      : std::vector<std::string>(files.begin() + std::min<size_t>(size_t(first), files.size()), files.end());
+        first = o.shuffle ? -1 : 0;
+        for (const std::string& f : round) {
             if (cancelled(io)) return 130;
             std::string error;
             const std::optional<Item> it = openItem(PlayerView::filePath(f), o, io, error);
@@ -511,7 +608,7 @@ int play(const std::vector<std::string>& files, const Options& o, Io& io) {
                 s.tags = false;
                 if (!o.quiet) io.out(heading(*it, subsong));
                 // A tune of known length plays its loops in one render; a project, one pass each time.
-                const int passes = it->tune ? 1 : std::max(1, o.loops);
+                const int passes = it->tune ? 1 : std::max(1, loopsOf(*it, subsong, o));
                 for (int k = 0; k < passes; ++k) {
                     StreamSink sink(*out);
                     const std::optional<plugin::AudioExport> a = render(*it, subsong, o, s, sink, io);
@@ -538,7 +635,7 @@ int play(const std::vector<std::string>& files, const Options& o, Io& io) {
 bool wanted(const std::vector<std::string>& args) {
     for (const std::string& a : args)
         if (a == "--play" || a == "--list" || a == "--export" || a.rfind("--export=", 0) == 0 || a == "--help" ||
-            a == "-h" || a == "--version" || a == "-V")
+            a == "-h" || a == "--version" || a == "-V" || a == "--playlist-out" || a.rfind("--playlist-out=", 0) == 0)
             return true;
     return false;
 }
@@ -552,7 +649,7 @@ Options parse(const std::vector<std::string>& args) {
     };
     auto set = [&o, &fail](Action a) {
         if (o.action != Action::None && o.action != a && o.action != Action::Help && o.action != Action::Version)
-            fail("--play, --list and --export cannot be combined");
+            fail("--play, --list, --export and --playlist-out cannot be combined");
         if (o.action != Action::Help && o.action != Action::Version) o.action = a;
     };
     for (size_t i = 0; i < args.size(); ++i) {
@@ -582,6 +679,18 @@ Options parse(const std::vector<std::string>& args) {
         } else if (a == "--export") {
             set(Action::Export);
             if (const auto v = next("a file or a folder")) o.output = *v;
+        } else if (a == "--playlist-out") {
+            set(Action::Playlist);
+            if (const auto v = next("a playlist file (.m3u)")) o.playlistOut = *v;
+        } else if (a == "--shuffle") {
+            o.shuffle = true;
+        } else if (a == "--no-length") {
+            o.noLength = true;
+        } else if (a == "--start") {
+            if (const auto v = next("a title's number")) {
+                if (const std::optional<int> n = number(*v); n && *n >= 1) o.start = *n;
+                else fail("--start: a title's number, from 1");
+            }
         } else if (a == "--help" || a == "-h") {
             o.action = Action::Help;
         } else if (a == "--version" || a == "-V") {
@@ -594,8 +703,12 @@ Options parse(const std::vector<std::string>& args) {
             }
         } else if (a == "--loops") {
             if (const auto v = next("a number")) {
-                if (const std::optional<int> n = number(*v); n && *n >= 1 && *n <= 99) o.loops = *n;
-                else fail("--loops: 1 to 99");
+                if (const std::optional<int> n = number(*v); n && *n >= 1 && *n <= 99) {
+                    o.loops = *n;
+                    o.loopsGiven = true;
+                } else {
+                    fail("--loops: 1 to 99");
+                }
             }
         } else if (a == "--forever") {
             o.forever = true;
@@ -648,6 +761,16 @@ Options parse(const std::vector<std::string>& args) {
                 if (const std::optional<plugin::PlayerFormat> f = formatOf(*v)) o.format = *f;
                 else fail("--format: wav, flac or mp3");
             }
+        } else if (a == "--speaker") {
+            if (const auto v = next("direct, 12 or 14")) {
+                const std::string m = lower(*v);
+                if (m == "direct") o.speaker = 0;
+                else if (m == "12") o.speaker = 1;
+                else if (m == "14") o.speaker = 2;
+                else fail("--speaker: direct, 12 or 14");
+            }
+        } else if (a == "--raw") {
+            o.raw = true;
         } else if (a == "--quiet" || a == "-q") {
             o.quiet = true;
         } else if (a.size() > 1 && a[0] == '-') {
@@ -656,9 +779,12 @@ Options parse(const std::vector<std::string>& args) {
             o.files.push_back(a);
         }
     }
-    if (o.action == Action::None) fail("--play, --list or --export expected");
-    if ((o.action == Action::Play || o.action == Action::List || o.action == Action::Export) && o.files.empty())
+    if (o.action == Action::None) fail("--play, --list, --export or --playlist-out expected");
+    if ((o.action == Action::Play || o.action == Action::List || o.action == Action::Export ||
+         o.action == Action::Playlist) &&
+        o.files.empty())
         fail("no file given");
+    if (o.action == Action::Playlist && o.playlistOut.empty()) fail("--playlist-out: a playlist file (.m3u) expected");
     if (o.action == Action::Export && o.output.empty()) fail("--export: a file or a folder expected");
     if (o.forever && o.action != Action::Play) fail("--forever plays: with --play only");
     return o;
@@ -671,13 +797,19 @@ std::string usage(const std::string& program, const std::string& version) {
            "usage: " + program + " --play FILE... [options]\n"
            "       " + program + " --export OUT FILE... [options]\n"
            "       " + program + " --list FILE...\n"
+           "       " + program + " --playlist-out OUT.m3u FILE...\n"
            "\n"
            "FILE: YM, SNDH, SC68, PT3, VGM, maxYMiser, YM-Tracker, TTrak, Arkos Tracker, XM, MOD, S3M, OKT,\n"
-           "      STYM2149, or a playlist (.m3u, .m3u8)\n"
+           "      Replay BIN (.BIN, .SYR), STYM2149, or a playlist (.m3u, .m3u8)\n"
            "\n"
            "  --play                 play the files on the audio output, one after the other (Ctrl+C stops)\n"
            "  --export OUT           render into OUT (.wav, .flac, .mp3), or into the folder OUT for several\n"
-           "  --list                 show the format, title, author, subsongs and lengths\n"
+           "  --list                 show the format, title, author, subsongs and lengths (a playlist: its\n"
+           "                         titles numbered and its total length)\n"
+           "  --no-length            --list measures no project: one saved without its length is unknown\n"
+           "  --playlist-out OUT     write the list, playlists opened, into the playlist OUT (nothing played)\n"
+           "  --shuffle              the titles in a random order, each once a round (again each round)\n"
+           "  --start N              the list from its title N\n"
            "  --subsong N|all        the subsong to play (the file's default one otherwise)\n"
            "  --loops N              play each file N times (1)\n"
            "  --forever              play the list again and again (--play)\n"
@@ -688,6 +820,8 @@ std::string usage(const std::string& program, const std::string& version) {
            "  --fade S               fade out over the last S seconds (0 to 30)\n"
            "  --rate HZ              output rate (the device's when playing, 48000 when exporting)\n"
            "  --format wav|flac|mp3  format of the files written into a folder (wav)\n"
+           "  --speaker direct|12|14 through the 12\" or 14\" monitor's speaker (direct)\n"
+           "  --raw                  the chip's output flat: no speaker, no STE bass, treble nor glide\n"
            "  --quiet, -q            print nothing but the errors\n"
            "  --help, -h             this help\n"
            "  --version, -V          the version\n"
@@ -696,7 +830,7 @@ std::string usage(const std::string& program, const std::string& version) {
 }
 
 std::vector<std::string> expandPlaylists(const std::vector<std::string>& files, Io& io,
-                                         std::map<std::string, std::set<int>>* removed) {
+                                         std::map<std::string, std::set<int>>* removed, std::map<std::string, int>* loops) {
     std::vector<std::string> out;
     for (const std::string& f : files) {
         const std::string ext = extensionOf(f);
@@ -714,7 +848,10 @@ std::vector<std::string> expandPlaylists(const std::vector<std::string>& files, 
         std::string folder = folderOf(f);
         if (!folder.empty()) folder.pop_back();
         PlayerView::Removed gone;
-        for (std::string& e : PlayerView::readM3u(*text, folder, &gone)) out.push_back(std::move(e));
+        PlayerView::Loops passes;  // its titles' Loops (review B4)
+        for (std::string& e : PlayerView::readM3u(*text, folder, &gone, &passes)) out.push_back(std::move(e));
+        if (loops)
+            for (auto& [k, n] : passes) (*loops)[k] = n;
         if (removed)
             for (auto& [path, set] : gone) (*removed)[PlayerView::filePath(path)].insert(set.begin(), set.end());
     }
@@ -738,15 +875,30 @@ int run(const Options& o, Io& io, const std::string& program) {
         return 2;
     }
     Options x = o;
-    const std::vector<std::string> files = expandPlaylists(o.files, io, &x.removed);
+    std::vector<std::string> files = expandPlaylists(o.files, io, &x.removed, &x.playlistLoops);
     if (files.empty()) {
         io.err(program + ": no file to play");
         return 1;
+    }
+    if (o.start > int(files.size())) {
+        io.err(program + ": --start: the list has " + std::to_string(files.size()) + " title" +
+               (files.size() > 1 ? "s" : ""));
+        return 2;
+    }
+    // --play draws each round itself; the other actions take the list once drawn, or from its title N.
+    if (o.action != Action::Play) {
+        if (o.shuffle) {
+            std::mt19937 draw(io.seed ? io.seed : std::random_device{}());
+            files = shuffled(std::move(files), o.start > 1 ? o.start - 1 : -1, draw);
+        } else {
+            files.erase(files.begin(), files.begin() + (o.start - 1));
+        }
     }
     switch (o.action) {
     case Action::List: return list(files, x, io);
     case Action::Export: return exportFiles(files, x, io);
     case Action::Play: return play(files, x, io);
+    case Action::Playlist: return writePlaylist(files, x, io);
     default: return 2;
     }
 }

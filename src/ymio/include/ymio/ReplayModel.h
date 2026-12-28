@@ -331,6 +331,10 @@ private:
     std::array<int, 4> lmc_ = {40, 20, 20, 1};  // master, left, right, mix (gxx, lxx, rxx, mxx)
     int tracks_ = kSyrDrumTrack + 1;
     std::array<Voice, 3> voices_{};
+    // Ticks: the note held on a channel that a Digidrum hit took, given back at the hit's end (bit ch of
+    // heldMask_).
+    std::array<Voice, 3> held_{};
+    uint8_t heldMask_ = 0;
     Cache cache_{};
     std::array<uint8_t, 16> regs_{};
     bool r13w_ = false, pend13_ = false;

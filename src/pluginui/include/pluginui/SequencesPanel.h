@@ -62,6 +62,7 @@ public:
         int length = 8;
         int first = 0;     // first step shown
         bool live = true;  // table on (otherwise everything is faded)
+        int play = -1;     // the step played: its column as the Piano Roll's playhead, -1 none
         // Preview (OUT): period played at each step by the reference note, that of the note without a table, clock.
         // Defaults until the first refresh: C4 (MIDI 60) at a 2 MHz clock, tone period 478.
         std::array<uint16_t, kSteps> periods{};
@@ -135,6 +136,8 @@ public:
     void addTo(gemui::Widget& window);
     // Values of the focused track (the window's refresh).
     void refresh();
+    // The step the shown table plays, -1 none: the playhead of the rows, as the grid's above them.
+    void setPlay(int step);
     // Places the rows at (x, y), shown when `show` (the table on), inside the table.
     void placeRows(double x, double y, bool show);
     // Places a rule from edge to edge of the content (x - pad to x + width + pad), then the settings, from `y` down;

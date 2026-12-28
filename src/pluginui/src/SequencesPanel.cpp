@@ -41,6 +41,11 @@ namespace {
 constexpr double kGap = 8;
 constexpr double kDeadAlpha = 0.3;  // like #orngrid
 constexpr Color kBorder = gemui::rgb(0x99, 0x99, 0x99), kZero = gemui::rgb(0xDD, 0xDD, 0xDD);
+// The playhead's column as the Piano Roll's (Indus, 11/12/2026 20:10): in Color green, the bars and the black
+// cells in its dark greens; in monochrome grey, the bars black and the values white (its VOL row).
+constexpr Color kPlayBar = gemui::rgb(0x00, 0x44, 0x00), kPlayMid = gemui::rgb(0x00, 0x6B, 0x00),
+                kPlayOn = gemui::rgb(0x00, 0x55, 0x00), kMonoPlay = gemui::rgb(0x70, 0x70, 0x70),
+                kMonoPlayMid = gemui::rgb(0x40, 0x40, 0x40);
 constexpr std::array<const char*, SeqRowsGrid::kRowCount> kRowNames = {"PER", "VIB", "NP", "MIX", "GEN", "FIX", "ENV", "EPR", "TMR", "SDP", "BFM", "OUT"};
 // Channel modes (YM-Tracker, Y40) and generators of the GEN row.
 constexpr std::array<const char*, ymengine::kChannelModes> kModes = {
@@ -153,6 +158,7 @@ int SeqRowsGrid::vibReach() const noexcept {
 // GEN, FIX), the OUT line; the steps beyond the table's length faded.
 void SeqRowsGrid::paint(gemui::Painter& p) {
     const Rect r = bounds();
+    const bool colour = gemui::falconLook() || gemui::prototypeLook();
     auto shadeOf = [](bool dead) {
         return [dead](Color k) { return dead ? gemui::mix(k, colors::kWhite, kDeadAlpha) : k; };
     };
@@ -178,39 +184,49 @@ void SeqRowsGrid::paint(gemui::Painter& p) {
             const Rect cr = cellRect(row, c);
             const int v = valueOf(row, c);
             const bool black = row == Row::Fix && v;
-            p.fill(cr, shade(black ? colors::kBlack : colors::kWhite));
-            p.frame(cr, 1, shade(kBorder));
+            // The step played, every row but VIB, whose cycle runs on its own: the whole cell in the
+            // playhead's colour, its marks in the matching ink.
+            const bool play = c == st_.play && row != Row::ChipVib && !dead;
+            const Color bar = !play ? colors::kBlack : colour ? kPlayBar : colors::kBlack;
+            const Color midInk = !play ? kZero : colour ? kPlayMid : kMonoPlayMid;
+            const Color txt = !play || colour ? colors::kBlack : colors::kWhite;
+            if (play) {
+                p.fill(cr, black ? (colour ? kPlayOn : colors::kBlack) : colour ? colors::kGreen : kMonoPlay);
+            } else {
+                p.fill(cr, shade(black ? colors::kBlack : colors::kWhite));
+                p.frame(cr, 1, shade(kBorder));
+            }
             const Rect in{cr.x + 1, cr.y + 1, cr.w - 2, cr.h - 2};
             switch (row) {
             case Row::Period:
             case Row::EnvPer: {
                 // Grey middle, bar upwards (+) or downwards (-), |v| / 127 of the half height (EPR as PER).
                 const int mid = in.y + in.h / 2;
-                p.fill({in.x, mid, in.w, 1}, shade(kZero));
+                p.fill({in.x, mid, in.w, 1}, shade(midInk));
                 const int half = in.h / 2;
                 const int bh = int(std::ceil(half * std::abs(v) / double(ymengine::kPeriodDeltaMax) - 0.5));
-                if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(colors::kBlack));
+                if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(bar));
                 break;
             }
             case Row::ChipVib: {
                 // As PER, the half height worth the cycle's largest step (vibReach): a step that is not 0 shows.
                 const int mid = in.y + in.h / 2;
-                p.fill({in.x, mid, in.w, 1}, shade(kZero));
+                p.fill({in.x, mid, in.w, 1}, shade(midInk));
                 const int half = in.h / 2;
                 const int bh = v ? std::max(1, int(std::ceil(half * std::abs(v) / double(vibReach()) - 0.5))) : 0;
-                if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(colors::kBlack));
+                if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(bar));
                 break;
             }
             case Row::Noise: {
                 const int bh = int(std::ceil(in.h * v / 31.0 - 0.5));
-                if (bh > 0) p.fill({in.x, in.bottom() - bh, in.w, bh}, shade(colors::kBlack));
+                if (bh > 0) p.fill({in.x, in.bottom() - bh, in.w, bh}, shade(bar));
                 break;
             }
             case Row::Mix:  // the channel mode (v - 1); nothing for the track's mixer
-                if (v > 0) small(std::to_string(v - 1), in, in.y, shade(colors::kBlack));
+                if (v > 0) small(std::to_string(v - 1), in, in.y, shade(txt));
                 break;
             case Row::Gen:
-                if (v > 0) small(kGenChars[size_t(std::min(v, ymengine::kSeqGens - 1))], in, in.y, shade(colors::kBlack));
+                if (v > 0) small(kGenChars[size_t(std::min(v, ymengine::kSeqGens - 1))], in, in.y, shade(txt));
                 break;
             case Row::Fix: break;
             case Row::Env:
@@ -221,22 +237,22 @@ void SeqRowsGrid::paint(gemui::Painter& p) {
                 // half height (TMR alike, in cents: the timer's own rate higher or lower; SDP in levels, the
                 // SID's low steps higher or lower).
                 const int mid = in.y + in.h / 2;
-                p.fill({in.x, mid, in.w, 1}, shade(kZero));
+                p.fill({in.x, mid, in.w, 1}, shade(midInk));
                 const int half = in.h / 2;
                 const int bh = int(std::ceil(half * std::abs(v) / double(maxValue(row)) - 0.5));
-                if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(colors::kBlack));
+                if (bh > 0) p.fill(v > 0 ? Rect{in.x, mid - bh, in.w, bh} : Rect{in.x, mid + 1, in.w, bh}, shade(bar));
                 break;
             }
             case Row::Out: {
                 // Stroke at the pitch offset of the step (high at the top), ±12 semitones over the cell, in the table.
                 // Offset = 12 × log2(note period / step period): a shorter period is a higher pitch.
                 const int mid = in.y + in.h / 2;
-                p.fill({in.x, mid, in.w, 1}, shade(kZero));
+                p.fill({in.x, mid, in.w, 1}, shade(midInk));
                 if (c >= st_.length) break;
                 const double semis =
                     12 * std::log2(double(st_.notePeriod) / std::max<int>(1, st_.periods[size_t(c)]));
                 const int dy = int(std::lround(std::clamp(semis, -12.0, 12.0) / 12 * (in.h / 2 - 1)));
-                p.fill({in.x + 1, mid - dy - 1, in.w - 2, 3}, shade(colors::kBlack));
+                p.fill({in.x + 1, mid - dy - 1, in.w - 2, 3}, shade(bar));
                 break;
             }
             }
@@ -695,6 +711,12 @@ void SequencesPanel::linkMenu() {
 
 // Reads the focused track's patch: enables the controls (not on a percussion track), the grid's state and the values
 // shown (a held slider is left alone).
+void SequencesPanel::setPlay(int step) {
+    SeqRowsGrid::State st = grid_.state();
+    st.play = step;
+    grid_.setState(st);
+}
+
 void SequencesPanel::refresh() {
     // A pitch table of the bank shown: its PER and FIX rows are edited, what belongs to the sound is greyed.
     const bool bank = m_.modTable() != 0;
@@ -704,7 +726,11 @@ void SequencesPanel::refresh() {
     for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{&fix_, &det_, &ana_, &link_, &vibMin_, &vibMax_,
                                                                   &vibCyc_, &vibRamp_, &vibWrite_})
         w->setEnabled(!dr);
-    for (gemui::ValueField* f : {&fixv_, &detv_, &anav_, &minv_, &maxv_, &cycv_, &rampv_}) f->setEditable(!dr);
+    for (gemui::ValueField* f : {&fixv_, &detv_, &anav_, &minv_, &maxv_, &cycv_, &rampv_}) {
+        f->setEditable(!dr);
+        f->setDim(dr);  // greyed with their sliders and labels (Indus, 22/12/2026)
+    }
+    for (gemui::Label* l : {&labFix_, &labDet_, &labAna_, &labVib_, &labMin_, &labMax_, &labCyc_, &labRamp_}) l->setDim(dr);
     // A DMA track plays its sample (Indus, 26/10/2026): the table pitch, PER, FIX, the slides and the vibrato
     // move it through the timer column, VOL its level; the noise, the mixer, the generator, the square, the envelope
     // and the hard sync are greyed, their tooltips saying why.
@@ -764,6 +790,7 @@ void SequencesPanel::refresh() {
     st.notePeriod = ymengine::tonePeriodFor(ymengine::noteHz(st.refNote, st.a4Hz), clock);
     st.clockHz = clock.hz();
     st.latin = m_.host_.prefOn("noteNames", false);
+    st.play = grid_.state().play;  // the engine's, set by setPlay
     grid_.setState(st);
 
     if (m_.dragging_ != &fix_) fix_.setValue(p.fixedNote);

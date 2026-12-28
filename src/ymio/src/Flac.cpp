@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdio>
+#include <string_view>
 
 namespace stym::ymio {
 
@@ -337,12 +339,73 @@ std::string tagText(const std::string& s) {
     return out;
 }
 
+std::string replayGainText(double db) {
+    char b[16];
+    const double v = std::isfinite(db) ? std::clamp(db, -99.99, 99.99) : 0.0;
+    std::snprintf(b, sizeof b, "%+06.2f dB", v);
+    return b;
+}
+
+std::string replayPeakText(double peak) {
+    char b[16];
+    const double v = std::isfinite(peak) ? std::clamp(peak, 0.0, 9.999999) : 1.0;
+    std::snprintf(b, sizeof b, "%.6f", v);
+    return b;
+}
+
+std::vector<std::pair<std::string, std::string>> replayGainFields(const AudioTags& tags) {
+    std::vector<std::pair<std::string, std::string>> f;
+    if (tags.trackGain) {
+        f.emplace_back(kTrackGainKey, replayGainText(0));
+        f.emplace_back(kTrackPeakKey, replayPeakText(1));
+    }
+    if (tags.albumGain) {
+        f.emplace_back(kAlbumGainKey, replayGainText(0));
+        f.emplace_back(kAlbumPeakKey, replayPeakText(1));
+    }
+    return f;
+}
+
+std::vector<std::pair<size_t, std::string>> replayGainPatches(std::span<const uint8_t> bytes, bool album, double db,
+                                                              double peak) {
+    const std::span<const uint8_t> head = bytes.first(std::min<size_t>(bytes.size(), 65536));
+    std::vector<std::pair<size_t, std::string>> out;
+    auto place = [&](std::string_view key, std::string value) {
+        const auto it = std::search(head.begin(), head.end(), key.begin(), key.end());
+        const size_t at = size_t(it - head.begin()) + key.size();
+        if (it == head.end() || at + 1 + value.size() > head.size() || (head[at] != '=' && head[at] != 0)) return false;
+        out.emplace_back(at + 1, std::move(value));
+        return true;
+    };
+    if (!place(album ? kAlbumGainKey : kTrackGainKey, replayGainText(db)) ||
+        !place(album ? kAlbumPeakKey : kTrackPeakKey, replayPeakText(peak)))
+        return {};
+    return out;
+}
+
+bool patchReplayGain(std::span<uint8_t> bytes, bool album, double db, double peak) {
+    const auto patches = replayGainPatches(bytes, album, db, peak);
+    for (const auto& [at, text] : patches) std::copy(text.begin(), text.end(), bytes.begin() + ptrdiff_t(at));
+    return !patches.empty();
+}
+
+bool ReplayGainSlots::write(ByteSink& sink, double db, double top) const {
+    // Both places known, or nothing written (never over the start of the file).
+    if (gain == 0 || peak == 0) return sink.ok();
+    const std::string g = replayGainText(db), p = replayPeakText(top);
+    const uint64_t end = sink.position();
+    return sink.seek(gain) && sink.write({reinterpret_cast<const uint8_t*>(g.data()), g.size()}) &&
+           sink.seek(peak) && sink.write({reinterpret_cast<const uint8_t*>(p.data()), p.size()}) && sink.seek(end);
+}
+
 // "fLaC", then the metadata blocks (1-byte header: last-block flag and type, 24-bit size): STREAMINFO (type 0) and,
 // with tags, VORBIS_COMMENT (type 4).
 FlacWriter::FlacWriter(ByteSink& sink, int bits, uint32_t rate, const AudioTags& tags)
     : sink_(sink), bits_(bits == 24 ? 24 : 16), rate_(std::clamp<uint32_t>(rate, 1, kMaxRate)) {
     const std::string title = tagText(tags.title), artist = tagText(tags.artist), genre = tagText(tags.genre);
-    const bool comments = !title.empty() || !artist.empty() || !genre.empty();
+    const auto gains = replayGainFields(tags);
+    const bool comments = !title.empty() || !artist.empty() || !genre.empty() || !gains.empty();
+    const uint64_t base = sink_.position();
     std::vector<uint8_t> h = {'f', 'L', 'a', 'C'};
     h.push_back(comments ? 0x00 : 0x80);  // STREAMINFO, last block when there are no tags
     be(h, 34, 3);
@@ -357,14 +420,24 @@ FlacWriter::FlacWriter(ByteSink& sink, int bits, uint32_t rate, const AudioTags&
         if (!title.empty()) fields.push_back("TITLE=" + title);
         if (!artist.empty()) fields.push_back("ARTIST=" + artist);
         if (!genre.empty()) fields.push_back("GENRE=" + genre);
+        for (const auto& [key, value] : gains) fields.push_back(key + "=" + value);
         le32(c, uint32_t(fields.size()));
+        std::vector<size_t> at;  // where each field's text starts in c
         for (const std::string& f : fields) {
             le32(c, uint32_t(f.size()));
+            at.push_back(c.size());
             c.insert(c.end(), f.begin(), f.end());
         }
         h.push_back(0x80 | 4);  // VORBIS_COMMENT, last block
         be(h, uint32_t(c.size()), 3);
+        const size_t start = h.size();
         h.insert(h.end(), c.begin(), c.end());
+        // The track's values, after "KEY=".
+        for (size_t k = 0; k < fields.size(); ++k) {
+            const size_t eq = fields[k].find('=') + 1;
+            if (fields[k].rfind(kTrackGainKey, 0) == 0) slots_.gain = base + start + at[k] + eq;
+            if (fields[k].rfind(kTrackPeakKey, 0) == 0) slots_.peak = base + start + at[k] + eq;
+        }
     }
     sink_.write(h);
     left_.reserve(kBlock);

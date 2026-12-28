@@ -2,6 +2,7 @@
   "format": 1,
   "id": "novation-launchpad-mk2",
   "name": "Launchpad MK2",
+  "status": "documentation",
   "vendor": "Novation",
   "ports": {
     "in": [
@@ -20,19 +21,27 @@
   "map": [
     {
       "key": "CC104",
-      "id": "cmd:prevPattern"
+      "id": "cmd:sessionUp"
     },
     {
       "key": "CC105",
-      "id": "cmd:nextPattern"
+      "id": "cmd:sessionDown"
     },
     {
       "key": "CC106",
-      "id": "cmd:prevTrack"
+      "id": "cmd:sessionLeft"
     },
     {
       "key": "CC107",
-      "id": "cmd:nextTrack"
+      "id": "cmd:sessionRight"
+    },
+    {
+      "key": "CC109",
+      "id": "cmd:modeDrums"
+    },
+    {
+      "key": "CC110",
+      "id": "cmd:modeKeys"
     }
   ],
   "grid": {
@@ -68,6 +77,20 @@
       11,
       2
     ],
-    "pulseChannel": 3
+    "pulseChannel": 3,
+    "buttons": {
+      "scenes": [
+        "Note89",
+        "Note79",
+        "Note69",
+        "Note59",
+        "Note49",
+        "Note39",
+        "Note29",
+        "Note19"
+      ],
+      "session": "CC108",
+      "mixer": "CC111"
+    }
   }
 }

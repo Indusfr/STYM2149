@@ -393,6 +393,7 @@ MainWindow::MainWindow(Host& host) : SettingsOwner(host) {
 }
 
 MainWindow::~MainWindow() {
+    finishLengths();  // a file just saved gets its length
     // The controller script's on_exit first, while every window it may reach still exists: the members are destroyed
     // in reverse order, the Polymetry and Timer B windows before session_ (review 22/11/2026, R30). The lights off
     // before it, as when the port closes (non-regression 23/11/2026, N2).
@@ -609,7 +610,7 @@ void MainWindow::build() {
              &labType_, &fxSel_, &genSep_, &labRatio_, &ratio_, &ratioX_, &ratiov_, &labOwnHz_, &ownHzv_, &labSyncSq_,
              &syncSq_, &labVmin_,
              &vmin_, &vminv_,
-             &labKitInst_, &kitInstSel_, &kitPlay_, &kitReset_, &kitBank_, &kitName_, &labSlot_, &labDigiCh_, &digiChSel_, &digiChHint_, &digiEdit_, &drumWave_,
+             &labKitInst_, &kitInstSel_, &kitPlay_, &kitReset_, &kitBank_, &kitName_, &kitChoke_, &labSlot_, &labDigiCh_, &digiChSel_, &digiChHint_, &digiEdit_, &drumWave_,
              &digiHint_, &labDmaSlot_, &dmaEdit_, &dmaWave_, &dmaHint_})
         genFs_.add(*w);
     for (gemui::Widget* w : std::initializer_list<gemui::Widget*>{
@@ -877,8 +878,8 @@ void MainWindow::build() {
                     "in 3 ch, the DMA type on any track in 16 to 64 ch");
     master_.setRange(0, 100, 1);
     // Output (Indus, 09/11/2026 02:59; Master before): the level of what STYM2149 sends to the host or the
-    // sound card, the Master of the Mixer.
-    master_.setTip("Output level of STYM2149: the Master of the Mixer");
+    // sound card. Its own parameter, after everything; the Master of the Mixer is the level of the YM mix.
+    master_.setTip("Output level of STYM2149: what goes to the sound card or the host, after everything (70: 0 dB)");
     masterv_.setMinChars(3);
 
     // Window buttons.
@@ -984,6 +985,8 @@ void MainWindow::build() {
     add(session_);
     add(help_);
     add(badge_);  // #learnBadge, in front of the windows
+    add(knobBadge_);  // a knob's name and value, 1 s
+    knobBadge_.setVisible(false);
 
     // Prototype ids of the sliders and buttons that MIDI learn can learn. The learned map (preferences) stores
     // these ids, so they must not change.
@@ -1053,7 +1056,9 @@ void MainWindow::wireControls() {
             toggleCompactSynth();
             return;
         }
-        if (player())
+        if (player() && PlayerPanel::viewOf(host_) == 2)
+            playerView_.miniBack();  // Mini: the view it came from
+        else if (player())
             playerView_.toggleCompact();
         else
             setView(!synth());
@@ -1382,6 +1387,8 @@ void MainWindow::wireControls() {
             return true;
         };
     }
+    kitChoke_.setTip(std::string(kit_.chokeBox().tip()));
+    kitChoke_.onChange = [this](bool on) { kit_.setChoke(on); };
     kitPlay_.onClick = [this] { kit_.audition(); };
     kitReset_.onClick = [this] { kit_.resetInst(); };
     kitBank_.onClick = [this] { kit_.kitMenu(kitBank_); };
@@ -1742,11 +1749,11 @@ void MainWindow::wireControls() {
         items.push_back(std::move(mix));
         popup(compSel_, std::move(items), ste ? 1 : 0);
     };
-    bindSlider(master_, [this](double v) { set(Global::Master, float(v)); });
+    bindSlider(master_, [this](double v) { set(Global::Output, float(v)); });
     masterv_.onCommit = [this](const std::string& s) {
         const double v = gemui::readDecimal(s);
         if (s.empty() || !std::isfinite(v)) return false;
-        set(Global::Master, float(std::clamp(std::round(v), 0.0, 100.0)));
+        set(Global::Output, float(std::clamp(std::round(v), 0.0, 100.0)));
         return true;
     };
 
@@ -1842,6 +1849,19 @@ void MainWindow::buildMenus() {
             MenuItem keys = item("Shortcuts", "^?");
             keys.pick = [this] { help_.show(); };  // openHelp
             items.push_back(std::move(keys));
+            // The PDF manuals (Indus, 11/12/2026 16:33): in French for a French interface, in English otherwise.
+            const bool fr = uiLanguage().rfind("fr", 0) == 0;
+            for (const auto& [label, base] : {std::pair<const char*, const char*>{"Manual", "MANUAL"},
+                                              {"Controllers manual", "CONTROLLERS"}}) {
+                const std::string file = std::string(base) + (fr ? ".fr.pdf" : ".pdf");
+                MenuItem doc = item(label);
+                doc.disabled = !host_.hasDocument(file);
+                doc.why = "Not installed with this copy";
+                doc.pick = [this, file] {
+                    if (!host_.openDocument(file)) showMessage("Cannot open " + file);
+                };
+                items.push_back(std::move(doc));
+            }
             break;
         }
         case 1: {  // File
@@ -2269,7 +2289,8 @@ void MainWindow::buildMenus() {
                 devices.why = "The host chooses the audio output and sends MIDI to the plugin";
             }
             items.push_back(std::move(devices));
-            if (const int now = host_.zoom(); now > 0) {
+            // Not in the Player's Mini view, which full screen leaves (Indus, 25/12/2026 10:21): never a zoom.
+            if (const int now = host_.zoom(); now > 0 && !(player() && playerView_.mini())) {
                 MenuItem zoom = item("Zoom");
                 zoom.subMarks = true;
                 zoom.subCur = -1;
@@ -2278,6 +2299,11 @@ void MainWindow::buildMenus() {
                     z.raw = true;
                     if (p == now) zoom.subCur = int(zoom.sub.size());
                     z.pick = [this, p] { setZoom(p); };
+                    // Too large: its desktop cannot hold the main window (Indus, 26/12/2026 19:04).
+                    if (!zoomFits(p)) {
+                        z.disabled = true;
+                        z.why = "Too large for this screen";
+                    }
                     zoom.sub.push_back(std::move(z));
                 }
                 // Out of full screen, greyed (Indus, 21/11/2026 04:10).
@@ -2291,6 +2317,12 @@ void MainWindow::buildMenus() {
             // The Player view: Audio/MIDI settings, View and Settings only, then Oscilloscope and Register
             // monitor as in Synth and Studio (Indus, 05/11/2026 17:37).
             const bool pv = player();
+            // Always on top (Indus, 25/12/2026 10:27-10:46): under Audio/MIDI settings, between two lines; in
+            // Mini only (15:54).
+            if (pv && playerView_.mini()) {
+                items.push_back(playerView_.onTopItem());
+                items.push_back(MenuItem::separatorItem());
+            }
             // Parts of the main window shown or hidden, a preference each, shown by default: the oscilloscope (twelfth
             // DAW test, item 149), the register monitor (Indus, 25/10/2026 21:53) and the Note line of
             // SYSTEM, its TP and Hz (26/10/2026 04:05). A check mark in front while shown, none while hidden,
@@ -2306,7 +2338,9 @@ void MainWindow::buildMenus() {
                 };
                 return m;
             };
-            if (pv) {
+            if (pv && PlayerPanel::viewOf(host_) == 2) {
+                // Mini (Indus, 24/12/2026 09:51, mock-up E): Audio settings, the views and Settings only.
+            } else if (pv) {
                 items.push_back(shownEntry("Oscilloscope", scopeShown(), "mainScope"));
                 items.push_back(shownEntry("Spectrum analyser", PlayerView::spectrumShown(host_), "playerSpectrum"));
                 items.push_back(shownEntry("Register monitor", regsShown(), "mainRegs"));
@@ -2323,59 +2357,11 @@ void MainWindow::buildMenus() {
                 items.push_back(std::move(learn));
                 items.push_back(std::move(map));
                 items.push_back(std::move(clear));
-                // The Mixer on a Mackie Control surface: automatic, none or a port.
-                MenuItem surf = item("Control surface");
-                {
-                    const std::string chosen = surface_.choice();
-                    MenuItem autoItem = item("Automatic (Mackie Control)"), none = item("None");
-                    autoItem.pick = [this] { surface_.setChoice(""); };
-                    none.pick = [this] { surface_.setChoice("-"); };
-                    surf.sub.push_back(std::move(autoItem));
-                    surf.sub.push_back(std::move(none));
-                    surf.subMarks = true;
-                    surf.subCur = chosen.empty() ? 0 : chosen == "-" ? 1 : -1;
-                    const std::vector<std::string> ports = host_.surfacePorts();
-                    if (!ports.empty()) surf.sub.push_back(MenuItem::separatorItem());
-                    for (const std::string& p : ports) {
-                        MenuItem it = item(p);
-                        it.raw = true;  // the name of the port
-                        if (chosen == p) surf.subCur = gemui::nextPickIndex(surf.sub);
-                        it.pick = [this, p] { surface_.setChoice(p); };
-                        surf.sub.push_back(std::move(it));
-                    }
-                }
-                items.push_back(std::move(surf));
-                // The Launch keys' layout: chromatic from C2, or white keys patterns and black keys
-                // banks from the C chosen.
-                MenuItem lk = item("Launch keys");
-                {
-                    const bool white = host_.preference("launchKeys", "") == "keys";
-                    const std::string first = host_.preference("launchFirst", "36");
-                    const auto set = [this](const std::string& k, const std::string& v) {
-                        host_.setPreference(k, v);
-                        pushCapture();
-                    };
-                    MenuItem chrom = item("C2 to G2 patterns, G#2 to B2 banks"),
-                             keys = item("White keys patterns, black keys banks");
-                    chrom.checkable = keys.checkable = true;
-                    chrom.marked = !white;
-                    keys.marked = white;
-                    chrom.pick = [set] { set("launchKeys", ""); };
-                    keys.pick = [set] { set("launchKeys", "keys"); };
-                    lk.sub.push_back(std::move(chrom));
-                    lk.sub.push_back(std::move(keys));
-                    lk.sub.push_back(MenuItem::separatorItem());
-                    for (const auto& [label, note] : std::array<std::pair<const char*, const char*>, 4>{
-                             {{"From C1", "24"}, {"From C2", "36"}, {"From C3", "48"}, {"From C4", "60"}}}) {
-                        MenuItem f = item(label);
-                        f.checkable = true;
-                        f.marked = white && first == note;
-                        f.disabled = !white;
-                        f.pick = [set, n = std::string(note)] { set("launchFirst", n); };
-                        lk.sub.push_back(std::move(f));
-                    }
-                }
-                items.push_back(std::move(lk));
+                // Every choice about a controller in one window (Indus, 12/12/2026 20:46): its grid, its file,
+                // the Mackie surface, the LED feedback and the Launch keys, no longer in this menu nor the Session's.
+                MenuItem ctl = item("Controllers...");
+                ctl.pick = [this] { openControllers(); };
+                items.push_back(std::move(ctl));
                 items.push_back(MenuItem::separatorItem());
                 items.push_back(shownEntry("Oscilloscope", scopeShown(), "mainScope"));
                 items.push_back(shownEntry("Spectrum analyser", spectrumShown(), "mainSpectrum"));
@@ -2395,12 +2381,19 @@ void MainWindow::buildMenus() {
             }
             // View (Indus, 02/11/2026 10:43-10:57): Synth or Studio, the one shown checked, above
             // Settings so that the entries before keep their places; then Player (Indus, 04/11/2026 08:19-08:21).
-            // The compact Synth view, above View.
-            if (synth() && !pv) {
+            // The compact Synth view, above View; the Player view's too, no longer a check box in its window
+            // (Indus, 19/12/2026 18:10, one way in both).
+            // The Player view: Player view > Normal, Compact or Mini, without the keys of the Player.
+            if (pv) {
+                items.push_back(playerView_.viewMenu("Player view", false));
+            } else if (synth()) {
                 MenuItem compact = item("Compact view");
                 compact.checkable = true;
-                compact.marked = compactSynth();
-                compact.pick = [this] { toggleCompactSynth(); };
+                compact.marked = pv ? compactPlayer() : compactSynth();
+                compact.pick = [this, pv] {
+                    if (pv) playerView_.toggleCompact();
+                    else toggleCompactSynth();
+                };
                 items.push_back(std::move(compact));
             }
             // STYM2149 Synth: one view, no entry.
@@ -2561,14 +2554,29 @@ int MainWindow::srcIndex() const noexcept {
 }
 int MainWindow::chips() const noexcept { return std::max(1, plugin::chipCount(plugin::voiceMode(values_))); }
 int MainWindow::voices() const noexcept { return plugin::trackCount(values_); }
-bool MainWindow::ste() const noexcept { return plugin::steMachine(values_) > 0; }
+bool MainWindow::ste() const noexcept {
+    if (const int c = playerComputer(); c >= 0) return c > 0;  // the Player view's own
+    return plugin::steMachine(values_) > 0;
+}
+
+const plugin::ParamValues& MainWindow::values() const noexcept {
+    const int c = playerComputer();
+    if (c < 0) return values_;
+    viewValues_ = values_;
+    viewValues_[size_t(plugin::paramIndex(Global::Computer))] = float(c);
+    plugin::clockFollowsComputer(viewValues_, 0);
+    return viewValues_;
+}
 int MainWindow::steCount() const noexcept { return plugin::steCount(values_); }
 int MainWindow::steMask() const noexcept { return plugin::steMachine(values_); }
 
 int MainWindow::machines() const { return std::max(1, ymengine::chipsOf(plugin::voiceMode(values_))); }
 
 int MainWindow::machine() const {
-    if (machines() <= 1) return 0;
+    // The Player view plays machine 1's settings (playerValues, playerOutputChain): its rows set those, whatever track
+    // of a Multi-PSG project is current (Indus, 24/12/2026 03:25, Raw picked in Output chain did nothing, the
+    // chain of PSG 2 written).
+    if (machines() <= 1 || player()) return 0;
     if (machine_ >= 0 && machineTrack_ == cur_) return std::min(machine_, machines() - 1);
     const ymengine::TrackRole r = ymengine::trackRole(plugin::voiceMode(values_), plugin::steMachine(values_), cur_);
     return std::max(0, r.chip);
@@ -2709,7 +2717,7 @@ void MainWindow::set(int index, float plain) {
     if (index >= plugin::kGlobalParams) {
         const int rel = index - plugin::kGlobalParams;
         if (rel / plugin::kTrackParams == cur_ && chanField(Track(rel % plugin::kTrackParams))) pushCur();
-        if (chanField(Track(rel % plugin::kTrackParams)) && !holdSync_) syncInstrument(rel / plugin::kTrackParams);
+        if (chanField(Track(rel % plugin::kTrackParams)) && !holdSync_) syncInstrument(rel / plugin::kTrackParams, index);
     }
     refresh();
 }
@@ -2721,6 +2729,13 @@ void MainWindow::set(int index, float plain) {
 // collects a finished export and runs the desktop's timers.
 void MainWindow::tick(double nowMs) {
     nowMs_ = nowMs;
+    sendPlayerComputer();  // the view's Computer, when the view changes
+    if (knobBadge_.visible() && nowMs >= knobBadgeUntil_) knobBadge_.setVisible(false);
+    tickKnobFollow();
+    if ((!autoTake_.empty() || autoTakeUndo_) && !(seq_.recording() && seq_.playing())) {  // the take over
+        autoTake_.clear();
+        autoTakeUndo_ = false;
+    }
     tickAutosave(nowMs);
     // The compact view grows for a larger window opened on it, and back.
     // A window opened low on it (its place from the full view) is brought up whole.
@@ -2798,21 +2813,36 @@ void MainWindow::tick(double nowMs) {
         }
     }
     session_.tickGrid();  // the grid controller of the Session view
+    scout_.tick();        // the ports scouted
+    // The grid's frame moved: the lights of its strips ("@f") sent again for their new tracks.
+    if (const int ft = session_.frameTrack(0); ft != frameTrackSeen_) {
+        frameTrackSeen_ = ft;
+        for (plugin::MidiFollow& f : midiFollow_) f.sent = -1;
+    }
     surface_.tick();      // the Mixer's Mackie Control surface
+    surfaceXt_.tick();    // its extender
     std::array<uint8_t, 3> note{};
     for (int i = 0; i < 256 && host_.hostNote(note); ++i) hostNote(note);
     hostLiveTick();  // the host's notes shown live, after the step played was read
+    std::string notePort;
+    for (int i = 0; i < 256 && host_.portMidi(notePort, note); ++i) portMessage(note, notePort);
     for (int i = 0; i < 256 && host_.learnMidi(note); ++i) learnMessage(note);
     // MIDI learn: the capture closed again once the LSB of a CC just learned had its chance, the values sent
     // back to the controller.
     if (learnSettle_ > 0 && --learnSettle_ == 0) pushCapture();
     sendMidiFeedback();
+    if (!midiShow_.empty() && nowMs_ >= midiShowUntil_) {  // the MIDI map's frame gone after its 2 s
+        midiShow_.clear();
+        repaint();
+    }
     // MIDI monitor: kept while hidden, shown again as it is.
     const bool latin = host_.prefOn("noteNames", false);
     plugin::MonitorMessage message{};
     const double stamp =
         std::chrono::duration<double>(std::chrono::system_clock::now().time_since_epoch()).count();
-    for (int i = 0; i < 256 && host_.monitorMidi(message); ++i) midiLog_.push(midiLine(message, latin), stamp);
+    std::vector<uint8_t> sysEx;  // a SysEx's bytes kept whole
+    for (int i = 0; i < 256 && host_.monitorMidi(message, sysEx); ++i)
+        midiLog_.push(midiLine(message, latin), stamp, sysEx, message[0] == 0xF0 ? plugin::sysExLength(message) : 0);
     midiClear_.setEnabled(!midiLog_.empty());
     if (nowMs - lastRegs_ >= 120) {
         lastRegs_ = nowMs;
@@ -2837,6 +2867,7 @@ void MainWindow::tick(double nowMs) {
         }
     }
     if (job_.poll()) desk_.setBusy(job_.running());
+    lengthJob_.poll();  // a saved file's length
     tickTarget(nowMs);  // export finished: its alert is open, or the next job runs
     desk_.tick(nowMs);
 }
@@ -2851,11 +2882,14 @@ int MainWindow::trackInstrument(int track) const {
     return n >= 1 && n <= plugin::kInstruments && extras_.instruments[size_t(n - 1)].used ? n : 0;
 }
 
-void MainWindow::syncInstrument(int track) {
+void MainWindow::syncInstrument(int track, int index) {
     const int n = trackInstrument(track);
     if (!n) return;
     const plugin::Instrument& was = extras_.instruments[size_t(n - 1)];
-    plugin::Instrument now = plugin::captureInstrument(was.name, projectValues(), extras_, track);
+    // One setting moved: that setting alone, the track's others not always the instrument's (Indus, 26/12/2026
+    // 19:24: Frost Moon's track A pushed up in the Mixer, its Hat took the track's flat volume table and beeped on).
+    plugin::Instrument now = index >= 0 ? plugin::instrumentWithSetting(was, Track((index - plugin::kGlobalParams) % plugin::kTrackParams), values_[size_t(index)])
+                                        : plugin::captureInstrument(was.name, projectValues(), extras_, track);
     now.name = was.name;
     // The Level is the mix's, not the sound's: the instrument keeps its own (Indus, 27/11/2026 12:52).
     now.level = was.level;
@@ -2994,6 +3028,29 @@ std::vector<MenuItem> MainWindow::trackItems() {
         items.push_back(std::move(e));
     }
     return items;
+}
+
+std::string MainWindow::projectTitled(const std::string& name, const std::string& rest, int width) const {
+    std::string title = extras_.tags.title;
+    while (!title.empty() && (title.back() == ' ' || static_cast<unsigned char>(title.back()) < 0x20)) title.pop_back();
+    size_t lead = 0;
+    while (lead < title.size() && (title[lead] == ' ' || static_cast<unsigned char>(title[lead]) < 0x20)) ++lead;
+    title.erase(0, lead);
+    if (title.empty()) return name + rest;
+    const double room = double(width) - 2 * gemui::TitleBar::kBox - 32;
+    auto fits = [&](const std::string& t) { return gemui::Font::width(name + " - " + t + rest, 16) <= room; };
+    if (!fits(title)) {
+        // Cut on a character's first byte, never inside a UTF-8 sequence.
+        while (!title.empty() && !fits(title + "...")) {
+            title.pop_back();
+            while (!title.empty() && (static_cast<unsigned char>(title.back()) & 0xC0) == 0x80) title.pop_back();
+            if (!title.empty() && static_cast<unsigned char>(title.back()) >= 0xC0) title.pop_back();
+        }
+        while (!title.empty() && title.back() == ' ') title.pop_back();
+        if (title.empty()) return name + rest;
+        title += "...";
+    }
+    return name + " - " + title + rest;
 }
 
 // Short name of a track: the chip voice in the 3-channel modes (A1, Digi1, DMA1-1...), otherwise the user's name or
@@ -3469,6 +3526,8 @@ void MainWindow::refresh() {
     if (!ratiov_.editing()) ratiov_.setText(fmt("%.2f", pv(Track::SidRatio)));
     if (!ownHzv_.editing()) ownHzv_.setText(tp.timerHz > 0 ? std::to_string(std::lround(tp.timerHz)) : std::string());
     ratio_.setEnabled(!(tp.timerHz > 0));  // an own rate leaves the ratio out
+    for (Label* l : {&labRatio_, &ratioX_}) l->setDim(tp.timerHz > 0);  // with its label and value
+    ratiov_.setDim(tp.timerHz > 0);
     syncSq_.setOn(tp.syncSquare);
     syncSq_.setText(tp.syncSquare ? "On" : "Off");
     if (!keep(vmin_)) vmin_.setValue(iv(Track::SidVmin));
@@ -3598,6 +3657,7 @@ void MainWindow::refresh() {
     }
     // Kit name (kitLabel): identical factory bank, otherwise Custom.
     kitName_.setText("Kit: " + kitLabel(extras_.kit));
+    kitChoke_.setChecked(extras_.kit.choke);
     // The drum shown and its settings, as the Drum Kit window shows them.
     kitInstSel_.setText(std::string(KitWindow::instName(kit_.inst())));
     for (int i = 0; i < KitWindow::rowsOf(kit_.inst()); ++i) {
@@ -3728,8 +3788,8 @@ void MainWindow::refresh() {
         midiClockShown_ = midiClock;
         clockRun_ = -1;
     }
-    if (!keep(master_)) master_.setValue(iv(Global::Master));
-    if (!masterv_.editing()) masterv_.setText(std::to_string(iv(Global::Master)));
+    if (!keep(master_)) master_.setValue(iv(Global::Output));
+    if (!masterv_.editing()) masterv_.setText(std::to_string(iv(Global::Output)));
 
     // Keyboard.
     const bool latin = host_.prefOn("noteNames", false);
@@ -3797,7 +3857,8 @@ void MainWindow::moveMainTo(int x, int y) {
 
 // Lays the main window out at its home place (layoutHome) and carries it to where the user moved it.
 void MainWindow::layout() {
-    title_.setFullTip(player()            ? "Switch the compact view on or off (the Compact button)"
+    title_.setFullTip(player()            ? "Switch the compact view on or off; from Mini, back to the view before "
+                                            "(Options > Player view)"
                       : host_.synthApp() ? "Switch the compact view on or off (Options > Compact view)"
                                          : "Switch between the Synth and Studio views (Options > View)");
     unstretchMain();  // laid out at its own size, stretched again by fitDesk
@@ -4109,6 +4170,7 @@ void MainWindow::layoutHome() {
                                                                       &kitRows_[size_t(i)].slider,
                                                                       &kitRows_[size_t(i)].value})
             w->setVisible(cdrum && i < kitRows);
+    kitChoke_.setVisible(cdrum && KitWindow::chokeOf(kit_.inst()));
     labSlot_.setVisible(digi);
     for (Button& b : slots_) b.setVisible(digi);
     digiPrev_.setVisible(digi);
@@ -4225,6 +4287,10 @@ void MainWindow::layoutHome() {
         for (int i = 0; i < kitRows; ++i) {
             KitRow& r = kitRows_[size_t(i)];
             y += placeRow(gx, y, {label(r.label, lw), slider(r.slider), value(r.value)}) + 6;
+        }
+        if (KitWindow::chokeOf(kit_.inst())) {
+            kitChoke_.setBox({gx, y, kitChoke_.naturalWidth(), double(kitChoke_.naturalHeight())});
+            y += kitChoke_.naturalHeight() + 6;
         }
         y += 6;
         const double btnW = kitPlay_.naturalWidth() + kitReset_.naturalWidth() + kitBank_.naturalWidth() + 2 * 8;
@@ -4417,26 +4483,29 @@ void MainWindow::layoutPlayerView() {
         hidePlayerWindows();
         playerView_.setActive(true);
     }
-    double y = playerView_.layout(kWx + 18, 88, 944);
-    const bool scope = scopeShown(), regs = regsShown();
+    // Mini: a narrower window.
+    const bool mini = PlayerPanel::viewOf(host_) == 2;
+    const int winW = mini ? PlayerPanel::kMiniWinW : kWinW, contentW = winW - 36;
+    double y = playerView_.layout(kWx + 18, 88, contentW);
+    const bool scope = scopeShown(), regs = regsShown() && !playerView_.mini();  // Mini: neither
     // The oscilloscope over the whole width, without Merge and Main / Track: the player's output, mono on the
     // ST, left and right on the STE; the spectrum analyser at its right.
-    y = playerView_.placeScope(scope_, scope, kWx + 18, y, 944);
+    y = playerView_.placeScope(scope_, scope, kWx + 18, y, contentW);
     regs_.setVisible(regs);
     if (regs) {
         y += 10;
-        regs_.setBox({kWx + 18, y, 944, 40});
+        regs_.setBox({kWx + 18, y, double(contentW), 40});
         y += 40;
     }
     // The volume at the bottom of the window (Indus, 05/11/2026 02:19), Compact at its right.
-    y = playerView_.layoutVolume(kWx + 18, y + 12, 944);
+    y = playerView_.layoutVolume(kWx + 18, y + 12, contentW);
     for (gemui::Widget* w : frame_.children()) {
         if (!w->visible() || w == &title_ || w == &scope_ || w == &regs_ || playerView_.owns(w))
             continue;
         w->setVisible(false);
         if (std::find(playerHidden_.begin(), playerHidden_.end(), w) == playerHidden_.end()) playerHidden_.push_back(w);
     }
-    frame_.setBox({kWx, kWinY, kWinW, y + 18 - kWinY});
+    frame_.setBox({kWx, kWinY, double(winW), y + 18 - kWinY});
 }
 
 void MainWindow::leavePlayerView() {
@@ -4486,6 +4555,7 @@ void MainWindow::refreshEngineStatus(const plugin::EngineStatus& t) {
     // plays still shows.
     leds_.setState(t.active, voices(), ledsShown());
     surface_.status(t);  // the surface's meters
+    surfaceXt_.status(t);
     // Note: TP and the tone frequency clock / (16 × TP).
     if (t.noteSerial != noteSerial_ && t.notePeriod > 0) {
         noteSerial_ = t.noteSerial;
@@ -4808,8 +4878,8 @@ std::vector<std::string> MainWindow::chipIssues() const {
             out.push_back("Per-step PAN row is ignored (the ST is mono)");
         if (any([&](int i) { return iv(i, Track::Level) < 100; }))
             out.push_back("Mixer levels are ignored (only the 4-bit volume is written)");
-        // 70: the default of Master (Parameters.cpp).
-        if (iv(Global::Master) != 70) out.push_back("Master level is a playback gain, not a register value");
+        // 100: the default of Master (Parameters.cpp).
+        if (iv(Global::Master) != 100) out.push_back("Master level is a playback gain, not a register value");
         if (iv(Global::MasterPan) != 0 || (iv(Global::MasterLink) == 0 && iv(Global::Master2) != iv(Global::Master)))
             // the two Masters of the Mixer
             out.push_back("Master L / R and balance are ignored (the ST is mono)");
@@ -5146,13 +5216,15 @@ void MainWindow::trackMenu(const gemui::Box& anchor) {
 // Note played on screen (MIDI note number; mouse: from the piano, otherwise the Computer Keyboard or a pad): sent to
 // the engine as a screen note on, recorded by the sequencer when it records, and lit on the piano, the pads and the
 // keyboard drawing. held_ lists these notes until their release.
-void MainWindow::press(int note, int velocity, bool mouse) {
+void MainWindow::press(int note, int velocity, bool mouse, bool sounded) {
     const bool drumNow = drumTrack();
     if (!drumNow && (note < kPlayLo || note > kPlayHi)) return;  // out of the YM's range
     if (held_.count(note)) {
         if (latch_) forceRelease(note);  // Latch: a new press releases
         return;
     }
+    if (!drumNow) lastNote_ = note;  // the note the grid's Tracker lines write (P-C2)
+    seq_.noteForRec();  // Rec waiting for a note (F-C4)
     if (latch_ && mouse)  // Latch with the mouse: one note at a time
         for (auto it = held_.begin(); it != held_.end();) {
             const int n = it->first;
@@ -5162,7 +5234,7 @@ void MainWindow::press(int note, int velocity, bool mouse) {
         }
     held_[note] = {mouse};
     seq_.recordNote(note, velocity);
-    host_.screenMidi(0x90, uint8_t(note), uint8_t(velocity));
+    if (!sounded) host_.screenMidi(0x90, uint8_t(note), uint8_t(velocity));
     kbd_.setHeld(note, true);
     // a key as pad
     if (drumNow && note >= kPadNote && note < kPadNote + 8) pads_.setHeld(note - kPadNote, true);
@@ -5176,9 +5248,9 @@ void MainWindow::pressPad(int pad) {
 
 // Release whatever the Latch: note off to the engine; the key goes dark unless the host or the sequencer still lights
 // it.
-void MainWindow::forceRelease(int note) {
+void MainWindow::forceRelease(int note, bool sounded) {
     if (!held_.erase(note)) return;
-    host_.screenMidi(0x80, uint8_t(note), 0);
+    if (!sounded) host_.screenMidi(0x80, uint8_t(note), 0);
     if (hostHeld_[size_t(note)]) return;  // still held by the host
     seq_.recordRelease(note);
     if (!seqLit(note)) kbd_.setHeld(note, false);
@@ -5288,7 +5360,14 @@ void MainWindow::hostNote(const std::array<uint8_t, 3>& m) {
         kbdWin_.light(n, false);
     };
     if (plugin::isRecordCc(m[0], m[1])) {  // the Record button of the controller: a press switches Rec
-        if (vel >= 64) seq_.toggleRecord();
+        if (vel >= 64) session_.toggleRecFront();  // the Rec of the window in front
+        return;
+    }
+    // The pitch bend and the modulation of a keyboard (Indus, 23/12/2026 11:14-11:15, « Les commandes MIDI
+    // arrivent bien dans le moniteur de l'application mais n'agissent pas sur les molettes »): every wheel shown moves
+    // with them, as with the screen's; not an MPE member's bend, which bends its note alone.
+    if (status == 0xE0 || (status == 0xB0 && note == 1)) {
+        followWheel(m);
         return;
     }
     if (status == 0xB0) {  // CC 120 and 123: everything is cut
@@ -5438,6 +5517,26 @@ void MainWindow::wheelBend(int v) {
     tracker_.keysBend(v);
 }
 
+void MainWindow::followWheel(const std::array<uint8_t, 3>& m) {
+    const int status = m[0] & 0xF0, ch = m[0] & 0x0F;
+    const bool mpe = values_[size_t(plugin::paramIndex(Global::Mpe))] >= 0.5f &&
+                     ymengine::studioMode(plugin::voiceMode(values_));
+    const bool mine = mpe || plugin::midiRouting(values_) != plugin::MidiRouting::PerChannel || ch == cur_;
+    if (!mine) return;
+    if (status == 0xE0) {
+        if (mpe && ch != 0) return;  // a member's
+        const int v = ((m[2] & 0x7F) << 7 | (m[1] & 0x7F)) - 8192;
+        kbd_.setBend(v);
+        seq_.keysBend(v);
+        tracker_.keysBend(v);
+    } else {
+        const int v = m[2] & 0x7F;
+        kbd_.setMod(v);
+        seq_.keysMod(v);
+        tracker_.keysMod(v);
+    }
+}
+
 void MainWindow::wheelMod(int v) {
     host_.screenMidi(0xB0, 1, uint8_t(std::clamp(v, 0, 127)));
     kbd_.setMod(v);
@@ -5445,9 +5544,9 @@ void MainWindow::wheelMod(int v) {
     tracker_.keysMod(v);
 }
 
-void MainWindow::release(int note) {
-    if (latch_) return;  // Latch: the note holds after release
-    forceRelease(note);
+void MainWindow::release(int note, bool sounded) {
+    if (latch_) return;  // Latch: the note holds after release (never played on the MIDI thread then)
+    forceRelease(note, sounded);
 }
 
 void MainWindow::releaseAll() {
@@ -6195,6 +6294,7 @@ UndoEntry MainWindow::undoEntryLike(const UndoEntry& e) const {
         u.songAt = extras_.seq.songIndex;
         for (int t = 0; t < ymseq::kTracks; ++t) u.lengths[size_t(t)] = extras_.seq.tracks[size_t(t)].length;
         u.trackColors = extras_.trackColors;
+        u.trackNames = extras_.trackNames;
         for (int t = 0; t < plugin::kTracks; ++t) {
             u.params.push_back(host_.param(paramIndex(t, Track::On)));
             u.params.push_back(host_.param(paramIndex(t, Track::Generator)));
@@ -6403,6 +6503,7 @@ void MainWindow::applyUndoEntry(const UndoEntry& e) {
             else s.seq.song = d.song;
             for (int t = 0; t < ymseq::kTracks; ++t) s.seq.tracks[size_t(t)].length = d.lengths[size_t(t)];
             s.trackColors = d.trackColors;
+            s.trackNames = d.trackNames;
             s.seq.viewBank = d.current / ymseq::kBankSize;
             changed = s.seq.select(d.current, play);
             if (!d.xm && !d.registers) return;
@@ -6670,8 +6771,37 @@ bool MainWindow::player() const noexcept { return !host_.synthApp() && extras_.v
 
 // A tune or a project with the STE's DMA sound loaded (Indus, 12/11/2026 00:49): in the Player view, Computer on
 // STE (the first PSG's in Multi-PSG, the one the player's chip is); the Synth and Studio views leave it as it is.
+// The Player view's STE, its own Computer: the project's left as it is.
 void MainWindow::steTuneLoaded() {
-    if (player()) setMachineComputer(0, 1);
+    if (player()) setPlayerComputer(1);
+}
+
+int MainWindow::playerComputer() const noexcept {
+    if (!player()) return -1;
+    return std::clamp(std::atoi(host_.preference("playerComputer", "0").c_str()), 0, 1);
+}
+
+// Indus, 23/12/2026 11:06 (« Le mode computer devrait être indépendant dans chaque vue »), 👍 on the proposal: the
+// Player view plays on a Computer of its own, the Studio and Synth views share the project's.
+void MainWindow::setPlayerComputer(int computer) {
+    computer = std::clamp(computer, 0, 1);
+    if (host_.preference("playerComputer", "0") == std::to_string(computer)) return;
+    host_.setPreference("playerComputer", std::to_string(computer));
+    sendPlayerComputer();
+}
+
+// The player's chip on the Computer of the view; a module played again on it, mixed by the YM on the ST, on
+// the DMA on the STE.
+void MainWindow::sendPlayerComputer() {
+    const int want = playerComputer();
+    if (want == computerSent_) return;
+    const bool first = computerSent_ == -2;
+    computerSent_ = want;
+    host_.ymComputer(want);
+    if (first) return;
+    replayModule();
+    refreshScope();  // stereo on the STE
+    if (player()) refreshRegisters();  // the computer at the right
 }
 
 void MainWindow::syncTitle() {
@@ -6800,6 +6930,12 @@ std::vector<gemui::MenuItem> MainWindow::factoryItems() {
         }
         if (!c.sub.empty()) items.push_back(std::move(c));
     }
+    // User (Indus, 22/12/2026 22:18): the sounds of the patch library, between the factory ones and Real YM
+    // only, each side a rule: a submenu per category of the library (Favourites first, No category last), the
+    // sounds in alphabetical order, case aside, as the factory ones; a category longer than the desktop holds split
+    // by generator as theirs. Each sound with its generator and the *; Real YM only filters them too.
+    items.push_back(MenuItem::separatorItem());
+    items.push_back(userItem(only3));
     items.push_back(MenuItem::separatorItem());
     MenuItem f;
     f.label = "Real YM only";
@@ -6808,6 +6944,89 @@ std::vector<gemui::MenuItem> MainWindow::factoryItems() {
     f.pick = [this, only3] { host_.setPreference(kFactoryAuthenticPref, only3 ? "0" : "1"); };
     items.push_back(std::move(f));
     return items;
+}
+
+MenuItem MainWindow::userItem(bool only3) {
+    const std::vector<plugin::PatchEntry>& lib = lib_.reload();
+    // The tags the Patches window keeps for its buttons (review, O2: each sound was converted again).
+    const std::vector<std::string>& tags = lib_.generatorTags();
+    MenuItem u;
+    u.label = "User";
+    u.tip = "The sounds saved in the Patches window, by category";
+    u.subMarks = true;
+    // The sounds of `ks`, sorted, as entries (the generator after the name, as on the Patches window's buttons).
+    const auto sounds = [this, &lib, &tags](std::vector<int> ks) {
+        std::stable_sort(ks.begin(), ks.end(), [&lib](int a, int b) {
+            const std::string x = plugin::patchName(lib[size_t(a)]), y = plugin::patchName(lib[size_t(b)]);
+            return std::lexicographical_compare(x.begin(), x.end(), y.begin(), y.end(), [](char p, char q) {
+                return std::tolower(static_cast<unsigned char>(p)) < std::tolower(static_cast<unsigned char>(q));
+            });
+        });
+        std::vector<MenuItem> out;
+        for (const int k : ks) {
+            const plugin::PatchEntry& e = lib[size_t(k)];
+            MenuItem m;
+            m.label = plugin::patchName(e);
+            m.raw = true;
+            m.small = k < int(tags.size()) ? " " + tags[size_t(k)] : std::string();
+            // The library read again at the pick (another instance may have changed it): the same sound or nothing.
+            m.pick = [this, k, name = m.label] {
+                const std::vector<plugin::PatchEntry>& now = lib_.reload();
+                if (k < int(now.size()) && plugin::patchName(now[size_t(k)]) == name) lib_.loadInto(k);
+            };
+            out.push_back(std::move(m));
+        }
+        return out;
+    };
+    // A category's entry: its sounds, or a submenu per generator when they would not fit the desktop.
+    const auto category = [&](std::string label, bool raw, const std::vector<int>& ks) {
+        MenuItem c;
+        c.label = std::move(label);
+        c.raw = raw;
+        if (int(ks.size()) <= kUserMenuRows) {
+            c.sub = sounds(ks);
+            return c;
+        }
+        static constexpr std::array<ymengine::Generator, 7> kGens = {
+            ymengine::Generator::Chip,     ymengine::Generator::Sid, ymengine::Generator::SyncBuzzer,
+            ymengine::Generator::Fm,       ymengine::Generator::Chipdrum, ymengine::Generator::Digidrum,
+            ymengine::Generator::Dma};
+        for (const ymengine::Generator g : kGens) {
+            std::vector<int> of;
+            for (const int k : ks)
+                if (plugin::instrumentFromEntry(lib[size_t(k)]).patch.generator == g) of.push_back(k);
+            if (of.empty()) continue;
+            MenuItem gi;
+            gi.label = kFxNames[size_t(g)];  // translated, as in the Edit menu
+            gi.sub = sounds(of);
+            c.sub.push_back(std::move(gi));
+        }
+        return c;
+    };
+    std::vector<int> fav, none;
+    for (int k = 0; k < int(lib.size()); ++k) {
+        const plugin::PatchEntry& e = lib[size_t(k)];
+        if (only3 && !plugin::authenticPatch(e)) continue;
+        if (plugin::patchFavourite(e)) fav.push_back(k);
+        if (plugin::patchCategory(e).empty()) none.push_back(k);
+    }
+    // The categories in the Patches window's order, case aside (Indus, 22/12/2026 22:46, review).
+    const std::vector<std::string> cats = lib_.categories();
+    if (!fav.empty()) u.sub.push_back(category("Favourites", false, fav));
+    for (const std::string& c : cats) {
+        std::vector<int> ks;
+        for (int k = 0; k < int(lib.size()); ++k)
+            if (plugin::patchCategory(lib[size_t(k)]) == c && (!only3 || plugin::authenticPatch(lib[size_t(k)])))
+                ks.push_back(k);
+        if (!ks.empty()) u.sub.push_back(category(c, true, ks));  // all its sounds left out by Real YM only: none
+    }
+    if (!none.empty()) u.sub.push_back(category("No category", false, none));
+    if (u.sub.empty()) {
+        u.disabled = true;
+        u.why = lib.empty() ? "Save a sound in the Patches window first"
+                            : "No sound of the library plays whole on a real YM (Real YM only)";
+    }
+    return u;
 }
 
 bool MainWindow::factoryAuthenticOnly() const { return host_.prefOn(kFactoryAuthenticPref, false); }
@@ -7139,6 +7358,7 @@ void MainWindow::projectReplaced() {
     seq_.projectReplaced();  // Euclid, Polymetry and the sequencer's windows with OK and Cancel
     // Settings' Cancel would write the old project's settings into this one (bug review 26/11/2026, 48).
     settings_.projectReplaced();
+    applyControllerSetup(host_.extras().controllers);  // its controllers' ports and roles
 }
 
 void MainWindow::newTab() {
@@ -7203,7 +7423,7 @@ void MainWindow::projectInfoBox() {
                    {"Group", g.group, 32, 64},       {"Comment", g.comment, 32, 255},  {"Ripper", g.ripper, 32, 64},
                    {"Converter", g.converter, 32, 64}};
     spec.buttons = {"Cancel", "OK"};
-    spec.defaultButton = 1;
+    spec.defaultButton = 0;  // Cancel (Indus, 23/12/2026 17:29)
     spec.escapeButton = 0;
     spec.maxWidth = 760;
     gemui::Alert::open(desk_, std::move(spec), [this](const gemui::Alert::Result& r) {
@@ -7420,6 +7640,7 @@ namespace {
 // Version 11, Indus's OK of 03/12/2026 01:43 (notes/demo-scroll-v11/STYM2149-demo-v11.txt): shortened by a
 // third, the six demo songs, the sequencer's clips.
 // Indus, 05/12/2026 15:44: Quartet among the formats loaded.
+// Indus's agreement of 23/12/2026 04:56: the Session's named clips and the controllers ready to play.
 constexpr std::string_view kDemoText =
     "YO! INDUS [A.K.A. MEGADETH] OF PRISM PROUDLY PRESENTS...                    STYM2149 !!!                    TH"
     "E YM2149 SOUNDCHIP REBORN AS A PLUGIN FOR WINDOWS, MACOSX AND LINUX: VST2, VST3, AU, CLAP, LV2 AND STANDALONE,"
@@ -7427,23 +7648,23 @@ constexpr std::string_view kDemoText =
     "64 CHANNELS: BUZZER, SYNC BUZZER, SID, FM, CHIPDRUMS, DIGIDRUMS AND STE DMA, CYCLE EXACT LIKE A REAL PAL ST OR"
     " STE.                    TRACK EFFECTS, MASTERING, A SAMPLE EDITOR AND A MIXER WITH NEEDLE VU METERS.         "
     "           PIANO ROLL, TRACKER, ARPEGGIATOR AND EUCLIDEAN RHYTHMS, A SEQUENCER WITH CLIPS, AUTOMATION AND POLY"
-    "METRY, AND A SESSION VIEW FOR LAUNCHPAD, PUSH, APC OR ANY GRID.                    MIDI LEARN, MPE, MACKIE CON"
-    "TROL, OR ANY CONTROLLER IN A JSON OR LUA FILE.                    GEM DESKTOP IN SIX LANGUAGES, IN THE BLACK A"
-    "ND WHITE OF THE ST OR THE GREY OF THE FALCON.                    LOADS AND SAVES MAXYMISER, TTRAK, YM-TRACKER,"
-    " ARKOS TRACKER, MIDI, YM, SNDH AND SC68, AND LOADS PT3, VGM, XM, MOD, S3M, OKT AND QUARTET!                    "
-    "SIX DEMO"
-    " SONGS INSIDE, FROM PURE YM ON THE ST TO AN ST AND AN STE IN MULTI-PSG.                    AND YOUR SONG PLAYS"
-    " ON A REAL ST OR STE WITH STYMREPL, THE FREE 68000 REPLAY ROUTINE, EVEN ON SEVERAL STS KEPT IN STEP BY MIDI!  "
-    "                  ON THE ST THE SAMPLES PLAY THROUGH THE VOLUME TABLES OF WIZZCAT [DELTA FORCE], TERENCE [PRIS"
-    "M], DNT CREW AND HEXTRACKER, ON THE STE THROUGH THE DMA.                    EXPORT TO WAV, FLAC AND MP3, AND T"
-    "HE PLAYER WITH PLAYLISTS, CROSS-FADES AND A-B LOOPS!                    CODED BY PASCAL 'INDUS' NOWAK WITH THE"
-    " HELP OF CLAUDE.                    RESPECT TO LEONARD OF OXYGENE, GWEM, SLIPPYEX AND THE EMUTOS TEAM.        "
-    "            GREETINGS TO ALL ATARI ST MUSICIANS AND SCENERS AROUND THE WORLD AND ESPECIALLY MY FRIENDS FROM OV"
-    "ERLANDERS, NOEXTRA, THE REPLICANTS, HEMOROIDS, SECTOR ONE, UNLIMITED MATRICKS [ULM], MJJ PROD, YES CREW, MPS, "
-    "DUNE, ELITE ...                    AND ALL MY RETIRED SCENERS FRIENDS FROM PRISM, THE PENDRAGONS, MYSTERY AND "
-    "DESTINY [MAD], X-FACTOR, OVERLANDERS, LEGACY, ST CONNEXION, EQUINOX, THE FIREHAWKS, THE BLACK CATS, THE BUSHWA"
-    "KERS, PARADIZE, DNT CREW AND EVERYBODY I FORGOT ...                    KEEP THE ATARI ST AND THE 8 MHZ SPIRIT "
-    "ALIVE!!!                                        ";
+    "METRY, AND A SESSION VIEW WITH NAMED CLIPS.                    47 CONTROLLERS READY TO PLAY: LAUNCHPAD, PUSH, "
+    "APC, FIRE, EXQUIS, MASCHINE, LAUNCHKEY, LAUNCH CONTROL XL, NANOKONTROL... OR MACKIE CONTROL, MIDI LEARN, MPE, "
+    "OR ANY CONTROLLER IN A JSON OR LUA FILE.                    GEM DESKTOP IN SIX LANGUAGES, IN THE BLACK AND WHI"
+    "TE OF THE ST OR THE GREY OF THE FALCON.                    LOADS AND SAVES MAXYMISER, TTRAK, YM-TRACKER, ARKOS"
+    " TRACKER, MIDI, YM, SNDH AND SC68, AND LOADS PT3, VGM, XM, MOD, S3M, OKT AND QUARTET!                    SIX D"
+    "EMO SONGS INSIDE, FROM PURE YM ON THE ST TO AN ST AND AN STE IN MULTI-PSG.                    AND YOUR SONG PL"
+    "AYS ON A REAL ST OR STE WITH STYMREPL, THE FREE 68000 REPLAY ROUTINE, EVEN ON SEVERAL STS KEPT IN STEP BY MIDI"
+    "!                    ON THE ST THE SAMPLES PLAY THROUGH THE VOLUME TABLES OF WIZZCAT [DELTA FORCE], TERENCE [P"
+    "RISM], DNT CREW AND HEXTRACKER, ON THE STE THROUGH THE DMA.                    EXPORT TO WAV, FLAC AND MP3, AN"
+    "D THE PLAYER WITH PLAYLISTS, CROSS-FADES AND A-B LOOPS!                    CODED BY PASCAL 'INDUS' NOWAK WITH "
+    "THE HELP OF CLAUDE.                    RESPECT TO LEONARD OF OXYGENE, GWEM, SLIPPYEX AND THE EMUTOS TEAM.     "
+    "               GREETINGS TO ALL ATARI ST MUSICIANS AND SCENERS AROUND THE WORLD AND ESPECIALLY MY FRIENDS FROM"
+    " OVERLANDERS, NOEXTRA, THE REPLICANTS, HEMOROIDS, SECTOR ONE, UNLIMITED MATRICKS [ULM], MJJ PROD, YES CREW, MP"
+    "S, DUNE, ELITE ...                    AND ALL MY RETIRED SCENERS FRIENDS FROM PRISM, THE PENDRAGONS, MYSTERY A"
+    "ND DESTINY [MAD], X-FACTOR, OVERLANDERS, LEGACY, ST CONNEXION, EQUINOX, THE FIREHAWKS, THE BLACK CATS, THE BUS"
+    "HWAKERS, PARADIZE, DNT CREW AND EVERYBODY I FORGOT ...                    KEEP THE ATARI ST AND THE 8 MHZ SPIR"
+    "IT ALIVE!!!                                        ";
 
 // The demo of STYM2149 Synth's Information box: Indus's go of 15/11/2026 on Claude's text
 // (notes/demo-scroll-synth/STYM2149-Synth-demo-v1.txt in the project's files): the instrument only, no sequencer,
@@ -7756,7 +7977,7 @@ std::optional<Rect> MainWindow::rectOf(std::string_view id) const {
                            {"soundInit", &soundInit_}, {"soundRandom", &soundRandom_},
                            {"genKitInst", &kitInstSel_},    {"genKitPlay", &kitPlay_},
                            {"genKitReset", &kitReset_},     {"genKitBank", &kitBank_},
-                           {"genKitName", &kitName_},       {"genKitInstLabel", &labKitInst_},
+                           {"genKitName", &kitName_}, {"genKitChoke", &kitChoke_},       {"genKitInstLabel", &labKitInst_},
                            {"compSel", &compSel_},
                            {"dmaEdit", &dmaEdit_}, {"genDmaWave", &dmaWave_}, {"dmaHint", &dmaHint_},
                            {"adsrFrame", &adsrFs_}, {"curveFrame", &curveFs_}, {"adsrHint", &adsrHint_},
@@ -7806,7 +8027,7 @@ std::optional<Rect> MainWindow::rectOf(std::string_view id) const {
     };
     if (const int k = number("buzz", ymengine::kBuzzSteps); k >= 0)
         return buzzStep_[size_t(k)].showing() ? std::optional<Rect>(buzzStep_[size_t(k)].bounds()) : std::nullopt;
-    // The kit's settings in the GENERATOR frame: "genKitSlider0" to 4 and their fields "genKitValue0" to 4.
+    // The kit's settings in the GENERATOR frame: "genKitSlider0" to 5 and their fields "genKitValue0" to 5.
     for (const bool field : {false, true})
         if (const int k = number(field ? "genKitValue" : "genKitSlider", KitWindow::kMaxRows); k >= 0) {
             const gemui::Widget& w = field ? static_cast<const gemui::Widget&>(kitRows_[size_t(k)].value)
@@ -8045,6 +8266,8 @@ void MainWindow::rebuildMidi() {
     midiActive_ = extras_.midiFirst ? plugin::mergeMidiMaps(projMidi_, midiMap_)
                                     : plugin::mergeMidiMaps(midiMap_, projMidi_);
     midiFollow_.assign(midiActive_.size(), plugin::MidiFollow{});
+    portKeys_.clear();
+    ownKeys_.clear();
     pushCapture();
     midiWin_.refresh();
     repaint();
@@ -8141,7 +8364,14 @@ void MainWindow::pushCapture() {
     for (const plugin::MidiBinding& b : midiActive_) {
         const int t = launchTarget(b.id);
         if (t >= 0) learnt[size_t(t)] = true;
-        if (t < 0 || launch) map.push_back(b);
+        if (t >= 0 && !launch) continue;
+        map.push_back(b);
+        // Learned on a Keyboard input: its message comes in the host's stream too, kept from the engine
+        // there (heard on its own port alone, portMessage), not played as a note as well (review of 27/12/2026,
+        // B5).
+        const std::string& p = map.back().port;
+        if (!p.empty() && host_.portsTagged() && !session_.isController(p) && surface_.port() != p && surfaceXt_.port() != p)
+            map.back().port.clear();
     }
     plugin::MidiKeys keys = plugin::midiKeys(map);
     if (launch)
@@ -8200,14 +8430,15 @@ void MainWindow::learnMenus(std::vector<gemui::MenuItem>& items, const std::stri
 
 // The message that the armed control learns: the CC (a CC 0-31 becomes a 14-bit one when its LSB follows), the NRPN
 // (its four messages), the note, pitch bend, pressure or Program Change (one program for a button).
-void MainWindow::learnFrom(const std::array<uint8_t, 3>& m, const std::vector<plugin::LearnEvent>& events) {
+void MainWindow::learnFrom(const std::array<uint8_t, 3>& m, const std::vector<plugin::LearnEvent>& events,
+                           const std::string& port) {
     const int st = m[0] & 0xF0, n = m[1] & 0x7F, ch = (m[0] & 0x0F) + 1;
     std::optional<std::string> key;
     if (st == 0xB0) {
         if (n == 98 || n == 99 || n == 100 || n == 101) return;  // an NRPN or RPN being chosen: its data decide
         for (const plugin::LearnEvent& e : events)
             if (e.key.rfind("NRPN", 0) == 0) key = e.key;
-        if (!key && (n == 96 || n == 97) && midiDecoder_.nrpnPending(ch)) return;
+        if (!key && (n == 96 || n == 97) && decoderOf(port).nrpnPending(ch)) return;
         if (!key) key = plugin::midiKey(m);
     } else {
         if ((st == 0x90 && m[2] == 0) || st == 0x80) return;  // a release
@@ -8234,11 +8465,14 @@ void MainWindow::learnFrom(const std::array<uint8_t, 3>& m, const std::vector<pl
         index = at;
         map[size_t(index)].key = *key;
         map[size_t(index)].channel = channel;
+        map[size_t(index)].port = port;
     } else {
+        // The port it came from kept (Indus, 27/12/2026): a controller's own port, "" the host's stream.
         plugin::bindMidi(map, *key, learnTarget_->id, learnTarget_->range, channel,
-                         host_.prefOn("midiStack", false));
+                         host_.prefOn("midiStack", false), port);
         for (size_t i = 0; i < map.size(); ++i)
-            if (map[i].key == *key && map[i].channel == channel && map[i].id == learnTarget_->id) index = int(i);
+            if (map[i].key == *key && map[i].channel == channel && map[i].port == port && map[i].id == learnTarget_->id)
+                index = int(i);
     }
     saveMidiMap(project);
     badge_.show("MIDI learn: " + plugin::midiKeyText(*key) + " -> [" + MidiMapWindow::controlText(learnTarget_->id) +
@@ -8253,12 +8487,51 @@ void MainWindow::learnFrom(const std::array<uint8_t, 3>& m, const std::vector<pl
 
 // A MIDI message caught by the host: learned by the armed control, otherwise the Launch keys of the sequencer,
 // then the bindings of the map in use (applyMidiEvent).
-void MainWindow::learnMessage(const std::array<uint8_t, 3>& m) {
-    const std::vector<plugin::LearnEvent> events = midiDecoder_.decode(m);
+plugin::MidiDecoder& MainWindow::decoderOf(const std::string& port) {
+    return port.empty() ? midiDecoder_ : portDecoders_[port];
+}
+
+bool MainWindow::takeLearned(const std::array<uint8_t, 3>& m, const std::string& port) {
+    if (m[0] < 0x80 || m[0] >= 0xF0) return false;
+    if (!(learn_ && learnTarget_)) {
+        auto it = portKeys_.find(port);
+        if (it == portKeys_.end()) it = portKeys_.emplace(port, plugin::midiKeys(midiActive_, port)).first;
+        if (!it->second.hears(m)) return false;
+    }
+    learnMessage(m, port);
+    return true;
+}
+
+void MainWindow::portMessage(const std::array<uint8_t, 3>& m, const std::string& port) {
+    if (port.empty() || m[0] < 0x80 || m[0] >= 0xF0 || session_.isController(port) || surface_.port() == port ||
+        surfaceXt_.port() == port)
+        return;
+    if (learn_ && learnTarget_) {
+        learnMessage(m, port);
+        return;
+    }
+    auto it = ownKeys_.find(port);
+    if (it == ownKeys_.end()) {
+        plugin::MidiMap own;
+        for (const plugin::MidiBinding& b : midiActive_)
+            if (b.port == port) own.push_back(b);
+        it = ownKeys_.emplace(port, plugin::midiKeys(own, port)).first;
+    }
+    if (!it->second.hears(m)) return;
+    portOnly_ = true;
+    learnMessage(m, port);
+    portOnly_ = false;
+}
+
+void MainWindow::learnMessage(const std::array<uint8_t, 3>& m, const std::string& port) {
+    // The host gives each input with its port: learned there, not from its merged stream as well.
+    if (port.empty() && learn_ && learnTarget_ && host_.portsTagged()) return;
+    std::vector<plugin::LearnEvent> events = decoderOf(port).decode(m);
+    for (plugin::LearnEvent& e : events) e.port = port;
     const int st = m[0] & 0xF0;
     const bool noteOff = st == 0x80 || (st == 0x90 && m[2] == 0);
     if (learn_ && learnTarget_) {
-        learnFrom(m, events);
+        learnFrom(m, events, port);
         return;
     }
     // A CC 0-31 just learned whose LSB (CC + 32) follows on its channel: a 14-bit CC.
@@ -8329,19 +8602,58 @@ bool MainWindow::applyMidiMap(const std::string& key, int value) {
 // the binding, for the processor while the editor is closed.
 bool MainWindow::applyMidiEvent(const plugin::LearnEvent& e) { return applyBindings(midiActive_, midiFollow_, e, true); }
 
+namespace {
+// A slider's value as the bubble shows it: whole, or with two decimals at most.
+std::string sliderText(const gemui::Slider& s) {
+    const double v = s.value();
+    char buf[32];
+    if (std::abs(v - std::round(v)) < 1e-6) std::snprintf(buf, sizeof buf, "%ld", std::lround(v));
+    else std::snprintf(buf, sizeof buf, "%.2f", v);
+    return buf;
+}
+}  // namespace
+
 bool MainWindow::applyBindings(plugin::MidiMap& map, std::vector<plugin::MidiFollow>& follow,
                                const plugin::LearnEvent& e, bool keepParam) {
-    const std::vector<int> found = plugin::findAllMidi(map, e.key, e.channel);
+    const std::vector<int> found = plugin::findAllMidi(map, e.key, e.channel, e.port);
     if (found.empty()) return false;
     if (follow.size() < map.size()) follow.resize(map.size());
     for (const int i : found) {
         plugin::MidiBinding& b = map[size_t(i)];
+        if (portOnly_ && b.port.empty()) continue;  // heard in the host's stream already
         plugin::MidiFollow& f = follow[size_t(i)];
+        if (bankLight(b.id)) {  // the bank's buttons and modes
+            if (plugin::midiButton(b, f, e)) bankPress(b.id);
+            continue;
+        }
+        // A wheel that moves the red frame (Indus, 14/12/2026 02:38, the Fire's Select): a column a notch,
+        // a row with Shift (shiftedCommand).
+        if (b.id == "cmd:frameWheel") {
+            int step = e.step != 0 ? e.step
+                       : b.encoder != plugin::MidiEncoder::Absolute && e.raw >= 0
+                           ? plugin::midiEncoderStep(b.encoder, e.raw)
+                           : 0;
+            // Learned on an absolute knob (review 14/12/2026, N1): a step each way it turns from its last value.
+            if (b.encoder == plugin::MidiEncoder::Absolute && e.step == 0) {
+                if (f.last >= 0 && e.value != f.last) step = e.value > f.last ? 1 : -1;
+                f.last = e.value;
+            }
+            for (int k = 0; k < std::min(std::abs(step), 8); ++k) runMidiCommand(step > 0 ? "cmd:frameRight" : "cmd:frameLeft");
+            continue;
+        }
+        // The Fire's knob touched or let go: its value kept on the screen while it is (E3).
+        if (b.id.rfind("cmd:knobTouch@", 0) == 0 && b.id.size() == 15)
+            session_.knobTouched(b.id[14] - '0', !e.off && e.value > 0);  // the knob itself, ALT or not
         if (b.id.rfind("cmd:", 0) == 0 || b.id.rfind("menu:", 0) == 0) {
             if (plugin::midiButton(b, f, e)) runMidiCommand(b.id);
             continue;
         }
-        gemui::Widget* w = findById(b.id);
+        // ALT + knob 1 to 4 of a controller that has only those: knob 5 to 8 of the page (E1).
+        std::string altId;
+        if (b.id.size() == 6 && b.id.rfind("knob@", 0) == 0 && b.id[5] >= '0' && b.id[5] <= '3' && session_.altKnobs())
+            altId = "knob@" + std::to_string(b.id[5] - '0' + 4);
+        const std::string& id = altId.empty() ? b.id : altId;
+        gemui::Widget* w = findById(id);
         if (!w) continue;  // target missing
         if (b.range) {
             auto* s = dynamic_cast<gemui::Slider*>(w);
@@ -8353,15 +8665,12 @@ bool MainWindow::applyBindings(plugin::MidiMap& map, std::vector<plugin::MidiFol
                 t = plugin::midiRelative(b, f, cur, plugin::midiEncoderStep(b.encoder, e.raw));
             else t = plugin::midiAbsolute(b, f, cur, e.value);
             if (!t) continue;
-            probe_ = ParamProbe{true};
-            s->input(s->min() + *t * (s->max() - s->min()));
-            probe_.on = false;
+            const int param = controlInput(*s, s->min() + *t * (s->max() - s->min()));  // recorded
             // Where the slider landed (snapped to its step), as the binding will see it next time.
             f.landed = (s->value() - s->min()) / (s->max() - s->min());
-            const bool one = probe_.count == 1 &&
-                             std::abs(double(probe_.plain) - s->value()) <= 1e-4 * std::max(1.0, s->max() - s->min());
-            const int param = one ? probe_.index : -1;
-            if (!keepParam) continue;
+            // A knob of a page or a strip of the bank: what it moved, in the bubble.
+            if (id.find('@') != std::string::npos) showParam(paramName(id), sliderText(*s));
+            if (!keepParam || !altId.empty()) continue;
             if (param != b.param || (param >= 0 && (b.smin != s->min() || b.smax != s->max()))) {
                 b.param = param;
                 b.smin = s->min();
@@ -8385,6 +8694,60 @@ bool MainWindow::applyBindings(plugin::MidiMap& map, std::vector<plugin::MidiFol
         }
     }
     return true;
+}
+
+int MainWindow::controlInput(gemui::Slider& s, double v) {
+    probe_ = ParamProbe{true};
+    s.input(v);
+    probe_.on = false;
+    const bool one = probe_.count == 1 &&
+                     std::abs(double(probe_.plain) - s.value()) <= 1e-4 * std::max(1.0, s.max() - s.min());
+    const int param = one ? probe_.index : -1;
+    if (param >= 0) recordMove(param, probe_.plain);
+    return param;
+}
+
+// The take: the step of the Song's time line played, as the Driver reads the curves (the entries one after
+// the other, each repeat after the one before).
+void MainWindow::recordMove(int param, float value) {
+    const ymengine::Engine::SeqStatus& st = playedSeq_;
+    const ymseq::Project& pr = extras_.seq;
+    if (!seq_.recording() || !seq_.playing() || !extras_.global.songMode || st.session || !st.playing ||
+        st.songPos < 0 || st.songPos >= pr.song.size() || param < 0 || param >= plugin::kParamCount)
+        return;
+    if (!ymengine::studioMode(ymengine::VoiceMode(iv(Global::VoiceMode))) && !plugin::authenticCurveParam(param)) return;
+    int64_t at = 0;
+    for (int k = 0; k < st.songPos; ++k) {
+        const ymseq::SongEntry& e = pr.song.entries[size_t(k)];
+        at += int64_t(pr.entrySteps(e)) * ymseq::Project::entryRepeats(e);
+    }
+    const ymseq::SongEntry& en = pr.song.entries[size_t(st.songPos)];
+    at += int64_t(std::max(0, st.songRep)) * pr.entrySteps(en) + std::max(0, st.step);
+    const int step = int(std::clamp<int64_t>(at, 0, 1 << 30));
+    const bool had = pr.song.lane(param) != nullptr;
+    if (!had && int(pr.song.automation.size()) >= ymseq::kAutoLanesMax) return;
+    if (had && pr.song.lane(param)->points.size() >= size_t(ymseq::kAutoPointsMax)) return;
+    const auto it = autoTake_.find(param);
+    const int last = it == autoTake_.end() ? -1 : it->second;
+    const auto write = [&](ymseq::Song& g) {
+        ymseq::AutoLane& l = g.ensureLane(param);
+        // The points this take passed over since its last one, replaced by the knob's (as a pen drawing over them).
+        if (last >= 0 && step > last)
+            std::erase_if(l.points, [&](const ymseq::AutoPoint& q) { return q.step > last && q.step < step; });
+        l.set(step, value);
+    };
+    if (!autoTakeUndo_) {  // one undo step a take
+        autoTakeUndo_ = true;
+        song_.edit(write);
+    } else {
+        seq_.edit([&](plugin::NonParamState& s) { write(s.seq.song); });
+    }
+    autoTake_[param] = step;
+    // A new curve shown under its track.
+    if (!had)
+        if (const int t = plugin::paramSpec(param).track; t >= 0 && t < ymseq::kTracks)
+            seq_.edit([t](plugin::NonParamState& s) { s.seq.tracks[size_t(t)].autoHidden = false; });
+    arrange_.refresh();
 }
 
 // ------------------------------------------------------------------------------------------- controllers
@@ -8445,6 +8808,30 @@ std::vector<plugin::ControllerDef> MainWindow::parseControllerFiles(
 
 int MainWindow::currentPattern() const { return seq_.proj().current; }
 
+bool MainWindow::patternOccupied(int p) const {
+    const ymseq::Project& pr = seq_.proj();
+    return p >= 0 && p < ymseq::kPatterns && pr.used.test(size_t(p)) && pr.patterns[size_t(p)].occupied();
+}
+
+bool MainWindow::trackUsed(int t) const {
+    if (t < 0 || t >= std::min(voices(), plugin::kTracks) || iv(t, Track::On) == 0) return false;
+    if (notesAt_ != extrasVersion_ || notesOf_.size() != size_t(plugin::kTracks)) {
+        notesAt_ = extrasVersion_;
+        notesOf_.assign(size_t(plugin::kTracks), -1);
+    }
+    int8_t& n = notesOf_[size_t(t)];
+    if (n < 0) {
+        const ymseq::Project& pr = seq_.proj();
+        n = 0;
+        for (int p = 0; p < ymseq::kPatterns && !n; ++p) {
+            const auto& pt = pr.patterns[size_t(p)];
+            // A null lane is the shared empty one (SessionWindow::cellOf).
+            if (pr.used.test(size_t(p)) && pt.lanes[size_t(t)] && pt.lane(t).hasNotes(std::max(1, pt.steps))) n = 1;
+        }
+    }
+    return n == 1;
+}
+
 void MainWindow::reloadControllers() {
     controllersSeen_.clear();
     controllerErrors_.clear();
@@ -8461,6 +8848,63 @@ void MainWindow::openControllersFolder() {
     const auto files = host_.filesInFolder(root);
     const auto folders = host_.foldersInFolder(root);
     host_.revealFile(!folders.empty() ? folders.front() : !files.empty() ? files.front() : root);
+}
+
+void MainWindow::exportController() {
+    const plugin::ControllerDef* d = session_.controllerDef();
+    if (!d) return;
+    gemui::Alert::Spec spec;
+    spec.lines = {{"Export controller"}};
+    spec.fields = {{"Name", d->name, 32, 64}, {"Author", host_.preference("ctrlAuthor", ""), 32, 64}};
+    spec.buttons = {"Cancel", "OK"};
+    spec.defaultButton = 1;
+    spec.escapeButton = 0;
+    gemui::Alert::open(desk_, std::move(spec), [this, def = *d](const gemui::Alert::Result& r) {
+        if (r.button != 1 || r.fields.size() < 2) return;
+        const std::string name = r.fields[0].empty() ? def.name : r.fields[0];
+        host_.setPreference("ctrlAuthor", r.fields[1]);
+        const std::string bytes = plugin::packController(def, name, r.fields[1]);
+        Host::FileDialog dialog{"Export controller", "*.stymctl", "", def.id + ".stymctl"};
+        host_.chooseFileToSave(dialog, [this, bytes](const std::string& chosen) {
+            const std::string path = plugin::ensureExtension(chosen, {".stymctl"});
+            if (!host_.writeFile(path, bytes)) showMessage("The controller could not be written");
+        });
+    });
+}
+
+void MainWindow::chooseControllerToImport() {
+    Host::FileDialog dialog{"Import controller", "*.stymctl", "", ""};
+    host_.chooseFileToOpen(dialog, [this](const std::string& path) { importController(path); });
+}
+
+void MainWindow::importController(const std::string& path) {
+    const std::string root = host_.controllersFolder();
+    if (root.empty()) return showMessage("No folder of controllers here");
+    const auto text = host_.readFile(path, 1 << 20);
+    std::string error;
+    const auto pack = text ? plugin::unpackController(*text, error) : std::nullopt;
+    if (!pack) return showMessage(text ? error : "The file could not be read");
+    const auto install = [this, root](const plugin::ControllerPack& p) {
+        const std::string folder = root + "/" + p.id;
+        if (!host_.makeFolder(folder) || !host_.writeFile(folder + "/controller.json", p.json) ||
+            (!p.lua.empty() && !host_.writeFile(folder + "/" + (p.scriptName.empty() ? std::string("controller.lua") : p.scriptName), p.lua)))
+            return showMessage("The controller could not be written");
+        reloadControllers();
+        settings_.refresh();
+        showMessage("Controller installed: " + p.name, gemui::AlertIcon::Note);
+    };
+    if (!plugin::controllerById(controllers_, pack->id)) return install(*pack);
+    // Its id already there: replace it (the factory one stays under the user's), or keep both.
+    gemui::Alert::Spec spec;
+    spec.lines = {{"A controller of this id is already there:"}, {pack->id}};
+    spec.buttons = {"Cancel", "Replace", "Keep both"};
+    spec.defaultButton = spec.escapeButton = 0;
+    spec.icon = gemui::AlertIcon::Question;
+    gemui::Alert::open(desk_, std::move(spec), [this, p = *pack, install](int button, const std::string&) mutable {
+        if (button == 0) return;
+        if (button == 2) plugin::renameControllerPack(p, controllers_);
+        install(p);
+    });
 }
 
 std::string MainWindow::copyControllerToUser(const std::string& id) {
@@ -8501,20 +8945,367 @@ bool MainWindow::runMidiCommand(const std::string& id) {
             rest = rest.substr(slash + 1);
         }
     }
+    // Shift + a key: its second function, as printed on the Fire.
+    if (const std::string_view sh = session_.shiftedCommand(id); !sh.empty()) return runMidiCommand(std::string(sh));
     const ymseq::Project& pr = seq_.proj();
     const int slot = pr.current % ymseq::kBankSize;
+    if (id == "cmd:frameRight" || id == "cmd:frameLeft") {
+        const int by = id == "cmd:frameRight" ? 1 : -1;
+        // The scale's page open: the scale, with Shift the root (F-A2, as FL's layout selection).
+        if (session_.scalePage()) {
+            session_.stepScale(by, false);
+            return true;
+        }
+        // The Instruments window open: the instrument chosen and heard (F-A6, as FL's browser).
+        if (ins_.isOpen() && ins_.count() > 0) {
+            const int k = std::clamp(std::max(ins_.cursor(), by > 0 ? -1 : 0) + by, 0, ins_.count() - 1);
+            ins_.goTo(k);
+            ins_.audition(k);
+            return true;
+        }
+        return runMidiCommand(by > 0 ? "cmd:sessionRight" : "cmd:sessionLeft");  // the wheel
+    }
     if (id == "cmd:playStop") seq_.togglePlay();
     else if (id == "cmd:stop") host_.seqCommand(Host::SeqCommand::Stop);
-    else if (id == "cmd:record") seq_.toggleRecord();
+    else if (id == "cmd:pause") seq_.togglePause();  // Shift + Play on the Launchkey
+    else if (id == "cmd:bankPrev" || id == "cmd:bankNext") {  // Shift + up / down on the Launchkey
+        constexpr int banks = ymseq::kPatterns / ymseq::kBankSize;
+        seq_.showBank((pr.current / ymseq::kBankSize + (id == "cmd:bankNext" ? 1 : banks - 1)) % banks);
+    }
+    else if (id == "cmd:record") session_.toggleRecFront();
     else if (id == "cmd:nextPattern") seq_.pickPattern((slot + 1) % ymseq::kBankSize);
     else if (id == "cmd:prevPattern") seq_.pickPattern((slot + ymseq::kBankSize - 1) % ymseq::kBankSize);
     else if (id == "cmd:nextTrack") focusTrack(std::min(cur_ + 1, voices() - 1));
     else if (id == "cmd:prevTrack") focusTrack(std::max(cur_ - 1, 0));
     else if (id == "cmd:undo") return runMidiCommand("menu:3/Undo");
     else if (id == "cmd:redo") return runMidiCommand("menu:3/Redo");
+    else if (id == "cmd:emptyPattern") seq_.pickEmptyPattern();  // FL Studio's new pattern (the FLkey)
+    else if (id == "cmd:clonePattern") seq_.clonePattern();
+    else if (id == "cmd:nextInstrument" || id == "cmd:prevInstrument") {  // FL Studio's Preset buttons
+        const int k = ins_.stepLoaded(id == "cmd:nextInstrument" ? 1 : -1);
+        if (k >= 0) showParam(langs_.translate("Instrument"), std::to_string(k + 1) + " " + extras_.instruments[size_t(k)].name);
+    }
+    else if (id == "cmd:save") saveFile(plugin::FileKind::Project, false);  // as ^S: Save as when no file yet
     else if (id == "cmd:panic") panic();
-    else return false;
+    // The frame of the grid controller in the Session (Indus, 10/12/2026 02:17): a track to the left or
+    // right, a bank up or down, as Ctrl+arrows and the navigation pads; the Launchpad Pro MK3's arrows.
+    // The frame first, the grid at its edges, by half the controller's pads.
+    else if (id == "cmd:sessionLeft") session_.stepCtrl(-1, 0);
+    else if (id == "cmd:sessionRight") session_.stepCtrl(1, 0);
+    else if (id == "cmd:sessionUp") session_.stepCtrl(0, -1);
+    else if (id == "cmd:sessionDown") session_.stepCtrl(0, 1);
+    else if (bankPress(id)) return true;  // the Mixer's bank and the modes of its buttons
+    else if (id == "cmd:knobPage" || id == "cmd:knobPagePrev") {
+        setKnobPage((knobPage() + (id == "cmd:knobPage" ? 1 : knobPages() - 1)) % knobPages());
+    } else return editCommand(id);
     return true;
+}
+
+// The edition commands (Indus, 12/12/2026 23:06, lot 3, P11).
+bool MainWindow::editCommand(std::string_view id) {
+    using gemui::Key;
+    const auto key = [this](Key k, bool ctrl = false, char32_t ch = 0) {
+        gemui::KeyEvent e;
+        e.key = k;
+        e.ch = ch;
+        e.code = ch ? int(std::toupper(int(ch))) : 0;
+        e.mods.ctrl = ctrl;
+        keyDown(e);
+    };
+    // The cursor of the window in front, as its keys: the Tracker's, the Piano Roll's, the Sequencer's, the Session's.
+    if (id == "cmd:cursorUp") key(Key::Up);
+    else if (id == "cmd:cursorDown") key(Key::Down);
+    else if (id == "cmd:cursorLeft") key(Key::Left);
+    else if (id == "cmd:cursorRight") key(Key::Right);
+    else if (id == "cmd:cursorPageUp") key(Key::PageUp);
+    else if (id == "cmd:cursorPageDown") key(Key::PageDown);
+    else if (id == "cmd:stepRecord") seq_.toggleStepRec();  // Step of the Piano Roll, Edit of the Tracker
+    else if (id == "cmd:nextWindow") cycleWindows(false);   // as Tab and Shift+Tab
+    else if (id == "cmd:prevWindow") cycleWindows(true);
+    else if (id == "cmd:metronome") seq_.toggleMetro();
+    else if (id == "cmd:loop") seq_.toggleLoop();
+    else if (id == "cmd:tapTempo") seq_.tapTempo(nowMs_);
+    else if (id == "cmd:tempoUp" || id == "cmd:tempoDown") {
+        const double bpm = seq_.tempoArrow(seq_.tempo(), id == "cmd:tempoUp" ? 1 : -1);
+        seq_.setTempo(bpm);
+        // Its decimals kept: in Ticks the tempos the ticks play may be a tenth apart.
+        showParam(langs_.translate("Tempo"), tempoText(bpm) + " BPM");
+    } else if (id == "cmd:quantize") session_.quantizeCell(cur_, currentPattern());  // the current clip
+    else if (id == "cmd:duplicate") {
+        // The Session in front: the current clip below; another window: Ctrl+D there (the Piano Roll's selection).
+        if (session_.isOpen() && gemui::FloatWindow::topmost(*this) == &session_)
+            session_.duplicateCell(cur_, currentPattern());
+        else key(Key::Character, true, U'd');
+    } else if (id == "cmd:capture") seq_.capture();
+    else if (id == "cmd:noteRepeat") session_.toggleRepeat();
+    else if (id == "cmd:fixedLength") session_.toggleFixed();
+    else if (id == "cmd:fixedLengthNext") session_.nextFixed();
+    // The Fire's buttons as in FL Studio (Indus, 13/12/2026 11:12): STEP, NOTE, DRUM, PERFORM bring their
+    // window in front (the grid follows it), PATTERN/SONG the Song mode, BROWSER the instruments.
+    else if (const std::string_view m = SessionWindow::modeOfCommand(id); !m.empty()) session_.gridMode(m);
+    else if (id == "cmd:songMode") {
+        seq_.edit([](plugin::NonParamState& s) { s.global.songMode = !s.global.songMode; });
+        syncWindowButtons();
+        session_.lightGrid();
+    } else if (id == "cmd:instruments") {
+        if (ins_.isOpen()) ins_.close();
+        else ins_.show();
+        session_.lightGrid();
+    } else if (id == "cmd:mixerWindow") {  // the FLkey's Mixer button
+        if (mix_.isOpen()) mix_.close();
+        else mix_.show();
+        session_.lightGrid();
+    }
+    // A Launchpad Pro MK3's Projects button: the next project open (Indus, 13/12/2026 21:58), as Projects >
+    // Next project; Shift+Projects (Save) saves the current one (cmd:save).
+    else if (id == "cmd:nextProject" || id == "cmd:prevProject") {
+        const int n = projectCount();
+        if (n > 1) switchProject((projectIndex() + (id == "cmd:nextProject" ? 1 : n - 1)) % n);
+        session_.lightGrid();
+    }
+    else if (id == "cmd:noteRepeatRate") session_.setRepeat(session_.repeatChoice() % SessionWindow::kRepeatRates + 1);
+    // Review of the controllers (Indus, 16/12/2026 08:35).
+    else if (id.substr(0, 14) == "cmd:knobTouch@") {  // a knob touched (the Fire, F-A1): its setting and value shown
+        // ALT held: knob 5 to 8 of the page (E1).
+        const std::string knob = "knob@" + std::to_string(std::atoi(std::string(id.substr(14)).c_str()) +
+                                                          (session_.altKnobs() ? 4 : 0));
+        std::string target = knobTarget(knob);
+        if (target.find('@') != std::string::npos) target = bankId(target);
+        if (const auto* sl = dynamic_cast<const gemui::Slider*>(findById(target)))
+            showParam(paramName(knob), sliderText(*sl));  // as a knob turned shows it (S1)
+    }
+    else if (id == "cmd:newScene") {  // a new scene after the frame's first row, the clips playing copied (E-C4)
+        session_.newScene(session_.ctrlPattern0(), true);
+        session_.lightGrid();
+    }
+    else if (id == "cmd:recordClips") seq_.toggleRecord();  // the clips' Rec, as the Pro MK3's Shift + Record (L-A3)
+    else if (id == "cmd:scalePage") session_.toggleScalePage();  // P-A6: the scales on the grid
+    else if (id == "cmd:scaleRootNext") session_.stepScale(1, true);
+    else if (id == "cmd:snap") {  // the Fire's Shift + NOTE (F-C4)
+        seq_.toggleSnap();
+        showParam(langs_.translate("Snap"), langs_.translate(seq_.snapOn() ? "On" : "Off"));
+    } else if (id == "cmd:recWait") {  // the Fire's Shift + PLAY: Rec waits for the first note
+        const bool on = host_.preference("recWait", "0") != "1";
+        host_.setPreference("recWait", on ? "1" : "0");
+        showParam(langs_.translate("Wait for input"), langs_.translate(on ? "On" : "Off"));
+    } else if (id == "cmd:countIn") {  // the Fire's Shift + STOP: one bar of count-in, or none
+        const bool on = host_.preference("countIn", "0") == "0";
+        host_.setPreference("countIn", on ? "1" : "0");
+        showParam(langs_.translate("Count-in"), langs_.translate(on ? "1 bar" : "Off"));
+    } else if (id == "cmd:accent") {  // the Fire's Shift + STEP: a hard pad writes the loudest VOL
+        session_.toggleAccent();
+        showParam(langs_.translate("Accent"), langs_.translate(session_.accent() ? "On" : "Off"));
+    } else if (id == "cmd:patternUp" || id == "cmd:patternDown") {
+        // The Fire's PATTERN ▲ ▼ (F-C1): the frame's rows in the Session (PERFORM), the pattern elsewhere.
+        const bool down = id == "cmd:patternDown";
+        if (session_.isOpen() && gemui::FloatWindow::topmost(*this) == &session_ && !session_.seqGrid())
+            session_.stepCtrl(0, down ? 1 : -1);
+        else if (down && session_.altHeld()) seq_.pickEmptyPattern();  // ALT + ▼: the first empty pattern
+        else seq_.stepPattern(down ? 1 : -1);
+    } else if (id == "cmd:wheelPush") {
+        // The Fire's wheel pushed (F-A2, F-A6): the instrument chosen loaded into the current track with Instruments
+        // open; the scale's page in NOTE and DRUM (the keyboard); the scene of the frame's top row in PERFORM; with
+        // Shift, Stop all.
+        if (ins_.isOpen() && ins_.cursor() >= 0) ins_.loadIntoChannel(ins_.cursor());
+        else if (session_.btnHeldShift()) session_.launch(-1, -1);
+        else if (session_.keysShown() || session_.scalePage()) session_.toggleScalePage();
+        else session_.launchFrameScene();
+    } else return false;
+    return true;
+}
+
+// ------------------------------------------------------------------------------------------- knobs' pages
+
+namespace {
+struct KnobPageSpec {
+    const char* name;
+    std::array<const char*, 8> ids, labels;
+};
+// Indus, 12/12/2026 23:06 (lot 3, P10): the 8 knobs of a keyboard on the sound (the factory files' 8 before), its
+// envelope, the bank's volumes and pans (the Mixer's bank of 8), the focused track's Send and Track FX, the
+// modulation (the LFOs of the Modulation window, the chip vibrato).
+constexpr KnobPageSpec kKnobPages[] = {
+    {"Sound",
+     {"vol", "ef", "np", "vibDepth", "vibRate", "chLevel", "atkNoise", "glide"},
+     {"Volume", "Envelope freq", "Noise period", "Vibrato depth", "Vibrato rate", "Level", "Attack noise", "Glide"}},
+    {"Envelope",
+     {"atk", "dcy", "sus", "rel", "sweep", "sweepTime", "vibDelay", "subVol"},
+     {"Attack", "Decay", "Sustain", "Release", "Sweep", "Sweep time", "Vibrato delay", "Sub volume"}},
+    {"Mixer",
+     {"mixFad@0", "mixFad@1", "mixFad@2", "mixFad@3", "mixFad@4", "mixFad@5", "mixFad@6", "mixFad@7"},
+     {"Volume", "Volume", "Volume", "Volume", "Volume", "Volume", "Volume", "Volume"}},
+    {"Pan",
+     {"mixPan@0", "mixPan@1", "mixPan@2", "mixPan@3", "mixPan@4", "mixPan@5", "mixPan@6", "mixPan@7"},
+     {"Pan", "Pan", "Pan", "Pan", "Pan", "Pan", "Pan", "Pan"}},
+    {"Track FX",
+     {"fxSend", "tfxCutoff", "tfxResonance", "tfxEnv", "tfxDrive", "tfxTrackDelayTime", "tfxTrackDelayFeedback",
+      "tfxTrackDelayMix"},
+     {"Send", "Cutoff", "Resonance", "Filter env", "Drive", "Delay time", "Delay feedback", "Delay mix"}},
+    {"Modulation",
+     {"lfoRate", "lfoDepth", "lfo2Rate", "lfo2Depth", "ornLen", "vibDepth", "vibRate", "vibDelay"},
+     {"LFO 1 rate", "LFO 1 depth", "LFO 2 rate", "LFO 2 depth", "Table length", "Vibrato depth", "Vibrato rate",
+      "Vibrato delay"}},
+};
+
+// The knob of "knob@n" (-1 none).
+int knobIndex(std::string_view id) {
+    if (id.substr(0, 5) != "knob@" || id.size() != 6 || id[5] < '0' || id[5] > '7') return -1;
+    return id[5] - '0';
+}
+
+}  // namespace
+
+int MainWindow::knobPages() noexcept { return int(std::size(kKnobPages)); }
+
+const char* MainWindow::knobPageName(int page) noexcept {
+    return page >= 0 && page < knobPages() ? kKnobPages[page].name : "";
+}
+
+int MainWindow::knobPage() const {
+    if (const int own = ownKnobPage(knobOwner_); own >= 0) return own;  // the controller's own
+    if (!knobOwner_.empty() && session_.onMain(knobOwner_)) return 0;  // the main window's: Sound
+    if (knobFollow()) return followPage_;  // the window in front's
+    return std::clamp(std::atoi(host_.preference("knobPage", "0").c_str()), 0, knobPages() - 1);
+}
+
+std::map<std::string, int>& MainWindow::ownPages() const {
+    if (!ownPages_) {
+        ownPages_.emplace();
+        const std::string v = host_.preference("ctrlKnobPages", "");
+        size_t a = 0;
+        while (a < v.size()) {
+            size_t b = v.find('\n', a);
+            if (b == std::string::npos) b = v.size();
+            const std::string line = v.substr(a, b - a);
+            if (const size_t tab = line.rfind('\t'); tab != std::string::npos && tab > 0) {
+                const int page = std::atoi(line.c_str() + tab + 1);
+                if (page >= 0 && page < knobPages()) (*ownPages_)[line.substr(0, tab)] = page;
+            }
+            a = b + 1;
+        }
+    }
+    return *ownPages_;
+}
+
+void MainWindow::saveOwnPages() {
+    std::string v;
+    for (const auto& [port, page] : ownPages()) v += (v.empty() ? "" : "\n") + port + "\t" + std::to_string(page);
+    host_.setPreference("ctrlKnobPages", v);
+}
+
+int MainWindow::ownKnobPage(const std::string& port) const {
+    if (port.empty()) return -1;
+    const auto& m = ownPages();
+    const auto it = m.find(port);
+    return it == m.end() ? -1 : it->second;
+}
+
+void MainWindow::setKnobPage(int page) {
+    if (page < 0 || page >= knobPages()) return;
+    if (!knobOwner_.empty()) {  // a controller's own command: its page alone
+        ownPages()[knobOwner_] = page;
+        saveOwnPages();
+    } else if (knobFollow()) {  // a keyboard's, following the windows: until the next window
+        followPage_ = page;
+    } else {  // Settings, a keyboard's map: every controller's
+        host_.setPreference("knobPage", std::to_string(page));
+        ownPages().clear();
+        saveOwnPages();
+    }
+    for (plugin::MidiFollow& f : midiFollow_) f.sent = -1;  // the rings and LEDs of the new page
+    session_.knobsChanged();
+    showParam(langs_.translate("Knobs"), langs_.translate(kKnobPages[page].name));
+}
+
+void MainWindow::setKnobFollow(bool on) {
+    host_.setPreference("knobFollow", on ? "1" : "0");
+    ownPages().clear();
+    saveOwnPages();
+    followFront_ = -1;  // the page of the window in front at the next tick
+    if (!on) setKnobPage(knobPage());
+}
+
+// Mixer for the Mixer and the Session, Track FX for its window, Modulation for its window, Sound otherwise.
+int MainWindow::frontKnobPage() const {
+    const gemui::FloatWindow* top = gemui::FloatWindow::topmost(*this);
+    if (top == &mix_ || top == &session_) return 2;
+    if (top == &trackFx_) return 4;
+    if (top == &orn_) return 5;
+    return 0;
+}
+
+void MainWindow::tickKnobFollow() {
+    if (!knobFollow()) return;
+    const int page = frontKnobPage();
+    if (page == followFront_) return;
+    const bool first = followFront_ < 0;
+    followFront_ = page;
+    followPage_ = page;
+    if (!ownPages().empty()) {
+        ownPages().clear();
+        saveOwnPages();
+    }
+    for (plugin::MidiFollow& f : midiFollow_) f.sent = -1;
+    session_.knobsChanged();
+    // The controllers' screens and scripts told, not the bubble at every click on a window.
+    if (!first) session_.showParam(langs_.translate("Knobs"), langs_.translate(kKnobPages[page].name));
+}
+
+const char* MainWindow::knobId(int page, int k) noexcept {
+    return page >= 0 && page < knobPages() && k >= 0 && k < 8 ? kKnobPages[page].ids[size_t(k)] : "";
+}
+
+const char* MainWindow::knobLabel(int page, int k) noexcept {
+    return page >= 0 && page < knobPages() && k >= 0 && k < 8 ? kKnobPages[page].labels[size_t(k)] : "";
+}
+
+std::string MainWindow::knobTarget(std::string_view id) const {
+    const int k = knobIndex(id);
+    return k < 0 ? std::string() : std::string(kKnobPages[knobPage()].ids[size_t(k)]);
+}
+
+std::string MainWindow::tempoText(double bpm) {
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.2f", bpm);
+    std::string t = buf;
+    while (t.back() == '0') t.pop_back();
+    if (t.back() == '.') t.pop_back();
+    return t;
+}
+
+std::string MainWindow::drumPadLabel(int pad) const {
+    if (pad < 0 || pad >= 2 * ymengine::kDrumSlots) return {};
+    if (pad < ymengine::kDrumSlots) return langs_.translate(kDrumFull[size_t(pad)]);
+    const int d = digiPad(cur_, pad - ymengine::kDrumSlots);
+    const std::string& sn = extras_.digiSlots[size_t(d)].name;
+    return sn.empty() ? "Slot " + std::to_string(d + 1) : sn;
+}
+
+std::string MainWindow::paramName(std::string_view id) const {
+    std::string label;
+    std::string target(id);
+    if (const int k = knobIndex(id); k >= 0) {
+        label = langs_.translate(kKnobPages[knobPage()].labels[size_t(k)]);
+        target = knobTarget(id);
+    }
+    std::string prefix;
+    const int t = bankTrack(target, prefix);
+    if (label.empty() && bankId(target).compare(0, 9, "mixMaster") == 0) label = langs_.translate("Master");
+    if (label.empty()) {
+        if (prefix == "mixFad") label = langs_.translate("Volume");
+        else if (prefix == "mixPan") label = langs_.translate("Pan");
+        else if (prefix == "mixSend") label = langs_.translate("Send");  // the id itself was shown
+        else if (prefix == "mixSendB") label = langs_.translate("Send B");
+        else if (prefix == "mixIns") label = langs_.translate("Insert");
+        else label = target;
+    }
+    return t >= 0 ? label + " " + std::to_string(t + 1) : label;
+}
+
+void MainWindow::showParam(const std::string& name, const std::string& value) {
+    knobBadge_.show(name + ": " + value, deskH_);
+    knobBadgeUntil_ = nowMs_ + 1000;
+    session_.showParam(name, value);  // the controllers' screens and scripts
 }
 
 // ------------------------------------------------------------------------------------------- feedback, marks, tips
@@ -8523,17 +9314,26 @@ bool MainWindow::runMidiCommand(const std::string& id) {
 // both halves of a 14-bit CC, the four messages of an NRPN, a note lit or not, pitch bend), on its channel (1 for any).
 void MainWindow::sendMidiFeedback() {
     if (feedbackPort_.empty()) return;
-    for (size_t i = 0; i < midiActive_.size(); ++i) {
-        const plugin::MidiBinding& b = midiActive_[i];
-        plugin::MidiFollow& f = midiFollow_[i];
+    sendMapFeedback(midiActive_, midiFollow_, [this](const std::vector<uint8_t>& m) { host_.sendFeedback(m); });
+}
+
+// The feedback of a map, sent by `send`: the MIDI map's on the feedback port, a controller's on its own.
+void MainWindow::sendMapFeedback(const plugin::MidiMap& map, std::vector<plugin::MidiFollow>& follow,
+                                 const std::function<void(const std::vector<uint8_t>&)>& send) {
+    for (size_t i = 0; i < map.size() && i < follow.size(); ++i) {
+        const plugin::MidiBinding& b = map[i];
+        plugin::MidiFollow& f = follow[i];
         if (!b.feedback) continue;
         int n = 0;
         const int kind = plugin::midiKeyKind(b.key, n);
         if (kind != 0 && kind != 1 && kind != 2 && kind != 6 && kind != 7) continue;
-        const gemui::Widget* w = findById(b.id);
-        if (!w) continue;
+        const std::optional<bool> lit = bankLight(b.id);  // the bank's buttons and modes
+        const gemui::Widget* w = lit ? nullptr : findById(b.id);
+        if (!w && !lit) continue;
         double v = 0;
-        if (const auto* s = dynamic_cast<const gemui::Slider*>(w)) {
+        if (lit) {
+            v = *lit ? 1 : 0;
+        } else if (const auto* s = dynamic_cast<const gemui::Slider*>(w)) {
             if (s->max() == s->min()) continue;
             v = plugin::travelToMidi(b, (s->value() - s->min()) / (s->max() - s->min()));
         } else if (const auto* btn = dynamic_cast<const gemui::Button*>(w)) {
@@ -8546,13 +9346,11 @@ void MainWindow::sendMidiFeedback() {
         if (code == f.sent) continue;
         f.sent = code;
         const uint8_t c = uint8_t(std::max(0, b.channel - 1));
-        const auto cc = [&](int num, int val) {
-            host_.sendFeedback({uint8_t(0xB0 | c), uint8_t(num), uint8_t(val & 0x7F)});
-        };
+        const auto cc = [&](int num, int val) { send({uint8_t(0xB0 | c), uint8_t(num), uint8_t(val & 0x7F)}); };
         switch (kind) {
         case 0: cc(n, code); break;
-        case 1: host_.sendFeedback({uint8_t(0x90 | c), uint8_t(n), uint8_t(code ? 127 : 0)}); break;
-        case 2: host_.sendFeedback({uint8_t(0xE0 | c), uint8_t(code & 0x7F), uint8_t(code >> 7)}); break;
+        case 1: send({uint8_t(0x90 | c), uint8_t(n), uint8_t(code ? 127 : 0)}); break;
+        case 2: send({uint8_t(0xE0 | c), uint8_t(code & 0x7F), uint8_t(code >> 7)}); break;
         case 6:
             cc(n, code >> 7);
             cc(n + 32, code & 0x7F);
@@ -8571,9 +9369,6 @@ void MainWindow::sendMidiFeedback() {
 // The learned controls marked by a small triangle at their top right corner while MIDI learn is on, or always when
 // asked (MIDI map > Marks); the armed one framed.
 void MainWindow::paintMidiMarks(gemui::Painter& p) {
-    if (!learn_ && host_.preference("midiMarks", "0") != "1") return;
-    // A green frame 2 px around the control in Color, dotted black in monochrome (Indus, 18/11/2026 13:36,
-    // « le vert (E) en 1px »; 20/11/2026: 2 px thick in Color, 1 px was too thin).
     const bool color = gemui::falconLook();
     const gemui::Color ink = color ? gemui::rgb(0x00, 0xA0, 0x40) : gemui::colors::kBlack;
     // Hidden behind a window above the control's own (the mark would float over that window).
@@ -8587,23 +9382,47 @@ void MainWindow::paintMidiMarks(gemui::Painter& p) {
             if ((*it)->showing() && (*it)->bounds().contains(pt) && *it != &badge_) return true;
         return false;
     };
-    for (const plugin::MidiBinding& b : midiActive_) {
-        const gemui::Widget* w = findById(b.id);
-        if (!w || !w->showing()) continue;
-        const gemui::Rect r = w->bounds();
-        if (covered(*w, {r.x + r.w - 1, r.y})) continue;
+    // A frame 2 px around the control, or dotted (step: one pixel in `step`), 1 px.
+    const auto frameAround = [&](const gemui::Widget& w, int step) {
+        const gemui::Rect r = w.bounds();
         const gemui::Rect f{r.x - 2, r.y - 2, r.w + 4, r.h + 4};
-        if (color) {
+        if (step == 0) {
             p.frame(f, 2, ink);
-            continue;
+            return;
         }
-        for (int x = f.x; x < f.x + f.w; x += 2) {
+        for (int x = f.x; x < f.x + f.w; x += step) {
             p.pixel(x, f.y, ink);
             p.pixel(x, f.y + f.h - 1, ink);
         }
-        for (int y = f.y; y < f.y + f.h; y += 2) {
+        for (int y = f.y; y < f.y + f.h; y += step) {
             p.pixel(f.x, y, ink);
             p.pixel(f.x + f.w - 1, y, ink);
+        }
+    };
+    // The control a click in the MIDI map points at, and Show all; hidden as the marks behind a window in
+    // front of the control (review, E1).
+    const auto seen = [&](const gemui::Widget& w) { return !covered(w, {w.bounds().x + w.bounds().w - 1, w.bounds().y}); };
+    if (!midiShow_.empty())
+        if (const gemui::Widget* w = findById(midiShow_); w && w->showing() && seen(*w)) frameAround(*w, 0);
+    if (midiWin_.isOpen() && midiWin_.showingAll())
+        for (const MidiMapWindow::Line& l : midiWin_.lines())
+            if (const gemui::Widget* w = findById(l.b.id); w && w->showing() && seen(*w))
+                frameAround(*w, l.own >= 0 ? 0 : 2);
+    if (!learn_ && host_.preference("midiMarks", "0") != "1") return;
+    // A green frame 2 px around the control in Color, dotted black in monochrome (Indus, 18/11/2026 13:36,
+    // « le vert (E) en 1px »; 20/11/2026: 2 px thick in Color, 1 px was too thin). The controllers'
+    // lines dotted (Indus, 27/12/2026): one pixel in two in Color, in four in monochrome.
+    for (const plugin::MidiBinding& b : midiActive_) {
+        const gemui::Widget* w = findById(b.id);
+        if (!w || !w->showing() || !seen(*w)) continue;
+        frameAround(*w, color ? 0 : 2);
+    }
+    for (const SessionWindow::InUse& u : session_.controllersInUse()) {
+        if (!u.map) continue;
+        for (const plugin::MidiBinding& b : *u.map) {
+            const gemui::Widget* w = findById(b.id);
+            if (!w || !w->showing() || !seen(*w)) continue;
+            frameAround(*w, color ? 2 : 4);
         }
     }
     if (learn_ && learnTarget_)
@@ -8614,6 +9433,65 @@ void MainWindow::paintMidiMarks(gemui::Painter& p) {
             if (color) p.frame({r.x - 2, r.y - 2, r.w + 4, r.h + 4}, 2, ink);
             else p.frame(r, 1, ink);
         }
+}
+
+const std::vector<std::string>& MainWindow::midiWindowNames() {
+    static const std::vector<std::string> n = {"Main",        "Mixer",       "Tracker",   "Piano Roll", "Session",
+                                               "Sequencer",   "Song",        "Master FX", "Track FX",   "Arpeggiator",
+                                               "Modulation",  "Drum Kit",    "Patches",   "Digidrums",  "DMA - STE",
+                                               "Sample Editor", "Slide Curve", "Computer Keyboard", "Polymetry",
+                                               "Commands",    "Other"};
+    return n;
+}
+
+namespace {
+// The windows whose controls the MIDI map lists, with their names.
+struct MidiRoot {
+    const gemui::Widget* root;
+    const char* name;
+};
+}  // namespace
+
+std::string MainWindow::midiWindowOf(std::string_view id) const {
+    if (id.substr(0, 4) == "cmd:" || id.substr(0, 5) == "menu:") return "Commands";
+    const gemui::Widget* w = findById(id);
+    if (!w) return id.substr(0, 3) == "mix" ? "Mixer" : "Other";  // a strip of the bank past the tracks
+    const MidiRoot roots[] = {
+        {&frame_, "Main"},          {&song_, "Song"},
+        {&seq_, "Piano Roll"},      {&arrange_, "Sequencer"},
+        {&tracker_, "Tracker"},     {&session_, "Session"},
+        {&mix_, "Mixer"},           {&arp_, "Arpeggiator"},
+        {&orn_, "Modulation"},      {&kit_, "Drum Kit"},
+        {&lib_, "Patches"},         {&curveWin_, "Slide Curve"},
+        {&kbdWin_, "Computer Keyboard"}, {&dma_, "DMA - STE"},
+        {&digi_, "Digidrums"},      {&sampleEd_, "Sample Editor"},
+        {&masterFx_, "Master FX"},  {&trackFx_, "Track FX"},
+        {&stepTrackFx_, "Track FX"}, {&stepMasterFx_, "Master FX"},
+        {&poly_, "Polymetry"},
+    };
+    for (const gemui::Widget* p = w; p; p = p->parent())
+        for (const MidiRoot& r : roots)
+            if (r.root == p) return r.name;
+    return "Other";
+}
+
+void MainWindow::openMidiWindow(const std::string& id) {
+    gemui::Widget* w = findById(id);
+    if (!w || w->showing()) return;
+    // Its window opened if it was closed (the main window is always there).
+    for (gemui::Widget* p = w->parent(); p; p = p->parent())
+        if (auto* f = dynamic_cast<gemui::FloatWindow*>(p); f && f != &midiWin_) {
+            if (!f->isOpen()) showWindow(f);
+            break;
+        }
+}
+
+void MainWindow::showMidiTarget(const std::string& id) {
+    if (!findById(id)) return;
+    openMidiWindow(id);
+    midiShow_ = id;
+    midiShowUntil_ = nowMs_ + 2000;
+    repaint();
 }
 
 std::string MainWindow::midiTip(const gemui::Widget& w) const {
@@ -8628,7 +9506,104 @@ std::string MainWindow::midiTip(const gemui::Widget& w) const {
     return out;
 }
 
+int MainWindow::bankTrack(std::string_view id, std::string& prefix) const {
+    const size_t at = id.find('@');
+    if (at == std::string_view::npos || id.substr(0, 3) != "mix") return -1;
+    int n = -1;
+    const char* b = id.data() + at + 1;
+    // "@fn": column n of the grid's frame; "@n": strip n of the Mixer's bank; "@c": the current
+    // track (the generic keyboard's fader).
+    if (id.substr(at + 1) == "c") {
+        prefix.assign(id.substr(0, at));
+        return cur_ >= 0 && cur_ < voices() ? cur_ : -1;
+    }
+    const bool frame = b < id.data() + id.size() && *b == 'f';
+    if (frame) ++b;
+    if (const auto [end, ec] = std::from_chars(b, id.data() + id.size(), n); ec != std::errc() || end != id.data() + id.size() ||
+                                                                       n < 0 || n >= 64)
+        return -1;
+    prefix.assign(id.substr(0, at));
+    // The controller's own bank: its tracks before its Master fader(s).
+    if (const int w = frame ? 0 : session_.ownBankWidth(); w > 0 && n >= w) return -1;
+    const int t = frame ? session_.frameTrack(n) : surface_.firstTrack() + n;
+    return t >= 0 && t < voices() ? t : -1;
+}
+
+std::string MainWindow::bankId(std::string_view id) const {
+    std::string prefix;
+    const int t = bankTrack(id, prefix);
+    if (t >= 0) return prefix + std::to_string(t);
+    // The rightmost fader(s) the Master's (Indus, 13/12/2026 23:55, « S'il n'y a pas de slider dédié pour le
+    // master sur un contrôleur, il faut que ce soit toujours le plus à droite qui gère le master en mono ou les 2 les
+    // plus à droite pour un master en Stéréo »).
+    const size_t at = id.find('@');
+    if (prefix != "mixFad" || at == std::string_view::npos || id.substr(at + 1, 1) == "f" || id.substr(at + 1) == "c")
+        return {};
+    const int w = session_.ownBankWidth(), mc = session_.ownMasterCols();
+    const int n = std::atoi(std::string(id.substr(at + 1)).c_str());
+    if (w <= 0 || mc <= 0 || n < w || n >= w + mc) return {};
+    // Linked, the left one alone, the side a mono Master plays (Indus, 27/12/2026 21:05): the right one free.
+    if (n > w && iv(plugin::Global::MasterLink) != 0) return {};
+    return n == w ? "mixMaster" : "mixMaster2";
+}
+
+bool MainWindow::bankPress(std::string_view id) {
+    // By the controller's own bank, or by 8; by one track (the Launch Control XL 3's Page).
+    const int by = session_.ownBankWidth() > 0 ? session_.ownBankWidth() : 8;
+    if (id == "cmd:mixBankLeft") moveMixBank(-by);
+    else if (id == "cmd:mixBankRight") moveMixBank(by);
+    else if (id == "cmd:mixTrackLeft") moveMixBank(-1);
+    else if (id == "cmd:mixTrackRight") moveMixBank(1);
+    else if (id == "cmd:mixModeMute") mixMode_ = MixMode::Mute;
+    else if (id == "cmd:mixModeSolo") mixMode_ = MixMode::Solo;
+    else if (id == "cmd:mixModeArm") mixMode_ = MixMode::Arm;
+    else if (id == "cmd:mixModeSelect") mixMode_ = MixMode::Select;
+    else {
+        std::string prefix;
+        const int t = bankTrack(id, prefix);
+        if (prefix != "mixTrk" && prefix != "mixArm" && prefix != "mixSel") return false;
+        if (t < 0) return true;
+        if (prefix == "mixTrk" && (mixMode_ == MixMode::Mute || mixMode_ == MixMode::Solo))
+            mix_.toggle(t, mixMode_ == MixMode::Mute ? plugin::Track::Mute : plugin::Track::Solo);
+        else focusTrack(t);  // Arm: the track the notes played record into, as the Session's Arm
+        return true;
+    }
+    for (plugin::MidiFollow& f : midiFollow_) f.sent = -1;  // the lights of the new bank or mode
+    return true;
+}
+
+std::optional<bool> MainWindow::bankLight(std::string_view id) const {
+    if (id == "cmd:mixModeMute") return mixMode_ == MixMode::Mute;
+    if (id == "cmd:mixModeSolo") return mixMode_ == MixMode::Solo;
+    if (id == "cmd:mixModeArm") return mixMode_ == MixMode::Arm;
+    if (id == "cmd:mixModeSelect") return mixMode_ == MixMode::Select;
+    std::string prefix;
+    const int t = bankTrack(id, prefix);
+    if (prefix != "mixTrk" && prefix != "mixArm" && prefix != "mixSel") return std::nullopt;
+    if (t < 0) return false;
+    if (prefix == "mixTrk" && mixMode_ == MixMode::Mute) return iv(t, plugin::Track::Mute) == 0;  // lit when heard
+    if (prefix == "mixTrk" && mixMode_ == MixMode::Solo) return iv(t, plugin::Track::Solo) != 0;
+    return t == cur_;
+}
+
+void MainWindow::moveMixBank(int by) {
+    const int first = std::clamp(surface_.firstTrack() + by, 0, std::max(0, voices() - 1));
+    surface_.setBank(first);
+    const int w = session_.mixFrame().first;
+    mix_.reveal(std::min(first + std::max(w, 1) - 1, voices() - 1));
+    mix_.reveal(first);
+    mix_.repaint();
+}
+
+void MainWindow::setTempo(double bpm) { seq_.setTempo(bpm); }
+
 gemui::Widget* MainWindow::findById(std::string_view id) const {
+    if (id.substr(0, 5) == "knob@") return findById(knobTarget(id));  // a knob of the page
+    // A strip of the controllers' bank: the control of its track.
+    if (id.find('@') != std::string_view::npos) {
+        const std::string r = bankId(id);
+        return r.empty() ? nullptr : findById(r);
+    }
     // First element of the page that carries this id ($() of the prototype): the main window, then the floating windows
     // in page order (the Song before the Piano Roll: trPlay, trRec, trLoop).
     // An index of the whole walk, made again when a widget tree changed: the first of each id is kept.
@@ -8763,6 +9738,28 @@ void MainWindow::buildDeskIcons() {
 
 bool MainWindow::compactPlayer() const { return (player() && PlayerPanel::compactOn(host_)) || compactSynth(); }
 
+// The Session's grid follows Audio/MIDI settings (Indus, 10/12/2026 02:08, his pick of the two). An input turned
+// on there while the grid holds another port takes the grid's place, if it is a grid controller (one of the
+// controllers' files, with a grid); the port the grid held is given back to the instrument (GridPort::close turns its
+// input on again). The grid's own input turned off there releases the grid, its input left off. No grid open: the
+// input is the instrument's, as before (a keyboard with an output does not become a grid).
+void MainWindow::gridFollowInput(const std::string& name, bool on) {
+    const std::string held = session_.gridPort();
+    if (held.empty() || name.empty()) return;
+    if (!on) {
+        if (name != held) return;
+        session_.openController("");
+        host_.setPreference("gridPort", "");
+        return;
+    }
+    if (name == held) return;
+    const auto ports = host_.gridPorts();
+    if (std::find(ports.begin(), ports.end(), name) == ports.end()) return;
+    // A grid controller only (a file of controllers.json with a grid): a keyboard turned on stays the instrument's.
+    if (const plugin::ControllerDef* c = plugin::controllerForPort(controllers(), name); !c || !c->grid) return;
+    if (session_.openController(name)) host_.setPreference("gridPort", name);
+}
+
 bool MainWindow::compactSynth() const {
     return synth() && !player() && host_.preference(kSynthCompactPref, host_.synthApp() ? "1" : "0") == "1";
 }
@@ -8784,12 +9781,20 @@ gemui::Point MainWindow::wantedDesk() const {
     int h = gemui::MenuBar::height() + (stretched_ ? natFrame_.h : frame_.bounds().h);
     // A window larger than that open on it (Master FX, Track FX, Modulation...): the desktop grows to hold it while
     // it is open, compact again once it closes (Indus, 04/12/2026 21:58-22:00).
-    int w = kCompactW;
-    for (const gemui::Widget* c : children())
-        if (const auto* f = dynamic_cast<const gemui::FloatWindow*>(c); f && f->visible()) {
-            w = std::max(w, (f->bounds().w + 7) / 8 * 8);
-            h = std::max(h, gemui::MenuBar::height() + f->bounds().h);
-        }
+    const bool mini = player() && PlayerPanel::viewOf(host_) == 2;
+    int w = mini ? PlayerPanel::kMiniDeskW : kCompactW;
+    bool open = false;
+    if (mini) {
+        // Mini: a box or a window open on the strip (review of 24/12/2026, B2 and B3), the room it needs while it is
+        // open (Indus, 25/12/2026 18:25; the screen's height at most, below).
+        PlayerPanel::miniRoom(*this, desk_, w, h, open);
+    } else {
+        for (const gemui::Widget* c : children())
+            if (const auto* f = dynamic_cast<const gemui::FloatWindow*>(c); f && f->visible()) {
+                w = std::max(w, (f->bounds().w + 7) / 8 * 8);
+                h = std::max(h, gemui::MenuBar::height() + f->bounds().h);
+            }
+    }
     h = (h + 7) / 8 * 8;
     // No taller than the screen holds (Indus, 06/12/2026 18:43): a window taller than that is cut, with a
     // scroll bar (the Modulation window with its LFO and every row went past the screen).
@@ -8806,13 +9811,45 @@ int MainWindow::windowRoom() const {
     return screen > 0 ? std::max(deskH_, screen) - gemui::MenuBar::height() : 1 << 20;
 }
 
+// Full screen left (Indus, 23/12/2026 16:58, 👍 on the proposal): the compact view it came from back, and the
+// window where it was; kept in the settings ("fullFrom": player, synth or none; "fullPlace": "x,y"), so that a full
+// screen kept from the last session goes back there too.
 void MainWindow::toggleFullScreen() {
-    // Full screen from the compact view: the full view first (the compact one keeps its small window).
-    if (!host_.fullScreen() && host_.canFullScreen() && compactPlayer()) {
-        if (compactSynth()) host_.setPreference(kSynthCompactPref, "0");
-        else playerView_.toggleCompact();
+    const bool on = !host_.fullScreen();
+    if (on && host_.canFullScreen()) {
+        // Not when the last session's full screen comes back (its "fullScreen" still on): what it came from is kept.
+        if (host_.preference("fullScreen", "0") != "1") {
+            host_.setPreference("fullFrom", compactSynth()                         ? "synth"
+                                            : PlayerPanel::viewOf(host_) == 2 ? "mini"  // review 24/12, B1
+                                            : compactPlayer()                  ? "player"
+                                                                               : "");
+            host_.setPreference("fullPlace", host_.windowPlace());
+        }
+        // Full screen from the compact view: the full view first (the compact one keeps its small window).
+        if (compactPlayer()) {
+            if (compactSynth()) host_.setPreference(kSynthCompactPref, "0");
+            else playerView_.toggleCompact();
+        }
     }
-    host_.setFullScreen(!host_.fullScreen());
+    const bool was = host_.fullScreen();
+    host_.setFullScreen(on);
+    if (was && !host_.fullScreen()) {
+        const std::string from = host_.preference("fullFrom", "");
+        host_.setPreference("fullFrom", "");
+        if (from == "synth" && synth() && !player()) host_.setPreference(kSynthCompactPref, "1");
+        if (from == "player" && player() && !PlayerPanel::compactOn(host_)) host_.setPreference("playerCompact", "1");
+        if (from == "mini" && player()) {
+            // Mini again (review of 24/12/2026), its full box still going back to the view it came from.
+            const std::string before = host_.preference("playerMiniFrom", "1");
+            playerView_.setViewOf(2);
+            host_.setPreference("playerMiniFrom", before);
+            if (const std::string place = host_.preference("fullPlace", ""); !place.empty()) host_.setWindowPlace(place);
+            return;
+        }
+        fitDesk();
+        if (const std::string place = host_.preference("fullPlace", ""); !place.empty()) host_.setWindowPlace(place);
+        return;
+    }
     fitDesk();  // the host's desktop on the screen, or the one of Settings again
 }
 
@@ -8822,11 +9859,33 @@ void MainWindow::setZoom(int percent) {
     if (host_.fullScreen()) fitDesk();
 }
 
+bool MainWindow::zoomFits(int percent) const {
+    const std::array<int, 2> d = host_.fullScreenDeskAt(percent);
+    if (d[0] <= 0 || d[1] <= 0) return true;
+    const gemui::Rect& f = stretched_ ? natFrame_ : frame_.bounds();
+    return d[0] >= f.w && d[1] >= gemui::MenuBar::height() + f.h;
+}
+
+// The zoom chosen no longer held on this screen (another screen, a smaller resolution): the largest that is.
+void MainWindow::fitZoom() {
+    if (!host_.fullScreen() || compactPlayer()) return;
+    const int now = host_.zoom();
+    if (now <= 0 || zoomFits(now)) return;
+    for (int p = std::min(now, 200) / 25 * 25; p >= 50; p -= 25)
+        if (p < now && zoomFits(p)) {
+            setZoom(p);
+            return;
+        }
+}
+
 void MainWindow::fitDesk() {
     // Full screen shows the full view, as F11 from the compact one: the Player view (compact by default)
     // or the compact Synth view chosen in full screen stayed a small desktop in the corner of the screen, its window
     // not movable (Indus, 19/11/2026 21:49).
     if (host_.fullScreen() && compactPlayer()) {
+        host_.setPreference("fullFrom", compactSynth()                         ? "synth"
+                                        : PlayerPanel::viewOf(host_) == 2 ? "mini"
+                                                                           : "player");  // back to it after
         if (!compactSynth()) {
             playerView_.toggleCompact();  // compact off, full screen kept; it fits the desktop again
             return;
@@ -8837,10 +9896,12 @@ void MainWindow::fitDesk() {
     if (const gemui::Point d = wantedDesk(); d.x != deskW_ || d.y != deskH_ || compactPlayer() != compactDesk_)
         resizeDesktop(d.x, d.y);
     if (compactDesk_) {
-        moveMainTo(centredX(), gemui::MenuBar::height());
+        moveMainTo((deskW_ - frame_.bounds().w) / 2, gemui::MenuBar::height());  // the Mini window narrower
         stretchMain();
+        if (player() && PlayerPanel::viewOf(host_) == 2) PlayerPanel::centreOnMini(*this, deskW_, deskH_);
     }
     settings_.refresh();  // Desktop columns and rows greyed in the compact Player view
+    fitZoom();
 }
 
 // No band of desktop around the main window in the compact Player view: the frame from the left edge to the
@@ -8950,6 +10011,7 @@ bool MainWindow::keyDown(const gemui::KeyEvent& e) {
         toggleFullScreen();
         return true;
     }
+    if (session_.checkKey(e)) return true;  // the check assistant: Space, Escape
     if (settings_.dialogKey(e)) return true;  // Enter: Cancel, the default button of Settings in front
     if (audio_.dialogKey(e)) return true;  // Enter: OK of Audio/MIDI settings in front
     // The Player view (Indus, 05/11/2026 02:24): the keys of its playlist and of its player first.
@@ -9457,6 +10519,65 @@ void MainWindow::freezeTrack(int track) {
                      gemui::Alert::open(desk_, std::move(spec));
                  });
              });
+}
+
+// Drag and drop of Song entries between the windows that show the Song (Indus, 22/12/2026 03:26-03:29).
+int MainWindow::songDragOver(gemui::Point at, const gemui::Widget* source) {
+    // The window under the pointer, the one in front there.
+    const gemui::Widget* under = nullptr;
+    for (const gemui::Widget* w = desk_.widgetAt(at); w; w = w->parent())
+        if (w == &song_ || w == &arrange_ || w == &tracker_ || w == &seq_ || w == &session_) {
+            under = w;
+            break;
+        }
+    if (under == source) under = nullptr;  // its own drag
+    int drop = -1;
+    if (under == &song_) drop = song_.dropIndexAt(at);
+    else if (under == &arrange_) drop = arrange_.songDropAt(at);
+    else if (under == &tracker_) drop = tracker_.order_.dropAt(at);
+    else if (under == &seq_) drop = seq_.order_.dropAt(at);
+    else if (under == &session_) drop = session_.songList_.dropAt(at);
+    if (under && drop >= 0) const_cast<gemui::Widget*>(under)->toFront();
+    song_.showDrop(under == &song_ ? drop : -1);
+    arrange_.showSongDrop(under == &arrange_ ? drop : -1);
+    tracker_.order_.showDrop(under == &tracker_ ? drop : -1);
+    seq_.order_.showDrop(under == &seq_ ? drop : -1);
+    session_.songList_.showDrop(under == &session_ ? drop : -1);
+    return drop;
+}
+
+void MainWindow::songEntryMenu(int line, gemui::Box anchor, std::function<void()> jump) {
+    using gemui::MenuItem;
+    const int n = extras_.seq.song.size();
+    if (line < 0 || line > n) return;
+    std::vector<MenuItem> list;
+    if (line == n) {  // after the last entry
+        list = arrange_.insertItems(n - 1);
+    } else {
+        MenuItem j;
+        j.label = "Jump to it";
+        j.key = "Click";
+        j.pick = std::move(jump);
+        list.push_back(std::move(j));
+        // New pattern, then the patterns to insert before or after it.
+        for (MenuItem& it : arrange_.newPatternItems(line)) list.push_back(std::move(it));
+        list.push_back(MenuItem::separatorItem());
+        // The entry clicked alone: a selection left in the Song window would make its actions take other entries too
+        // (review of 08/12/2026).
+        song_.selectOnly(line);
+        for (MenuItem& it : song_.entryItems(line)) list.push_back(std::move(it));
+    }
+    // The picks act only on the Song the menu was opened on (its indices would name other entries after a change).
+    gemui::pickOnlyWhile(list, [this, snap = std::make_shared<const ymseq::Song>(extras_.seq.song)] {
+        return extras_.seq.song == *snap;
+    });
+    gemui::MenuList::open(desk_, std::move(list), -1, anchor, false, line == n);
+}
+
+void MainWindow::newPatternAfterSelection() {
+    const int n = extras_.seq.song.size();
+    const ymseq::SongSel sel = extras_.seq.song.normalize(song_.selection());
+    arrange_.newPattern(sel.empty() ? n - 1 : sel.back());
 }
 
 }  // namespace stym::pluginui

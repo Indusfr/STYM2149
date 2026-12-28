@@ -57,6 +57,8 @@ struct PlayedProject {
     plugin::NonParamState extras;
     bool song = true;              // play from the start of its Song, otherwise its current pattern
     plugin::PlayerFileTags tags;   // title, author... the file told of itself
+    // A STYM2149 project or Song file: the length of a pass it holds, so that nothing measures it again.
+    std::optional<plugin::ProjectLength> length;
 };
 // How a module plays: in the project's voice mode, on the ST through the YM with its table.
 struct ModulePlay {
@@ -64,7 +66,9 @@ struct ModulePlay {
     bool st = false;  // the Computer is an ST (no DMA sound): the samples go through the YM's volume
     ymengine::YmTable table = ymengine::YmTable::Computed;  // the volume table of the YM for those samples
 };
-ModulePlay modulePlay(const Host& host);  // from the host's parameters and the preference of the ST table
+// The host's parameters with the Player view's own Computer.
+plugin::ParamValues playedValues(const PlayerHost& m);
+ModulePlay modulePlay(const PlayerHost& m);  // from those parameters and the preference of the ST table
 // A project that plays the STE's DMA sound: an STE among its machines and a DMA sample loaded. A module on the
 // ST, mixed for the YM, plays none.
 bool projectPlaysDma(const plugin::ParamValues& values, const plugin::NonParamState& extras) noexcept;
@@ -80,6 +84,8 @@ PlayedPtr moduleProject(std::span<const uint8_t> data, plugin::ModuleFormat form
                                            const ModulePlay& how, const plugin::ParamValues& values,
                                            const plugin::NonParamState& base, std::string& error);
 // A tracker song converted (maxYMiser, YM-Tracker, TTrak) over `values` and `base`.
+// "Replay BIN" for a Replay BIN, "SYR" for a .SYR module alone, the kind the Players show.
+const char* replayBinKind(std::span<const uint8_t> data) noexcept;
 PlayedPtr convertedProject(
     const std::function<plugin::RegisterImportResult(plugin::NonParamState&)>& convert,
     const plugin::ParamValues& values, const plugin::NonParamState& base, plugin::PlayerFileTags tags, std::string& error);
@@ -143,11 +149,12 @@ private:
     void playYmt(std::shared_ptr<const ymio::YmtSong> song, const std::string& name);
     void playTtrak(std::shared_ptr<const ymio::TtrakModule> module, const std::string& name);
     void playArkos(std::shared_ptr<const ymio::ArkosSong> song, const std::string& name);
+    void playReplayBin(std::span<const uint8_t> data, const std::string& name);
     void playConverted(std::function<plugin::RegisterImportResult(plugin::NonParamState&)> convert,
                        const std::string& name, plugin::PlayerFileTags tags);
     // Host::playProject with the project built; an alert when the host refuses it, otherwise shown().
     void playProject(const plugin::ParamValues& values, plugin::NonParamState& x, bool song, const std::string& name,
-                     const plugin::PlayerFileTags& tags);
+                     const plugin::PlayerFileTags& tags, const plugin::ProjectLength* length = nullptr);
 };
 
 }  // namespace stym::pluginui

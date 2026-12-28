@@ -185,6 +185,10 @@ SeqClock seqClockOf(const ParamValues& v, SeqClock base) noexcept {
     return intValue(v, Global::ArpClock) == 1 ? SeqClock::Midi : base;
 }
 
+bool softClipOn(const ParamValues& v) noexcept {
+    return value(v, Global::SoftClip) >= 0.5f && studioMode(voiceMode(v));
+}
+
 GlobalParams toGlobal(const ParamValues& v, const GlobalParams& base) noexcept {
     GlobalParams g = base;
     g.mode = voiceMode(v);
@@ -378,7 +382,7 @@ GlobalParams toGlobal(const ParamValues& v, const GlobalParams& base) noexcept {
     g.bendRange = double(value(v, Global::BendRange));
     g.wheelTarget = ExpressTarget(std::clamp(intValue(v, Global::WheelTarget), 0, 4));
     g.aftertouch = ExpressTarget(std::clamp(intValue(v, Global::Aftertouch), 0, 4));
-    g.mpeSlide = SlideTarget(std::clamp(intValue(v, Global::MpeSlide), 0, 2));
+    g.mpeSlide = SlideTarget(std::clamp(intValue(v, Global::MpeSlide), 0, 3));
     g.expressCents = double(value(v, Global::WheelDepth));
     return g;
 }

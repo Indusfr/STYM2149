@@ -2,6 +2,7 @@
   "format": 1,
   "id": "akai-fire",
   "name": "Fire",
+  "status": { "level": "tested", "date": "2026-12-23", "by": "Indus" },
   "vendor": "Akai",
   "ports": {
     "in": [
@@ -14,43 +15,43 @@
   "map": [
     {
       "key": "CC16",
-      "id": "mixFad0",
+      "id": "knob@0",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "Note36",
-      "id": "mixMute0"
+      "id": "mixMute@f0"
     },
     {
       "key": "CC17",
-      "id": "mixFad1",
+      "id": "knob@1",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "Note37",
-      "id": "mixMute1"
+      "id": "mixMute@f1"
     },
     {
       "key": "CC18",
-      "id": "mixFad2",
+      "id": "knob@2",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "Note38",
-      "id": "mixMute2"
+      "id": "mixMute@f2"
     },
     {
       "key": "CC19",
-      "id": "mixFad3",
+      "id": "knob@3",
       "range": true,
       "encoder": "twos"
     },
     {
       "key": "Note39",
-      "id": "mixMute3"
+      "id": "mixMute@f3"
     },
     {
       "key": "Note51",
@@ -66,19 +67,72 @@
     },
     {
       "key": "Note31",
-      "id": "cmd:prevPattern"
+      "id": "cmd:patternUp"
     },
     {
       "key": "Note32",
-      "id": "cmd:nextPattern"
+      "id": "cmd:patternDown"
     },
     {
       "key": "Note34",
-      "id": "cmd:prevTrack"
+      "id": "cmd:sessionLeft"
     },
     {
       "key": "Note35",
-      "id": "cmd:nextTrack"
+      "id": "cmd:sessionRight"
+    },
+    {
+      "key": "Note26",
+      "id": "cmd:knobPage"
+    },
+    {
+      "key": "Note44",
+      "id": "cmd:modeTracker"
+    },
+    {
+      "key": "Note45",
+      "id": "cmd:modePianoRoll"
+    },
+    {
+      "key": "Note46",
+      "id": "cmd:modeDrums"
+    },
+    {
+      "key": "Note47",
+      "id": "cmd:modeSession"
+    },
+    {
+      "key": "Note50",
+      "id": "cmd:songMode"
+    },
+    {
+      "key": "Note33",
+      "id": "cmd:instruments"
+    },
+    {
+      "key": "CC118",
+      "id": "cmd:frameWheel",
+      "encoder": "twos"
+    },
+    {
+      "key": "Note25",
+      "id": "cmd:wheelPush"
+    },
+    {
+      "key": "Note16",
+      "id": "cmd:knobTouch@0"
+    },
+    {
+      "key": "Note17",
+      "id": "cmd:knobTouch@1"
+    },
+    {
+      "key": "Note18",
+      "id": "cmd:knobTouch@2"
+    },
+    {
+      "key": "Note19",
+      "id": "cmd:knobTouch@3"
     }
   ],
   "grid": {
@@ -161,8 +215,27 @@
     ],
     "rgb": {
       "message": "F0 47 7F 43 65 00 04 {index} {r} {g} {b} F7",
-      "max": 127
+      "max": 127,
+      "batch": 7,
+      "batchLength": 5
+    },
+    "buttons": {
+      "scenes": [
+        "Note36",
+        "Note37",
+        "Note38",
+        "Note39"
+      ],
+      "light": "cc",
+      "on": 2,
+      "dim": 1,
+      "shift": "Note48",
+      "alt": "Note49",
+      "heldOnly": true
     }
+  },
+  "display": {
+    "screen": "fire"
   },
   "script": "controller.lua"
 }

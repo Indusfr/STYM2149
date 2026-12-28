@@ -102,6 +102,7 @@ struct Source {
     // SNDH of several Songs: the other Songs, after `frames` (the first Song); names of the subsongs.
     std::vector<std::pair<std::span<const RegisterFrame>, std::span<const DmaFrame>>> more;
     std::vector<std::string> names;
+    std::vector<bool> loops;  // each Song with a restart point (FRMS 0)
     uint32_t frameHz = 50;
     ymcore::MasterClock clock = kAtariClock;
     bool ste = false;
@@ -222,6 +223,7 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
         }
         std::vector<ymio::SndhSubsong> subs = {{s.frames, s.dma}};
         for (const auto& [f, d] : s.more) subs.push_back({f, d});
+        for (size_t k = 0; k < subs.size() && k < s.loops.size(); ++k) subs[k].loops = s.loops[k];
         info.names = s.names;
         ymio::SndhWriteResult w = ymio::sndhFile(subs, info);
         if (!w.error.empty()) {  // no file: the notes would have nothing to describe
@@ -230,6 +232,7 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
             return out;
         }
         out.bytes = std::move(w.data);
+        out.flags = w.flags;
         if (o.cpuLoad) {  // Song 1 of the SNDH (the SC68 holds the same one), its frames as VBLs of 50 Hz
             const uint32_t vbls = uint32_t((uint64_t(s.frames.size()) * 50 + s.frameHz - 1) / std::max(1u, s.frameHz));
             out.load = ymio::sndhCpuLoad(out.bytes, 1, std::max(1u, vbls)).lines();
@@ -238,18 +241,22 @@ RegisterFile write(RegisterFormat format, const Source& s, const ParamValues& va
             ymio::Sc68WriteInfo sc;
             sc.title = info.title;
             sc.composer = info.composer;
+            if (!s.take) sc.author = x.tags.author;  // SCAN
             sc.frameHz = info.frameHz;
             sc.ste = info.ste;
             sc.names = info.names;
-            sc.year = info.year;  // the headers of the SNDH box (review of 13/11/2026)
+            sc.year = info.year;
             sc.ripper = info.ripper;
             sc.converter = info.converter;
             sc.defaultSubsong = info.defaultSubsong;
+            for (const ymio::SndhSubsong& sub : subs) sc.loops.push_back(sub.loops);
             for (const ymio::SndhSubsong& sub : subs) sc.frames.push_back(uint32_t(sub.frames.size()));
             if (subs.size() > size_t(ymio::kSc68MaxTracks))
                 out.notes.push_back("SC68 holds 63 tracks at most: " + std::to_string(subs.size() - size_t(ymio::kSc68MaxTracks)) +
                                     " Songs left out.");
             out.bytes = ymio::sc68File(out.bytes, sc);
+            for (size_t i = 0; i < sc.frames.size() && i < size_t(ymio::kSc68MaxTracks); ++i)
+                out.seconds68.push_back(ymio::sc68Seconds(sc.frames[i], sc.frameHz));
         }
         const ymio::SndhReport& r = w.report;
         if (r.clampedPeriods)
@@ -300,6 +307,7 @@ std::optional<RegisterFile> exportSongRegisters(RegisterFormat format, const Par
     // current pattern; the other formats: the current Song.
     std::vector<RegisterCapture> songs;
     std::vector<std::string> names;
+    std::vector<bool> loops;
     const ymseq::Project& p = extras.seq;
     std::vector<int> order;
     if ((format == RegisterFormat::Sndh || format == RegisterFormat::Sc68) && p.songCount() > 1) {
@@ -323,7 +331,9 @@ std::optional<RegisterFile> exportSongRegisters(RegisterFormat format, const Par
             return out;
         }
         songs.push_back(std::move(*c));
-        names.push_back((k == p.songIndex ? p.song : p.songBank[size_t(k)]).name);
+        const ymseq::Song& sg = k == p.songIndex ? p.song : p.songBank[size_t(k)];
+        names.push_back(sg.name);
+        loops.push_back(std::any_of(sg.entries.begin(), sg.entries.end(), [](const ymseq::SongEntry& e) { return e.restart; }));
     }
     // Only the Songs: a project with one Song gives an SNDH with one subsong (Indus, 10/11/2026; the current
     // pattern was subsong 2).
@@ -333,6 +343,7 @@ std::optional<RegisterFile> exportSongRegisters(RegisterFormat format, const Par
     s.dma = song->dma;
     for (size_t k = 1; k < songs.size(); ++k) s.more.emplace_back(songs[k].take.frames, songs[k].dma);
     s.names = std::move(names);
+    s.loops = std::move(loops);
     s.frameHz = song->take.frameHz;
     s.clock = {song->take.clockNum, song->take.clockDen};
     s.ste = steMachine(values);

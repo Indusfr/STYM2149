@@ -65,6 +65,11 @@ public:
     bool steTune() const { return player() && host_.ymPlayer().steDma; }
     // The tracker the project is written for: what it cannot export is greyed out; None by default.
     virtual plugin::TargetFormat target() const noexcept { return plugin::TargetFormat::None; }
+    // The MIDI input the Session's grid controller holds ("" none), and the grid following Audio/MIDI settings
+    // (Indus, 10/12/2026 02:08): an input turned on there becomes the grid's port in place of the one it held
+    // (given back to the instrument), the grid's own input turned off there releases the grid. The Player: no grid.
+    virtual std::string gridMidiPort() const { return {}; }
+    virtual void gridFollowInput(const std::string& /*name*/, bool /*on*/) {}
     // One machine per chip of Multi-PSG: their count (1 outside Multi-PSG), the one the machine rows of the
     // window set (that of the focused track's chip, until another is chosen), and the choice.
     virtual int machines() const { return 1; }
@@ -96,6 +101,7 @@ public:
     virtual std::string clockState() const = 0;
     virtual void refresh() = 0;            // the window shows everything again
     virtual void syncWindowButtons() = 0;  // the buttons of the windows lit as they are open
+    virtual void settingsClosed() {}  // the window closed, by OK or Cancel (a brand without its model forgotten)
     // Languages.
     virtual const Languages& languages() const noexcept = 0;
     virtual const std::string& uiLanguage() const noexcept = 0;
@@ -105,6 +111,27 @@ public:
     virtual void scanTipLanguages() = 0;
     virtual void applyTipLanguage() = 0;
     virtual void openLanguagesFolder() = 0;
+    // The Controllers tab (Indus, 12/12/2026 20:46-21:01), by the id of its row ("setCtrlPort"...): the entries
+    // of its menu and the checked one, the text its button shows ("" the checked entry's), whether it applies, its value
+    // as Cancel notes it and puts it back. The main window has controllers; the Player none.
+    virtual std::vector<gemui::MenuItem> controllerItems(std::string_view /*id*/, int& checked) {
+        checked = -1;
+        return {};
+    }
+    virtual std::string controllerValue(std::string_view /*id*/) const { return {}; }
+    // The main window's width (0 unknown): Settings no wider for its controllers' names.
+    virtual double mainWindowWidth() const { return 0; }
+    virtual bool controllerEnabled(std::string_view /*id*/) const { return true; }
+    virtual std::string controllerSaved(std::string_view /*id*/) const { return {}; }
+    virtual void controllerRestore(std::string_view /*id*/, const std::string& /*value*/) {}
+    // A row of one controller among several: put back after the ports' roles (review).
+    virtual bool controllerRowOfOne(std::string_view /*id*/) const { return false; }
+    // Around a refresh: the rows of the controller shown read in one go (review, O1).
+    virtual void controllerReadAll(bool /*begin*/) {}
+    // The PORTS frame of the tab (Indus, 12/12/2026 21:27): how many MIDI ports it lists (8 at most) and the
+    // name of the one a row ("setPort1"...) shows.
+    virtual int controllerPorts() const { return 0; }
+    virtual std::string controllerLabel(std::string_view /*id*/) const { return {}; }
 
     // Chip clocks of the ZX Spectrum and the Amstrad CPC after the two Atari ones; Free timer, after
     // the MFP.
@@ -220,18 +247,26 @@ private:
         kAftertouchCurve, kMpe, kMpeBend, kMpeSlide, kDrumPads,
         kPixels, kRenderer, kNoteNames, kTrackerLines, kTrackerFont, kTrackerVu, kSessionVu, kSeqVu, kMixerVu, kMixerStrips,
         kTrackerLevel,
-        kSessionLevel, kSeqLevel, kTrackerOrder, kTrackerAuto, kTrackerMerge, kSeqOrder, kTrackerSamples, kLayout, kMidiLines, kMidiMarks, kCountIn, kAutosave,
+        kSessionLevel, kSeqLevel, kTrackerOrder, kTrackerAuto, kSeqOrder, kTrackerSamples, kLayout, kMidiLines, kMidiMarks, kCountIn, kAutosave,
         kInfoDemo, kReduction,
         kLook,  // INTERFACE (Color mode)
         kDeskColumns, kDeskRows, kUiLanguage, kTips, kLanguage,
         kTrackerPlayLine,  // TRACKER: the line played in monochrome
-        kDuration, kDefaultLength, kStTable, kSpeaker, kVblReplay,  // PLAYER, the Player view only
+        kDuration, kDefaultLength, kLoudness, kPeakTarget, kStTable, kSpeaker, kVblReplay, kOnTop, kHistory,  // PLAYER (On top, History), the Player view only
+                                                                    // ()
         kMachine,  // ENGINE in Multi-PSG: the machine that the rows of the machine set
         kNoteTable,  // MACHINE, under Tuning A4: the tune's table of notes played or not
         kFramesPlayed,  // REPLAY, under VBL frequency: every frame, or n of m VBL frames
         kStepVolume,  // REPLAY, under Frames played: VOL takes its steps off the volume, or scales it
         kDigiPriority,  // REPLAY, under Step volume: a Digidrum hit or the note of its channel first
-        kTrackerAudition,  // TRACKER: the note or the line heard as the cursor moves onto it
+        kCtrlPort, kCtrlBrand, kCtrlFile, kCtrlStatus, kCtrlScript, kCtrlRows, kCtrlCols, kCtrlNote, kCtrlScenes, kCtrlNav, kCtrlTest, kCtrlClosed,  // GRID
+        kCtrlScale, kCtrlRepeat, kCtrlJoin,  // GRID: the keyboard's scale, note repeat, two grids joined (43, 47)
+        kCtrlSession, kCtrlTracker,  // GRID: the pads of the Session and of the Tracker vertical or horizontal
+        kCtrlDev, kCtrlFiles, kCtrlProject,  // DEVELOPER: shown on demand, with the file's status, script and checks
+        kCtrlSurface, kCtrlSurfaceXt, kCtrlFeedback,  // MIXER (the extender)
+        kLaunchKeys, kLaunchFrom, kKnobPage,  // KEYBOARD (the Controllers tab; the knobs' page)
+        kPort0, kPortLast = kPort0 + 7,  // PORTS: each MIDI port and what it does
+        kWin0, kWinLast = kWin0 + 5,     // WINDOWS: the controller of each window
         kKey0,     // KEYS: the letters of the Ctrl shortcuts, one per Shortcut
         kKeyLast = kKey0 + 14,
         kRows
@@ -257,9 +292,11 @@ private:
     std::vector<int> engineRows() const, uiRows() const;  // those of the view
     // The rows of the Keys tab: their preference ("key." and the Shortcut's id) and its letter by default.
     static bool keyRow(int row) noexcept { return row >= kKey0 && row <= kKeyLast; }
+    static bool ctrlRow(int row) noexcept { return row >= kCtrlPort && row <= kWinLast; }
     static std::string keyPref(int row);
-    static const std::array<std::pair<int, const char*>, 34>& prefRows();
+    static const std::array<std::pair<int, const char*>, 37>& prefRows();
     static std::string keyDefault(int row);
+    void customHistory();  // History size > Custom...: the number typed in a prompt box
     static int rowOf(std::string_view id) noexcept;       // Row of a setting's id, -1 for an unknown id
     // The values of a row as menu entries, the current one `checked`, those that do not apply greyed with the reason.
     std::vector<gemui::MenuItem> rowItems(int row, int& checked);

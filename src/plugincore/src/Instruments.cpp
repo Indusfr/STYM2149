@@ -72,6 +72,23 @@ Instrument captureInstrument(const std::string& name, const ParamValues& values,
     return instrumentFromEntry(snapPatch(name, values, state, track));
 }
 
+Instrument instrumentWithSetting(const Instrument& ins, Track field, float plain) {
+    ParamValues v = defaultValues();  // 16 to 64 channels, an STE: every generator kept (instrumentFromEntry)
+    v[size_t(paramIndex(Global::Computer))] = 1;
+    putValues(v, 0, ins);
+    const int i = paramIndex(0, field);
+    v[size_t(i)] = clampToSpec(paramSpec(i), plain);
+    ymengine::TrackParams base;
+    base.patch = ins.patch;
+    base.arp = ins.arp;
+    const ymengine::TrackParams t = toTrack(v, 0, base);
+    Instrument out = ins;
+    out.patch = t.patch;
+    out.arp = t.arp;
+    out.gate = double(value(v, 0, Track::Gate)) / 100;  // the level stays the instrument's
+    return out;
+}
+
 // The instrument is put on track 0 of a default project and taken with snapPatch, so that its entry is exactly what
 // the Patches library writes for a track. Only the track's settings are made, not a whole project state (its 4096
 // instruments, 12 MB, made for each instrument of every save: 1.4 ms each; optimisation review 22/11/2026, O8).

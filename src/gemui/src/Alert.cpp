@@ -33,6 +33,7 @@ constexpr int kOptionSpacing = 8, kLabelGap = 8, kChoiceRowGap = 10;
 constexpr int kIconZoom = 2, kIconGap = 16;
 constexpr int kIconSide = kAlertIconSize * kIconZoom;
 // Check rows: 22 px each, the 16 px box then a space before the label; field rows: 10 px apart.
+constexpr int kPairPitch = 20;  // read-only rows
 constexpr int kCheckRowH = 22, kCheckBox = 16, kCheckGap = 8, kFieldRowGap = 10;
 
 // Wrapping at spaces (fixed-pitch font: a number of characters per line).
@@ -66,6 +67,23 @@ std::vector<std::string> wrap(const std::string& text, int maxChars) {
     return out;
 }
 
+// A value of the read-only rows: wrapped at spaces, a word longer than a line cut into lines of maxChars.
+std::vector<std::string> wrapCut(const std::string& text, int maxChars) {
+    std::vector<std::string> out;
+    for (std::string& part : wrap(text, maxChars)) {
+        while (maxChars > 0 && Font::length(part) > maxChars) {
+            size_t i = 0;
+            for (int k = 0; k < maxChars && i < part.size(); ++k)
+                do ++i;
+                while (i < part.size() && (uint8_t(part[i]) & 0xC0) == 0x80);  // whole UTF-8 characters
+            out.push_back(part.substr(0, i));
+            part.erase(0, i);
+        }
+        out.push_back(std::move(part));
+    }
+    return out;
+}
+
 }  // namespace
 
 Alert& Alert::show(Desktop& d, std::unique_ptr<Alert> a) {
@@ -81,6 +99,7 @@ Alert& Alert::show(Desktop& d, std::unique_ptr<Alert> a) {
             return true;
         });
     if (!ref.fields_.empty()) ref.fields_.front()->takeFocus();  // typing goes into the first field
+    else ref.focusField(1);  // or into the first choice row's
     return ref;
 }
 
@@ -164,13 +183,38 @@ std::optional<Rect> Alert::checkRect(size_t i) const {
 
 TextField* Alert::field(size_t i) noexcept { return i < fields_.size() ? fields_[i].get() : nullptr; }
 
+// The fields in the order of Tab: those of the choice rows, then the field rows; a choice row's field
+// scrolled out of sight is brought into it.
 void Alert::focusField(int dir) {
-    const int n = int(fields_.size());
+    std::vector<std::pair<TextField*, int>> order;  // the field, its choice row (-1: a field row)
+    for (size_t r = 0; r < choiceFields_.size(); ++r)
+        if (choiceFields_[r]) order.emplace_back(choiceFields_[r].get(), int(r));
+    for (auto& f : fields_) order.emplace_back(f.get(), -1);
+    const int n = int(order.size());
+    if (n == 0) return;
     int at = -1;
     for (int i = 0; i < n; ++i)
-        if (desktop() && desktop()->keyFocus() == fields_[size_t(i)].get()) at = i;
+        if (desktop() && desktop()->keyFocus() == order[size_t(i)].first) at = i;
     const int next = at < 0 ? (dir > 0 ? 0 : n - 1) : (at + dir + n) % n;
-    fields_[size_t(next)]->takeFocus();
+    if (const int r = order[size_t(next)].second; r >= 0 && !choiceShown(size_t(r)) && spec_.choiceRows > 0)
+        scrollChoicesTo(r < choiceScroll_ ? r : r - spec_.choiceRows + 1);
+    order[size_t(next)].first->takeFocus();
+}
+
+// The field that had the focus, scrolled out of sight, takes it back as it comes into sight again (review of
+// 26/12/2026, T1: typing went nowhere after a scroll there and back).
+void Alert::scrollChoicesTo(int first) {
+    first = std::clamp(first, 0, choiceScrollMax_);
+    if (first == choiceScroll_) return;
+    choiceScroll_ = first;
+    Desktop* d = desktop();
+    for (size_t r = 0; d && r < choiceFields_.size(); ++r)
+        if (choiceFields_[r] && d->keyFocus() == choiceFields_[r].get()) choiceFocus_ = int(r);
+    if (d) layout(*d);
+    if (d && choiceFocus_ >= 0 && size_t(choiceFocus_) < choiceFields_.size() && choiceShown(size_t(choiceFocus_)) &&
+        !d->keyFocus())
+        choiceFields_[size_t(choiceFocus_)]->takeFocus();
+    repaint();
 }
 
 Alert& Alert::open(Desktop& d, Spec spec, Picked picked) {
@@ -267,6 +311,26 @@ Alert::Alert(Spec spec, Done done) : spec_(std::move(spec)), done_(std::move(don
             row.push_back(std::move(b));
         }
         options_.push_back(std::move(row));
+    }
+    // The fields of the choice rows, and the scroll bar of the first ones.
+    for (const Choice& c : spec_.choices) {
+        std::unique_ptr<TextField> t;
+        if (c.fieldChars > 0) {
+            t = std::make_unique<TextField>();
+            t->setText(c.text);
+            t->setLeftAligned(true);
+            t->setPassesTab(true);
+            t->setMaxChars(c.fieldMax > 0 ? c.fieldMax : c.fieldChars);
+            t->onEnter = [this] { press(spec_.defaultButton); };
+            add(*t);
+        }
+        choiceFields_.push_back(std::move(t));
+    }
+    if (spec_.choiceRows > 0 && std::min(spec_.scrollChoices, spec_.choices.size()) > size_t(spec_.choiceRows)) {
+        choiceBar_ = std::make_unique<ScrollBar>();
+        choiceBar_->setClosed(true);
+        choiceBar_->onChange = [this](double v) { scrollChoicesTo(choiceScrollMax_ - int(std::lround(v))); };
+        add(*choiceBar_);
     }
     // The picks of each tab: its own, clamped to the options, or those of the choice rows.
     for (const Spec::Tab& t : spec_.tabs) {
@@ -375,6 +439,9 @@ Alert::~Alert() {
     for (auto& r : rows_) remove(*r);
     for (auto& r : checkRows_) remove(*r);
     for (auto& f : fields_) remove(*f);
+    for (auto& f : choiceFields_)
+        if (f) remove(*f);
+    if (choiceBar_) remove(*choiceBar_);
     if (titleBar_) remove(*titleBar_);
 }
 
@@ -390,6 +457,12 @@ void Alert::scrollTo(int first) {
 }
 
 bool Alert::mouseWheel(const WheelEvent& e) {
+    // Over the channel rows scrolled, a row a notch (there only, review of 26/12/2026, N1).
+    if (e.dy != 0 && choiceBar_ && choiceBar_->visible() && e.pos.y >= std::floor(choicesTop_) &&
+        e.pos.y < choiceBar_->bounds().bottom()) {
+        scrollChoicesTo(choiceScroll_ + (e.dy > 0 ? 1 : -1));
+        return true;
+    }
     if (!bar_ || !bar_->visible() || e.dy == 0) return false;
     scrollTo(scroll_ + (e.dy > 0 ? 3 : -3));  // three lines a notch, as the playlist
     return true;
@@ -471,9 +544,27 @@ void Alert::layout(const Desktop& d) {
                                : 0;
     content = std::max(content, cornerW > 0 ? row + 2 * (cornerW + spacing) : row);
     if (spec_.input) content = std::max(content, spec_.inputChars * Font::advance(16));
-    // Choice rows: column of the labels, then the options.
+    // Choice rows: column of the labels (with a row's field and its text after it), then the options.
     labelWidth_ = 0;
-    for (const Choice& c : spec_.choices) labelWidth_ = std::max(labelWidth_, Font::width(c.label, 16));
+    for (const Choice& c : spec_.choices) {
+        const double fw = c.fieldChars * std::max(4.0, std::round(Font::advance(16)));
+        double lead = Font::width(c.label, 16);
+        if (c.fieldChars > 0) lead += kLabelGap + fw + kLabelGap + Font::width(c.after, 16);
+        labelWidth_ = std::max(labelWidth_, lead);
+    }
+    // The first rows scrolled: their place among the rows shown.
+    const size_t region = std::min(spec_.scrollChoices, options_.size());
+    const bool choicesScrolled = choiceBar_ && spec_.choiceRows > 0 && region > size_t(spec_.choiceRows);
+    choiceScrollMax_ = choicesScrolled ? int(region) - spec_.choiceRows : 0;
+    choiceScroll_ = std::clamp(choiceScroll_, 0, choiceScrollMax_);
+    choiceSlot_.assign(options_.size(), 0);
+    for (size_t r = 0; r < options_.size(); ++r) {
+        if (!choicesScrolled) choiceSlot_[r] = double(r);
+        else if (r >= region) choiceSlot_[r] = double(r) - choiceScrollMax_;
+        else if (int(r) < choiceScroll_ || int(r) >= choiceScroll_ + spec_.choiceRows) choiceSlot_[r] = -1;
+        else choiceSlot_[r] = double(int(r) - choiceScroll_);
+    }
+    const size_t choicesShown = options_.size() - size_t(choiceScrollMax_);
     double choicesW = 0;
     optionH_ = 0;
     for (auto& r : options_) {
@@ -484,6 +575,7 @@ void Alert::layout(const Desktop& d) {
         }
         choicesW = std::max(choicesW, w);
     }
+    if (choicesScrolled) choicesW += 6 + double(ScrollPane::kBar);
     content = std::max(content, std::ceil(choicesW));
     // Slider row: label, slider, value (as wide as the widest of its texts).
     double sliderW = 0;
@@ -525,6 +617,24 @@ void Alert::layout(const Desktop& d) {
     }
     const double fieldsW = spec_.fields.empty() ? 0 : fieldLabelW_ + kLabelGap + fieldW;
     content = std::max(content, std::ceil(fieldsW));
+    // Read-only rows: the column of the labels, a space, the values wrapped in what is left of the width.
+    pairLabelW_ = 0;
+    for (const Spec::Pair& pr : spec_.pairs) pairLabelW_ = std::max(pairLabelW_, Font::width(pr.label, 16));
+    const double pairGap = Font::advance(16);
+    pairLines_.clear();
+    double pairsW = 0;
+    size_t pairRows = 0;
+    {
+        const RawText raw;  // the values as they are
+        const int chars = std::max(8, int((maxContent - pairLabelW_ - pairGap) / Font::advance(16)));
+        for (const Spec::Pair& pr : spec_.pairs) {
+            pairLines_.push_back(wrapCut(pr.value, chars));
+            for (const std::string& s : pairLines_.back())
+                pairsW = std::max(pairsW, pairLabelW_ + pairGap + Font::width(s, 16));
+            pairRows += pairLines_.back().size();
+        }
+    }
+    content = std::max(content, std::ceil(pairsW));
     if (picture) content = std::max(content, double(spec_.pictureW * spec_.pictureScale));
     content = std::ceil(content);
 
@@ -593,8 +703,8 @@ void Alert::layout(const Desktop& d) {
     };
     besideIcon();
     const double choicesH = options_.empty() ? 0
-                                             : double(options_.size()) * optionH_ +
-                                                   double(options_.size() - 1) * kChoiceRowGap + kParagraphGap;
+                                             : double(choicesShown) * optionH_ +
+                                                   double(choicesShown - 1) * kChoiceRowGap + kParagraphGap;
     const double sliderH = (slider_ ? kLineHeight + kParagraphGap : 0) +
                            (rows_.empty() ? 0 : rowLines_ * kLineHeight + kParagraphGap);
     const double inputH = spec_.input ? kLineHeight + kParagraphGap : 0;
@@ -603,8 +713,9 @@ void Alert::layout(const Desktop& d) {
     const double fieldsH = fields_.empty() ? 0
                                            : double(fields_.size()) * fieldH +
                                                  double(fields_.size() - 1) * kFieldRowGap + kParagraphGap;
+    const double pairsH = pairRows ? double(pairRows) * kPairPitch + kParagraphGap : 0;
     const int buttonH = buttons_.empty() ? 0 : buttons_.front()->naturalHeight();
-    const double above = pictureH + textH + choicesH + sliderH + checksH + fieldsH + inputH;
+    const double above = pictureH + textH + pairsH + choicesH + sliderH + checksH + fieldsH + inputH;
     double buttonsGap = 0;
     if (!buttons_.empty() && !spec_.input) buttonsGap = above > 0 ? kButtonsGap - kParagraphGap : kButtonsGap;
     // Height: border, margin, the blocks, the buttons (without buttons, the last 16 px paragraph margin is dropped),
@@ -615,7 +726,7 @@ void Alert::layout(const Desktop& d) {
     const auto padTop = [&] { return titleBar_ ? 6.0 : double(padY_); };
     padY_ = kPadY;
     const auto height = [&] {
-        return 2 + titleH + padTop() + pictureH + textH + choicesH + sliderH + checksH + fieldsH + inputH +
+        return 2 + titleH + padTop() + pictureH + textH + pairsH + choicesH + sliderH + checksH + fieldsH + inputH +
                (buttons_.empty() ? (above > 0 ? -kParagraphGap : 0) : buttonsGap + buttonH) + padY_ + 2;
     };
     if (height() > d.height() - 2 * MenuBar::height()) {
@@ -658,15 +769,36 @@ void Alert::layout(const Desktop& d) {
             bar_->setValue(scrollMax_ - scroll_);
         }
     }
-    choicesTop_ = textTop_ + textH;
+    pairsTop_ = textTop_ + textH;
+    pairsX_ = x + 2 + kPadX + iconW_ + std::floor((content - pairsW) / 2);
+    choicesTop_ = pairsTop_ + pairsH;
     choicesX_ = x + 2 + kPadX + iconW_ + std::floor((content - choicesW) / 2);
     for (size_t r = 0; r < options_.size(); ++r) {
+        const bool shown = choiceShown(r);
         double ox = choicesX_ + labelWidth_ + kLabelGap;
-        const double oy = choicesTop_ + double(r) * (optionH_ + kChoiceRowGap);
+        const double oy = choicesTop_ + std::max(0.0, choiceSlot_[r]) * (optionH_ + kChoiceRowGap);
         for (auto& b : options_[r]) {
             const double bw = std::ceil(b->naturalWidth());
             b->setBox({ox, oy, bw, double(optionH_)});
+            b->setVisible(shown);
             ox += bw + kOptionSpacing;
+        }
+        if (TextField* f = choiceFields_[r].get()) {
+            const Choice& c = spec_.choices[r];
+            const double fw = c.fieldChars * std::max(4.0, std::round(Font::advance(16)));
+            const double fh = std::ceil(f->naturalHeight());
+            f->setBox({choicesX_ + Font::width(c.label, 16) + kLabelGap, oy + std::floor((optionH_ - fh) / 2), fw, fh});
+            f->setVisible(shown);
+        }
+    }
+    if (choiceBar_) {  // at the right of the scrolled rows
+        choiceBar_->setVisible(choicesScrolled);
+        if (choicesScrolled) {
+            const double bh = spec_.choiceRows * optionH_ + (spec_.choiceRows - 1) * kChoiceRowGap;
+            choiceBar_->setBox({choicesX_ + choicesW - double(ScrollPane::kBar), choicesTop_, double(ScrollPane::kBar), bh});
+            choiceBar_->setRange(0, choiceScrollMax_, 1);
+            choiceBar_->setPage(spec_.choiceRows, std::max(1, spec_.choiceRows - 1));
+            choiceBar_->setValue(choiceScrollMax_ - choiceScroll_);
         }
     }
     sliderTop_ = choicesTop_ + choicesH;
@@ -749,12 +881,30 @@ void Alert::paint(Painter& p) {
         const double x = iconW_ > 0 ? contentX : contentX + (contentW - Font::width(l.text, l.px)) / 2;
         p.textAt(l.text, x, baseline, l.px, l.color);
     }
+    {  // read-only rows
+        double rowTop = pairsTop_;
+        for (size_t i = 0; i < spec_.pairs.size() && i < pairLines_.size(); ++i) {
+            const int baseline = snap(rowTop + (kPairPitch - 16) / 2.0 + Font::ascent(16));
+            p.textAt(spec_.pairs[i].label, pairsX_ + pairLabelW_ - Font::width(spec_.pairs[i].label, 16), baseline, 16,
+                     colors::kBlack);
+            const RawText raw;
+            for (const std::string& s : pairLines_[i]) {
+                p.textAt(s, pairsX_ + pairLabelW_ + Font::advance(16),
+                         snap(rowTop + (kPairPitch - 16) / 2.0 + Font::ascent(16)), 16, colors::kBlack);
+                rowTop += kPairPitch;
+            }
+        }
+    }
     if (!tabButtons_.empty())  // the rule under the tabs
         p.fill({int(contentX), int(textTop_ + tabsTop_ + tabsH_ - 10), int(contentW), 2}, colors::kBlack);
     for (size_t r = 0; r < spec_.choices.size() && r < options_.size(); ++r) {
-        const double rowTop = choicesTop_ + double(r) * (optionH_ + kChoiceRowGap);
+        if (!choiceShown(r)) continue;  // scrolled out
+        const double rowTop = choicesTop_ + choiceSlot_[r] * (optionH_ + kChoiceRowGap);
         const int baseline = snap(rowTop + (optionH_ - 16) / 2.0 + Font::ascent(16));
-        p.textAt(spec_.choices[r].label, choicesX_, baseline, 16, colors::kBlack);
+        const Choice& c = spec_.choices[r];
+        p.textAt(c.label, choicesX_, baseline, 16, colors::kBlack);
+        if (const TextField* f = choiceFields_[r].get(); f && !c.after.empty())
+            p.textAt(c.after, f->bounds().right() + kLabelGap, baseline, 16, colors::kBlack);
     }
     if (slider_) {
         const int baseline = snap(sliderTop_ + (kLineHeight - 16) / 2 + Font::ascent(16));
@@ -834,7 +984,8 @@ void Alert::nextFrame() {
 
 // Every key is taken (a modal box keeps the keyboard); in a prompt box, printable ASCII and Backspace edit the text.
 bool Alert::keyDown(const KeyEvent& e) {
-    if (e.key == Key::Tab && !fields_.empty()) {
+    if (e.key == Key::Tab && (!fields_.empty() || std::any_of(choiceFields_.begin(), choiceFields_.end(),
+                                                              [](const auto& f) { return f != nullptr; }))) {
         focusField(e.mods.shift ? -1 : 1);
         return true;
     }
@@ -900,6 +1051,7 @@ void Alert::pick(size_t row, int index) {
     picks_[row] = index;
     showPick(row);
     syncSliders();
+    if (spec_.onPick) spec_.onPick(row, index);
 }
 
 void Alert::syncSliders() {
@@ -931,6 +1083,10 @@ void Alert::setButtonEnabled(size_t i, bool on) {
     if (i >= buttons_.size() || buttons_[i]->enabled() == on) return;
     buttons_[i]->setEnabled(on);
     buttons_[i]->repaint();
+}
+
+void Alert::setButtonTip(size_t i, std::string tip) {
+    if (i < buttons_.size()) buttons_[i]->setTip(std::move(tip));
 }
 
 void Alert::press(int button) {
@@ -973,6 +1129,7 @@ void Alert::finish(int button) {
     if (!res.tabPicks.empty()) res.tabPicks[size_t(tab_)] = picks_;
     for (auto& r : checkRows_) res.checks.push_back(r->on);
     for (auto& f : fields_) res.fields.push_back(f->text());
+    for (auto& f : choiceFields_) res.choiceTexts.push_back(f ? f->text() : std::string());
     for (const Spec::SliderRow& row : spec_.sliders) res.sliders.push_back(row.value);
     Desktop* d = desktop();
     if (d) d->closeModal(*this);  // destroys the box

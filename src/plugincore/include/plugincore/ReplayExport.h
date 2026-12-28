@@ -8,6 +8,7 @@
 #pragma once
 #include <bitset>
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -42,7 +43,9 @@ struct ReplayBinOptions {
     bool drums = true, dma = true, ymMix = true, microwire = true, smc = false;
     bool poly = false;  // POLY: the tracks with a length or a division of their own
     bool fx = false;    // the routine with the effects of the notes (STYF)
+    bool tailored = false;  // the routine made to measure for the module: the parts it uses alone
     uint8_t timers = 7;  // bit 0 timer A, bit 1 B, bit 2 D
+    ymio::ReplayRun run = ymio::ReplayRun::Program;  // what plays it: the program, timer C, the VBL
     // Multi-PSG by MIDI: -1 the module of every PSG in the 'SYM' file (each Atari loads the same block and
     // plays the PSG of its byte at +4 of the file, or the one its init is given); n the module of PSG n + 1 alone,
     // for an Atari with little memory. Ignored in Authentic 3ch.
@@ -79,7 +82,8 @@ void psgAlone(ymengine::GlobalParams& g, std::vector<ymengine::TrackParams>& tra
 // The routine's mode for the parts kept (the smallest of the five that has them).
 ymio::StymreplMode replayMode(const ReplayBinOptions& o) noexcept;
 // Size of the routine alone, in bytes.
-size_t replayRoutineSize(const ReplayBinOptions& o) noexcept;
+// The size of the routine; made to measure (o.tailored), that for `module` (the module or 'SYM' file exported).
+size_t replayRoutineSize(const ReplayBinOptions& o, std::span<const uint8_t> module = {});
 
 struct ReplayBinFile {
     std::vector<uint8_t> bytes;  // empty: see error

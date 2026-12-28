@@ -2,7 +2,9 @@
   "format": 1,
   "id": "novation-launchpad-pro-mk3",
   "name": "Launchpad Pro MK3",
+  "status": { "level": "tested", "date": "2026-12-23", "by": "Indus" },
   "vendor": "Novation",
+  "script": "controller.lua",
   "ports": {
     "in": [
       "LPProMK3 MIDI",
@@ -22,19 +24,19 @@
   "map": [
     {
       "key": "CC80",
-      "id": "cmd:prevPattern"
+      "id": "cmd:sessionUp"
     },
     {
       "key": "CC70",
-      "id": "cmd:nextPattern"
+      "id": "cmd:sessionDown"
     },
     {
       "key": "CC91",
-      "id": "cmd:prevTrack"
+      "id": "cmd:sessionLeft"
     },
     {
       "key": "CC92",
-      "id": "cmd:nextTrack"
+      "id": "cmd:sessionRight"
     },
     {
       "key": "CC20",
@@ -50,35 +52,59 @@
     },
     {
       "key": "CC101",
-      "id": "mixMute0"
+      "id": "mixMute@f0"
     },
     {
       "key": "CC102",
-      "id": "mixMute1"
+      "id": "mixMute@f1"
     },
     {
       "key": "CC103",
-      "id": "mixMute2"
+      "id": "mixMute@f2"
     },
     {
       "key": "CC104",
-      "id": "mixMute3"
+      "id": "mixMute@f3"
     },
     {
       "key": "CC105",
-      "id": "mixMute4"
+      "id": "mixMute@f4"
     },
     {
       "key": "CC106",
-      "id": "mixMute5"
+      "id": "mixMute@f5"
     },
     {
       "key": "CC107",
-      "id": "mixMute6"
+      "id": "mixMute@f6"
     },
     {
       "key": "CC108",
-      "id": "mixMute7"
+      "id": "mixMute@f7"
+    },
+    {
+      "key": "CC94",
+      "id": "cmd:modePianoRoll"
+    },
+    {
+      "key": "CC95",
+      "id": "cmd:modeChords"
+    },
+    {
+      "key": "CC96",
+      "id": "cmd:modeTracker"
+    },
+    {
+      "key": "CC30",
+      "id": "cmd:fixedLength"
+    },
+    {
+      "key": "CC97",
+      "id": "cmd:modeSequencer"
+    },
+    {
+      "key": "CC98",
+      "id": "cmd:nextProject"
     }
   ],
   "grid": {
@@ -117,7 +143,45 @@
     "pulseChannel": 3,
     "rgb": {
       "message": "F0 00 20 29 02 0E 03 03 {note} {r} {g} {b} F7",
-      "max": 127
+      "max": 127,
+      "batch": 7
+    },
+    "buttons": {
+      "scenes": [
+        "CC89",
+        "CC79",
+        "CC69",
+        "CC59",
+        "CC49",
+        "CC39",
+        "CC29",
+        "CC19"
+      ],
+      "tracks": [
+        "CC101",
+        "CC102",
+        "CC103",
+        "CC104",
+        "CC105",
+        "CC106",
+        "CC107",
+        "CC108"
+      ],
+      "arm": "CC1",
+      "mute": "CC2",
+      "solo": "CC3",
+      "volume": "CC4",
+      "pan": "CC5",
+      "sends": "CC6",
+      "device": "CC7",
+      "stop": "CC8",
+      "shift": "CC90",
+      "session": "CC93",
+      "delete": "CC60",
+      "duplicate": "CC50",
+      "quantize": "CC40",
+      "record": "CC10",
+      "projects": "CC98"
     }
   }
 }

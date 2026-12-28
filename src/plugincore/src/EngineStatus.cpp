@@ -115,6 +115,13 @@ float LoudnessMeter::integrated() const noexcept {
     return c == 0 ? kLufsSilent : loudness(e / c);
 }
 
+void LoudnessMeter::merge(const LoudnessMeter& other) noexcept {
+    for (int b = 0; b < kBins; ++b) {
+        hist_[size_t(b)] += other.hist_[size_t(b)];
+        histE_[size_t(b)] += other.histE_[size_t(b)];
+    }
+}
+
 void LoudnessMeter::resetIntegrated() noexcept {
     hist_.fill(0);
     histE_.fill(0);
@@ -216,6 +223,9 @@ void EngineStatusTap::publish(ymengine::Engine& engine, const ParamValues& value
     // The table of the focused track's newest note.
     t.ornStep = t.ornNoiseStep = t.ornVolStep = -1;
     t.ornRelease = false;
+    t.ornIns = 0;
+    t.ornBank = 0;
+    t.ornBankStep = -1;
     if (drawnCount > 0) {
         int best = drawn[0].second;
         for (int k = 1; k < drawnCount; ++k)
@@ -225,6 +235,9 @@ void EngineStatusTap::publish(ymengine::Engine& engine, const ParamValues& value
         t.ornNoiseStep = int16_t(v.ornNoiseStep);
         t.ornVolStep = int16_t(v.ornVolStep);
         t.ornRelease = v.ornRelease;
+        t.ornIns = uint16_t(v.ins);
+        t.ornBank = uint8_t(v.bankTable);
+        t.ornBankStep = int16_t(v.bankStep);
     }
     // The rings start at their write position: copied in two parts, oldest sample first.
     const auto split = ring_.begin() + ringPos_;

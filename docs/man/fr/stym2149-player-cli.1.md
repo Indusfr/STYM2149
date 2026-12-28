@@ -18,6 +18,8 @@ stym2149-player-cli - jouer, lister ou exporter de la musique Atari ST sans la f
 
 **stym2149-player-cli** **\-\-list** *FICHIER*...
 
+**stym2149-player-cli** **\-\-playlist-out** *SORTIE.m3u* *FICHIER*... [*options*]
+
 **"STYM2149 Player"** **\-\-play** | **\-\-export** *SORTIE* | **\-\-list** *FICHIER*... [*options*]  (Linux, macOS)
 
 # DESCRIPTION
@@ -30,8 +32,8 @@ Sous Linux et macOS, l'application STYM2149 Player lancée avec les mêmes optio
 Des fichiers donnés sans **\-\-play**, **\-\-list** ni **\-\-export** ouvrent la fenêtre avec eux.
 
 *FICHIER* est tout fichier que joue le Player : un dump YM (YM2 à YM6, YMT), un SNDH, un fichier SC68, un morceau
-maxYMiser, YM-Tracker, TTrak ou Arkos Tracker, un module XM, MOD, S3M ou OKT, un projet STYM2149, ou une liste de
-lecture (**.m3u**, **.m3u8** : un chemin par ligne, relatif au dossier de la liste, **#** pour les commentaires).
+maxYMiser, YM-Tracker, TTrak ou Arkos Tracker, un module XM, MOD, S3M ou OKT, un Replay BIN ou un module .SYR de STYM2149, un projet
+STYM2149, ou une liste de lecture (**.m3u**, **.m3u8** : un chemin par ligne, relatif au dossier de la liste, **#** pour les commentaires).
 
 # ACTIONS
 
@@ -44,6 +46,15 @@ lecture (**.m3u**, **.m3u8** : un chemin par ligne, relatif au dossier de la lis
 
 **\-\-list**
 :   Affiche le format, le titre, l'auteur, les sous-morceaux, les durées et la fréquence de replay de chaque fichier.
+    Plusieurs titres (une liste de lecture) sont numérotés, puis comptés avec leur durée totale (une passe de chaque
+    sous-morceau joué ; la durée d'un projet celle que tient son fichier, sinon mesurée).
+
+**\-\-no-length**
+:   Avec **\-\-list**, ne mesure aucun projet : un projet enregistré sans sa durée compte comme de durée inconnue.
+
+**\-\-playlist-out** *SORTIE*
+:   Écrit la liste (fichiers et listes donnés, **\-\-shuffle** et **\-\-start** appliqués) dans la liste de lecture
+    *SORTIE*, comme l'écrit Save playlist du Player, chaque titre par son chemin complet ; rien n'est joué.
 
 **\-\-help**, **-h**
 :   Affiche les options.
@@ -61,6 +72,14 @@ lecture (**.m3u**, **.m3u8** : un chemin par ligne, relatif au dossier de la lis
 
 **\-\-forever**
 :   Rejoue la liste jusqu'à Ctrl+C (**\-\-play** seulement).
+
+**\-\-shuffle**
+:   Les titres dans un ordre tiré au sort, chacun une fois par tour ; avec **\-\-forever**, un nouveau tirage à chaque
+    tour.
+
+**\-\-start** *N*
+:   La liste à partir de son titre *N* (1 pour le premier, listes de lecture ouvertes) ; avec **\-\-shuffle**, ce titre
+    d'abord.
 
 **\-\-speed** *P*
 :   La vitesse d'un morceau en pour cent, hauteur conservée (25 à 400 ; 100). Un projet joue à son tempo.

@@ -375,9 +375,10 @@ void Button::setMinWidth(double w) {
 int Button::border() const noexcept { return style_ == Style::Default ? 4 : 2; }
 // GEM borders, measured on Devpac 3: 1 px for a button, 2 px for an EXIT one (Cancel), 3 px for the default.
 // Indus, 01/11/2026 22:10: 2 px for every button, pop-up buttons included; the default one keeps its 3 px.
+// Indus, 24/12/2026: the default 4 px, in the Color look and in monochrome, so that it shows.
 int Button::drawnBorder() const noexcept {
     if (prototypeLook()) return border();
-    return style_ == Style::Default ? 3 : 2;
+    return style_ == Style::Default ? 4 : 2;  // the default 4 px in both looks (Indus, 24/12/2026 02:39)
 }
 int Button::padX() const noexcept {
     const int base = padX_ >= 0 ? padX_ : style_ == Style::Default ? 8 : style_ == Style::Tab ? 7 : 10;
@@ -405,6 +406,27 @@ void Button::setRaw(bool raw) {
     if (raw == raw_) return;
     raw_ = raw;
     repaint();
+}
+
+void Button::setElide(bool on) {
+    if (on == elide_) return;
+    elide_ = on;
+    repaint();
+}
+
+void Button::setDimPart(size_t from, size_t to) {
+    if (from >= to) from = to = 0;
+    if (from == dimFrom_ && to == dimTo_) return;
+    dimFrom_ = from;
+    dimTo_ = to;
+    repaint();
+}
+
+std::string Button::tipAt(Point p) const {
+    std::string tip = Widget::tipAt(p);
+    // A name as the system gives it (a port's, a controller file's): an interface text cut shows whole in its menu.
+    if (!elide_ || !raw_ || icon_ || contentWidth(text_) <= bounds().w - 2 * (border() + padX())) return tip;
+    return tip.empty() ? text_ : text_ + "\n" + tip;
 }
 
 // Text, then the icon after an 8 px gap (no gap without text).
@@ -497,7 +519,10 @@ void Button::paint(Painter& p) {
             p.frame(r, 1, colors::kBlack);
         } else {
             p.fill(r, inverse ? colors::kFaceDown : tinted_ ? tint_ : colors::kFace);
-            const int ow = drawnBorder() > 1 ? 2 : 1;
+            // The default button 4 px, twice an exit button's 2 px, so that it shows (Indus, 23/12/2026 17:24:
+            // « en color, le cadre est de la même épaisseur, défaut ou pas »; 24/12/2026 02:31, variant A, the
+            // closest to the original GEM).
+            const int ow = drawnBorder();
             p.frame(r, ow, colors::kBlack);
             if (!inverse) relief(p, r.inset(ow), true, 1);
             else {
@@ -559,12 +584,56 @@ void Button::paint(Painter& p) {
     const int line = lineHeight();
     const double inner = b.h - bw - bottom - 2 * padY();
     const double lineTop = b.y + bw + padY() + (inner - line) / 2;
-    const double x = b.x + (b.w - contentWidth(text_)) / 2;
+    // Too wide for the box: the text in the interface language, cut at a character and ended with "...",
+    // drawn as it is.
+    std::string shown;
+    bool cut = false;
+    if (elide_ && !icon_) {
+        const double room = b.w - 2 * (border() + padX());
+        if (contentWidth(text_) > room) {
+            const std::string full = raw_ ? text_ : std::string(uiText(text_));
+            const RawText as(true);
+            std::vector<size_t> ends;  // the end of each character
+            for (size_t pos = 0; pos < full.size();) {
+                nextCodepoint(full, pos);
+                ends.push_back(pos);
+            }
+            shown = "...";
+            for (size_t n = ends.size(); n-- > 0;) {
+                std::string t = full.substr(0, ends[n]);
+                while (!t.empty() && t.back() == ' ') t.pop_back();
+                t += "...";
+                if (Font::width(t, px_, 0, face_) <= room) {
+                    shown = std::move(t);
+                    break;
+                }
+            }
+            cut = true;
+        }
+    }
+    const RawText cutRaw(cut);
+    const std::string_view drawn = cut ? std::string_view(shown) : std::string_view(text_);
+    const double x = b.x + (b.w - (cut ? Font::width(drawn, px_, 0, face_) : contentWidth(text_))) / 2;
     // Fallback glyph: the line grows to its measurements and the baseline moves down with its ascent (Painter::text
     // places it below the whole line box).
     const bool dotted = gem && off;
     if (dotted) p.beginOpacity(r.inset(drawnBorder()), offOpacity_);  // a GEM grey whatever the opacity
-    p.text(text_, x, lineTop + (line - px_ - fallbackGrowth().height()) / 2.0, px_, ink, 0, face_);
+    const double ty = lineTop + (line - px_ - fallbackGrowth().height()) / 2.0;
+    if (dimTo_ > dimFrom_ && !cut && !dotted && raw_ && dimTo_ <= text_.size()) {
+        // A part grey: the text before it, the part as a disabled button's, the rest.
+        const std::string_view all(text_), a = all.substr(0, dimFrom_), m = all.substr(dimFrom_, dimTo_ - dimFrom_),
+                               z = all.substr(dimTo_);
+        const RawText as(true);
+        const double mx = x + Font::width(a, px_, 0, face_), zx = mx + Font::width(m, px_, 0, face_);
+        p.text(a, x, ty, px_, ink, 0, face_);
+        p.beginOpacity(Rect{int(std::floor(mx)), r.y, int(std::ceil(zx - mx)) + 1, r.h}.intersect(r.inset(drawnBorder())),
+                       offOpacity_);
+        p.text(m, mx, ty, px_, ink, 0, face_);
+        p.endOpacity();
+        p.text(z, zx, ty, px_, ink, 0, face_);
+    } else {
+        p.text(drawn, x, ty, px_, ink, 0, face_);
+    }
     if (icon_) {
         const double ix = x + Font::width(text_, px_, 0, face_) + (text_.empty() ? 0 : 8);
         const Color iconInk = iconColor_ && falconLook() && !dotted ? iconColor_ : ink;
@@ -689,7 +758,12 @@ void paintArrowCell(Painter& p, const Rect& r, Arrow arrow, ArrowRules rules) {
 // ------------------------------------------------------------------------------------------------ Slider
 
 Slider::~Slider() {
-    if (Desktop* d = desktop()) d->cancel(repeat_);
+    if (Desktop* d = desktop()) {
+        d->cancel(repeat_);
+        d->cancel(wheelEnd_);
+    }
+    // A turn of the wheel just before (review): its gesture closed, as the host and the undo expect.
+    if (wheeling_ && onGestureEnd) onGestureEnd();
 }
 
 void Slider::setArrows(bool on) {
@@ -820,7 +894,7 @@ void Slider::arrowStep() {
     if (arrowDir_ == 0 || !arrowRect(arrowDir_ > 0).contains(pointer_)) return;
     // The slider's step, or a hundredth of its range when it has none.
     const double step = step_ > 0 ? step_ : (max_ - min_) / 100;
-    const double v = clampStep(value_ + arrowDir_ * step);
+    const double v = clampStep(arrowTo ? arrowTo(value_, arrowDir_) : value_ + arrowDir_ * step);
     if (v == value_) return;
     value_ = v;
     repaint();
@@ -845,6 +919,11 @@ void Slider::mouseDown(const MouseEvent& e) {
         return;
     }
     if (e.button != MouseButton::Left) return;
+    if (wheeling_) {  // a turn of the wheel just before: its gesture closed first
+        if (Desktop* d = desktop()) d->cancel(wheelEnd_);
+        wheeling_ = false;
+        if (onGestureEnd) onGestureEnd();
+    }
     if (onGestureStart) onGestureStart();
     if (arrows()) {
         // The cell up to the track's frame, which shares its inner rule.
@@ -888,6 +967,48 @@ void Slider::mouseUp(const MouseEvent&) {
 
 // The release ignores where it happens (ScrollBar's too): it ends the gesture and stops the repeat of an arrow.
 void Slider::mouseCancel() { mouseUp({}); }
+
+bool Slider::mouseWheel(const WheelEvent& e) {
+    if (!wheel_ || !enabled() || dragging_ || arrowDir_ != 0) return false;
+    // dy < 0: the wheel turned up (away from you); a wheel that only gives dx (Shift on some systems) the same way.
+    const double d = e.dy != 0 ? e.dy : e.dx;
+    if (d == 0) return true;
+    const int dir = d < 0 ? 1 : -1;
+    const double step = step_ > 0 ? step_ : (max_ - min_) / 100;
+    double v = value_;
+    if (e.mods.ctrl) v += dir * step;  // the finest
+    else {
+        const int times = e.mods.shift ? 10 : 1;
+        for (int k = 0; k < times; ++k) v = arrowTo ? arrowTo(v, dir) : v + dir * step;
+    }
+    v = clampStep(v);
+    if (v == value_) return true;
+    Desktop* desk = desktop();
+    if (!wheeling_) {
+        wheeling_ = true;
+        if (onGestureStart) onGestureStart();
+    }
+    value_ = v;
+    repaint();
+    if (onChange) onChange(v);
+    // The gesture ends a moment after the last notch (one undo step for a turn of the wheel); without a desktop, at
+    // once.
+    if (desk) {
+        desk->cancel(wheelEnd_);
+        // The timer may outlive the slider when it left its desktop before being destroyed: it then does nothing.
+        if (!alive_) alive_ = std::make_shared<char>();
+        wheelEnd_ = desk->after(kWheelGestureMs, [this, alive = std::weak_ptr<char>(alive_)] {
+            if (alive.expired()) return;
+            wheelEnd_ = 0;
+            wheeling_ = false;
+            if (onGestureEnd) onGestureEnd();
+        });
+    } else {
+        wheeling_ = false;
+        if (onGestureEnd) onGestureEnd();
+    }
+    return true;
+}
 
 // -------------------------------------------------------------------------------------------- ValueField
 
@@ -1335,6 +1456,12 @@ void GroupBox::setHint(std::string h) {
     repaint();
 }
 
+void GroupBox::setHintFace(Face f) {
+    if (f == hintFace_) return;
+    hintFace_ = f;
+    repaint();
+}
+
 void GroupBox::setOpacity(double a) {
     if (a == opacity_) return;
     opacity_ = a;
@@ -1343,7 +1470,7 @@ void GroupBox::setOpacity(double a) {
 
 double GroupBox::legendWidth() const noexcept {
     const std::string text = hint_.empty() ? legend_ : legend_ + " ";
-    return 12 + Font::width(text, 16, 1) + Font::width(hint_, 12, 1, Face::kSmall);
+    return 12 + Font::width(text, 16, 1) + Font::width(hint_, 12, 1, hintFace_);
 }
 
 void GroupBox::setLegendInset(int px) {
@@ -1394,7 +1521,7 @@ void GroupBox::paint(Painter& p) {
     const int baseline = snap(box().y + Font::ascent(16));
     p.textAt(text, x, baseline, 16, colors::kBlack, 1);
     // Note of the legend ("(per channel)"): 6×6 font, the 8×8 would bite into the rule.
-    if (!hint_.empty()) p.textAt(hint_, x + Font::width(text, 16, 1), baseline, 12, colors::kHint, 1, Face::kSmall);
+    if (!hint_.empty()) p.textAt(hint_, x + Font::width(text, 16, 1), baseline, 12, colors::kHint, 1, hintFace_);
 }
 
 // ------------------------------------------------------------------------------------------- WindowFrame
@@ -1516,6 +1643,13 @@ void TitleBar::mouseDown(const MouseEvent& e) {
         pressed_ = 3;
         if (onGrab) onGrab(e.pos);
     }
+}
+
+void TitleBar::mouseDoubleClick(const MouseEvent& e) {
+    if (e.button != MouseButton::Left || closeRect().contains(e.pos) || fullRect().contains(e.pos)) return;
+    if (pressed_ == 3 && onDrop) onDrop();  // the move its first press began ends where it is
+    pressed_ = 0;
+    if (const std::function<void()> f = onDoubleClick) f();  // copied first, as mouseUp
 }
 
 void TitleBar::mouseDrag(const MouseEvent& e) {

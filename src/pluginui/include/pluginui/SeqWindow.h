@@ -98,7 +98,12 @@ public:
     static constexpr int kRows = 13;  // note rows, control rows shown
     // Note rows at most, the control rows folded (Indus, 02/11/2026 15:06-15:30): the room of the hidden rows
     // goes to more note rows, the window keeping its height.
-    static constexpr int kMaxRows = 64;  // 32 before the window could grow
+    // Every note the grid scrolls through, B0 to C9, on a desktop tall enough (Indus, 24/12/2026 07:55, at 50 %,
+    // full, as many rows as at 75 %; 64 before, 32 before the window could grow).
+    static constexpr int kMaxRows = 108 - ymseq::kPlayLow + 1;
+    // Note rows at least on a desktop too low for kRows with what is shown under them (zoomed 125 % to 200 %, the
+    // keyboard on; Indus, 24/12/2026 07:45-07:51): the window fits, the rows scroll.
+    static constexpr int kMinRows = 4;
     static constexpr int kFoldH = 14;  // the "-" at the top of the VOL row's name
     static constexpr int kBorder = 2, kGap = 2, kLabelW = 38, kCellW = 16;
     static constexpr int kHeaderH = 13, kNoteH = 16, kSepH = 4, kLaneH = 13, kVolH = 44;
@@ -113,8 +118,8 @@ public:
     // Note rows shown (kRows, more with the control rows folded on a melodic track).
     int noteRows() const noexcept { return noteRows_; }
     // A taller window: the pixels it adds to the grid, more note rows on a melodic track (refresh); the
-    // pixels those rows take.
-    void setExtraHeight(int px) noexcept { extraPx_ = std::max(0, px); }
+    // pixels those rows take. Below 0, fewer rows than kRows, down to kMinRows, on a desktop too low.
+    void setExtraHeight(int px) noexcept { extraPx_ = px; }
     int extraUsed() const noexcept { return extraUsed_; }
     int extraHeight() const noexcept { return extraPx_; }
     // The pixels that extraHeight(px) would take, with the rows shown now.
@@ -152,7 +157,10 @@ public:
     const std::string& stepText(int c) const { return stepNums_[size_t(c)].text; }
     bool seamAt(int c) const { return stepNums_[size_t(c)].seam; }
     bool noteAt(int c, int r) const { return cells_[size_t(c)][size_t(r)].on; }
+    bool deadAt(int c, int r) const { return cells_[size_t(c)][size_t(r)].dead; }  // tests
     bool ghostAt(int c, int r) const { return cells_[size_t(c)][size_t(r)].ghost; }  // Ghost on (tests)
+    bool heldAt(int c, int r) const { return cells_[size_t(c)][size_t(r)].held; }  // a note held over it (tests)
+    bool noteEndAt(int c, int r) const { return cells_[size_t(c)][size_t(r)].nend; }  // a note's last step (tests)
     // Columns where relative row off shows a note of the host (tests).
     int hostCols(int off) const noexcept {
         const int r = rowOf(off);
@@ -219,6 +227,7 @@ public:
     std::string tipAt(gemui::Point p) const override;
 
 private:
+    void paintCtrlFrame(gemui::Painter& p) const;  // the steps and notes the pads cover
     friend class SeqWindow;
     friend class SeqOverview;  // the columns shown at the zoom
 
@@ -288,6 +297,9 @@ private:
         bool host = false, hstart = false, hend = false;  // a note the host plays there, its first, last step
         // Step of a note the selection box takes, its first and its last step: one green frame round the whole note.
         bool boxed = false, boxFirst = false, boxLast = false;
+        // The edit cursor on a note (Indus, 22/12/2026 04:47): one frame round the whole note, its first and
+        // last step.
+        bool curSpan = false, curFirst = false, curLast = false;
         int octave = 0;  // digit shown on a note (octOf)
     };
     // Control cell: its short text, on (toggle row set), dim (CRV value with no slide running at that step).
@@ -523,6 +535,8 @@ public:
     // Settings > Sequencer playhead Fixed (Indus, 13/11/2026): while it plays with Follow, the playhead stays
     // in the middle of the grid, which scrolls under it; before step 1 and after the last, empty columns.
     bool fixedPlayhead() const;
+    // Follow without the fixed playhead, while playing: the view goes page by page (the controller's grid too).
+    bool pagedPlayhead() const;
 
     // While a Song plays (Indus, 14/11/2026 01:49-01:51): the pattern played before the current one and the
     // one played after it, shown beyond its edges by the grid and the Tracker with Centered, so that playback scrolls
@@ -530,14 +544,8 @@ public:
     // When the window is wider than those three (Indus, 21/11/2026 03:24 and 03:53): all the entries of the
     // Song before and after it, nearest first, as the overview lays them out (its Loop entries left out); a Rest or a
     // Note-off as pattern -1 for its length.
-    struct Side {
-        int pat = -1, steps = 0;
-        int written = -1;  // its first step on the curves' time line, -1 unknown
-    };
-    struct SongSides {
-        int prev = -1, next = -1;
-        std::vector<Side> before, after;
-    };
+    using Side = SongSide;  // Session.h: the grid's lines read them too (O2)
+    using SongSides = pluginui::SongSides;
     SongSides songSides() const;
     // Paged while a Song plays (Indus, 02/12/2026 11:07): past the current pattern's last step, the grid and the
     // Tracker show the patterns that follow it, as the overview does; nothing before it, a page starting at step 1.
@@ -590,7 +598,7 @@ public:
     std::vector<int> orderColumns() const override;
     int orderCursorColumn() const override { return cur(); }
     std::string orderColumnName(int t) const override;
-    int minHeight() const override { return bounds().h - padH_ - grid_.extraUsed(); }
+    int minHeight() const override { return bounds().h - padH_ - std::max(0, grid_.extraUsed()); }
 
     // Opens the window (openSeqWin).
     void show();
@@ -600,6 +608,10 @@ public:
     void refreshEngineStatus(const plugin::EngineStatus& t);
     // The sequencer plays, as the last engine status said.
     bool playing() const noexcept { return playing_; }
+    // The frame of the pads of a grid controller: repaintGrid when it changes, showCtrlFrame scrolls the
+    // steps and the notes to show it whole (not the steps while Centered follows the playback).
+    void repaintGrid() { grid_.repaint(); }
+    void showCtrlFrame();
     void hostChanged();  // the host's notes shown live changed: the grid built again
     // Paused: the playback held, its position kept, as the last engine status said or Pause just pressed.
     bool paused() const noexcept { return playing_ && paused_; }
@@ -623,10 +635,14 @@ public:
     void setCellSize(int size);
     bool cursorKey(const gemui::KeyEvent& e);  // ← → ↑ ↓, Enter, Delete when the window is open
     void togglePlay(int countIn = 0);          // Play / Stop (CC 82 on screen); countIn: bars before
+    void noteForRec();                         // Rec waiting for the first note: playback starts
+    void toggleSnap();                         // the Piano Roll's Snap (the Fire's Shift + NOTE)
+    bool snapOn() const;
     // Space, Shift+Space, Ctrl+Space (Indus, 12/11/2026 18:24): playing, any of them... Space stops; otherwise
     // Space plays the pattern (song: the Song, its window in front), Shift+Space the pattern from fromStep, Ctrl+Space
     // the Song; Shift and Ctrl restart while playing.
     void playKey(bool song, int fromStep, bool restart);
+    void restartSong();  // the Sequencer's Start: the Song from its first entry
     void transportStart();                     // Play from start (transportStart)
     void playFromEntry(int entry);             // the Song played from an entry, stopped or not
     // The steps shown, "1-64" (tests; the hidden label that held it is gone, the edge bar tells them).
@@ -634,6 +650,7 @@ public:
     void toggleRecord();                       // Rec: arming the recording starts playback
     // Loop and metronome switches of the sequencer settings (non-automatable state, no undo step).
     void toggleLoop();
+    bool metronome() const { return st().global.metronome; }  // the metronome heard
     void setSongFromStart(bool start);  // Loop from of the Song and Sequencer windows
     // Its pop-up menu under `anchor` (Start, Loop point), its tip, and the width of its button (its widest choice).
     void loopFromMenu(gemui::Widget& anchor);
@@ -642,8 +659,18 @@ public:
         "exports have their own; the SNDH and the replay routine keep the loop point)";
     static double loopFromWidth();
     void toggleMetro();                        // M
+    // Step (Piano Roll) and Edit (Tracker), the notes played written at the cursor, on or off; Capture: the
+    // notes played on the current track while the sequencer played without Rec, its last loop, written into the
+    // current pattern at the steps they were played (one undo step; stopped: one step after the other, a chord on one
+    // step); false when there is none.
+    void toggleStepRec();
+    bool capture();
+    double tempo() const;  // the tempo shown (BPM)
     void pickPattern(int slot);                // 1-8: pattern of the shown bank
     void stepPattern(int by);                  // ^Up, ^Down: the previous or next pattern, its bank shown
+    void pickEmptyPattern();                   // the first empty pattern after the current one
+    void clonePattern();
+    int songPos() const noexcept { return songPos_; }  // the Song entry played, -1 none
     bool shortcutKey(const gemui::KeyEvent& e);  // Alt+Q/A, Shift+Alt+Q/A, ^Up, ^Down
     // Piano Roll tools (Indus, 15/11/2026 20:59, « Tous »). They act on the box, the picked notes
     // or, without a selection, the whole track; one undo step each, all or nothing (a message when the notes do not
@@ -719,6 +746,9 @@ public:
     const gemui::Widget* widgetOf(std::string_view id) const;
     const SeqOverview& overview() const noexcept { return overMap_; }  // captures, tests
     const SeqGrid& grid() const noexcept { return grid_; }
+    // The step of the focused track under p on the grid (a column of the steps, its notes or its rows), -1 elsewhere:
+    // where a MIDI file dropped writes its notes.
+    int dropStep(gemui::Point p) const;
 
     // Effects of an FX (SND) cell, the step windows of TRACK FX and MASTER FX: the cell at step s of track t of
     // pattern p. newSlot: the change starts a click, a typed value or a drag; the cell then gets a new slot of the
@@ -776,6 +806,7 @@ public:
 private:
     std::function<void()> rowNoteOff_;  // while openRowMenu builds the INS menu: its Note off entry
     friend class MainWindow;
+    friend class SurfaceLink;
     friend class SeqGrid;
     friend class SeqOverview;
     friend class SongWindow;
@@ -948,6 +979,10 @@ private:
     // (Indus, 03/12/2026, ymseq::ticksForBpm), which the controls then show.
     bool ticksRun() const;
     void setTempo(double bpm);
+    // Where a BPM slider's arrow goes from `bpm` (Indus, 12/12/2026 04:21, « les boutons flèches du slider BPM
+    // ne fonctionnent pas »; a step of 0.01 BPM did not show, and in Ticks timing gave the same speed): the next whole
+    // BPM, or in Ticks timing the next tempo the ticks can play.
+    double tempoArrow(double bpm, int dir) const;
     // CMD row: box of the commands of step s (CmdBox, tenth DAW test).
     void askCmd(int s);
     // Text box of `chars` characters with `message` above it; ok receives the text when it is confirmed.
@@ -983,7 +1018,7 @@ private:
     TransportRow transportRow() {
         return {play_,    pause_,   rec_,     loop_,    start_,   prev_,    next_,     tbarSep_,
                 metro_,   launch_,  labLaunch_, labTrack_, trackSel_, insOpen_, insNum_, labBank_,
-                bankPrev_, banks_,  bankNext_,  labPattern_, pats_,  &mute_,  &solo_};
+                bankPrev_, banks_,  bankNext_,  labPattern_, pats_,  &mute_,  &solo_, &tap_};
     }
     // Partial refreshes called by refresh(): the controls of rows 1 to 4, the transport, the pattern and bank buttons,
     // the clipboard buttons.
@@ -1014,6 +1049,7 @@ private:
     // one undo step of the pattern each.
     void patternLookItems(int idx, std::vector<gemui::MenuItem>& items);
     void patNamePrompt(int idx);
+    void clipNamePrompt(int idx);  // the name of the clip of the current track in pattern idx
     void setPatternColor(int idx, int k);
     void patCopy(int idx);   // patCopy, patCut, patPaste (menus of the pattern buttons)
     void patCut(int idx);
@@ -1098,8 +1134,18 @@ private:
     // Song's start or end, or a Rest), and the pattern the last status played.
     int prevPat_ = -1, nextPat_ = -1, lastPat_ = -1;
     std::array<int, 3> aheadKey_{};  // Paged in a Song: on, the entry, its repeat, at the last status
+    // Paged in a Song (Indus, 11/12/2026 19:54): the page goes on across the next patterns shown whole, the
+    // current one starting pageLead_ steps into it (the view at -pageLead_); aheadPat_: the pattern played at the last
+    // status.
+    int pageLead_ = 0, aheadPat_ = -1;
+    // Hidden while the window has no room for them, at the fewest note rows (Indus, 24/12/2026 07:51 card:
+    // « Vue d'ensemble, puis clavier »): the overview first, then the keys; worked out again at each layout.
+    bool overCrowded_ = false, keysCrowded_ = false, relayout_ = false;
     int patStep_ = -1;  // step of the pattern played (the overview's playhead), -1 stopped
     int trackStep_ = -1;  // step the focused track plays (its own length: modulo it), -1 stopped
+    // Each track's step in its loop, from the engine (-1 stopped): the ghosts of a track of its own length in the
+    // patterns beside the current one (Indus, 24/12/2026 08:06).
+    std::array<int16_t, ymseq::kTracks> tracksStep_{};
     double playFrac_ = 0;  // how far into the step played, 0 to 1
     double externalBpm_ = 0;
     // Notes recorded while playing: the key, where it was written (track, pattern, step, voice: 1 the
@@ -1114,6 +1160,16 @@ private:
         bool hit = false;   // percussion: one step, whatever the key
     };
     std::vector<RecNote> recNotes_;
+    // Notes played without Rec: the step played (-1 stopped), when, the length held (steps; -1 held), for
+    // capture().
+    struct CapNote {
+        int note = 0, velocity = 0, track = 0, pattern = 0, step = -1, len = -1;
+        int64_t abs = -1;
+        double ms = 0;
+    };
+    std::vector<CapNote> capNotes_;
+    void captureNote(int note, int velocity);
+    void captureRelease(int note);
     int64_t recAbs_ = -1;                   // absolute step played
     int recStep_ = -1;                      // step played on the focused track, the window open or not
     double recStepAt_ = 0, recStepMs_ = 0;  // when it began (MainWindow::tick time) and how long the one before lasted
@@ -1175,6 +1231,7 @@ private:
     gemui::Button toTracker_{"Tracker"};  // opens the Tracker, pressed while it is open
     // The names of the switches shown as check boxes (Indus, 22/11/2026 16:01).
     SwitchLabel labKeys_{"Keys"}, labSnap_{"Snap"}, labGhost_{"Ghost"}, labOver_{"Overview"}, labLaunch_{"Launch"};
+    SwitchLabel labStep_{"Step"};  // Step a check box (Indus, 23/12/2026 10:03)
     // The toolbar (Indus, 26/11/2026): the actions of the grid's menus and of Tools, under the Scale row, shown
     // by the Toolbar check box (preference seqToolbar, off by default).
     ToolBar toolbar_;
@@ -1190,14 +1247,14 @@ private:
     bool followsSession() const;  // Follow on here, or in the Tracker
     // P5: the clip's buttons on the Steps row, shown in Session.
     gemui::Label labClip_{"Clip"};
-    gemui::Button clipLaunch_{"Launch clip"}, clipStop_{"Stop track"}, clipRec_{"Overdub"};
+    gemui::Button clipLaunch_{"Launch"}, clipStop_{"Stop track"}, clipRec_{"Overdub"};
     // Capture host, in a plugin: on the Steps row, before Tracker.
     gemui::Button capture_{"Capture host"};
     bool hostRec_ = false;  // the note being recorded comes from the host with Capture host on
     void refreshClipButtons();
     // P3: a drag of the loop's start or end in the step numbers' row; the undo step pushed once per drag.
     bool loopUndo_ = false;
-    std::string clipTitle() const;  // « Clip A3 - Bass » (P1)
+    std::string clipTitle() const;  // « Clip A3 - Bass » (P1); its name when it has one
     // Track edited, between Launch and Bank (Indus, 28/10/2026 10:31): its name; the menu lists the tracks.
     gemui::Label labTrack_{"Track"};
     gemui::Button trackSel_;

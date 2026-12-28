@@ -61,6 +61,7 @@ public:
     void mouseDrag(const gemui::MouseEvent& e) override;
     void mouseUp(const gemui::MouseEvent& e) override;
     void mouseCancel() override;
+    bool escapeCancels() const noexcept override;  // an entry dragged
     void mouseDoubleClick(const gemui::MouseEvent& e) override;
     bool mouseWheel(const gemui::WheelEvent& e) override;
     std::string tipAt(gemui::Point p) const override;
@@ -99,6 +100,8 @@ private:
     // and the x of the bar marks.
     std::vector<uint64_t> byEntry_, played_;
     std::vector<int> marks_;
+    // Each track's line as last painted (y, height; height 0: none), for the tooltip of a loop of its own.
+    std::array<std::pair<int, int>, ymseq::kTracks> lines_{};
 };
 
 class ArrangeWindow : public gemui::FloatWindow {
@@ -204,10 +207,17 @@ public:
     int firstTrack() const noexcept { return firstTrack_; }
     void scrollBars(int bar);
     void scrollTracks(int track);
+    // The frame of the pads of a grid controller: the Song entries by the tracks they cover; repaintView
+    // when it changes, showCtrlFrame scrolls the bars and the tracks to show it.
+    void repaintView() { view_.repaint(); }
+    void showCtrlFrame();
+    gemui::Rect ctrlFrameRect() const;  // its inside, empty when nothing of it is in the Song
     int rowsShown() const;
     int barsShown() const;
     // Item index of the selected entry, -1 none.
     int selected() const noexcept { return sel_; }
+    int playedEntry() const noexcept { return playing_ ? songPos_ : -1; }  // the entry played
+    int playedPass() const noexcept { return playing_ ? songPass_ : -1; }  // and its pass after a Back
 
     // Cells (Indus, 25/11/2026 09:12-09:17): an entry on a track, selected one by one rather than the whole
     // column (a click on the Song row selects the column). Click: that cell alone; Shift+click: the rectangle from
@@ -411,7 +421,15 @@ public:
     // Creating here: a double click on an empty place of the Song row or after the Song opens the patterns to
     // add there (New pattern, then those created); dragging a block's right edge sets its repeats.
     void addMenu(gemui::Point at, int afterEntry);
-    void insertPattern(int afterEntry, int pat);  // -1: at the start; pat < 0: a new pattern
+    // -1: at the start; pat < 0: a new pattern. Returns the pattern inserted, -1 none.
+    int insertPattern(int afterEntry, int pat);
+    // A new pattern inserted after afterEntry, made the current one: one undo step.
+    void newPattern(int afterEntry);
+    // The patterns to insert after Song entry `after` (-1: at the start): New pattern, then those created.
+    std::vector<gemui::MenuItem> insertItems(int after);
+    // New pattern, Insert pattern before, Insert pattern after: the items of the menus of an entry.
+    std::vector<gemui::MenuItem> newPatternItems(int entry);
+    gemui::MenuItem newPatternTool();  // the toolbars' New pattern
     int entryBefore(int x) const;                 // the entry whose block starts at or before x, -1 if none
     bool setRepeatAt(int entry, int x);           // the entry's repeats to reach x (its right edge dragged)
     // The whole Song in the window: the widest zoom where it fits, scrolled to its start.
@@ -427,8 +445,15 @@ public:
     gemui::Rect loopPointRect() const;        // the flag « L: » of the loop point, empty without one
     void stripMenu(int item, gemui::Point at);
     int entryAtX(int x) const;  // the entry under x, the first or last one beyond the Song, -1 when it is empty
+    // Drag and drop of entries from another window: where one dropped at p goes (before the entry under it,
+    // after it past its middle), -1 outside the time line; the bar that shows it.
+    int songDropAt(gemui::Point p) const;
+    void showSongDrop(int at);
 
 private:
+    int extDrop_ = -1;    // the bar of an entry dragged from another window
+    int dropX(int at) const;
+    int otherDrop_ = -1;  // where a block dragged from here goes in another window
     // The time line worked out once for a Song (O1: the curves asked for it at each pixel): kept with the
     // entries and their patterns' lengths it was made from, and made again when they change.
     struct Timeline {

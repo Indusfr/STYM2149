@@ -4,6 +4,7 @@
 #include "pluginui/TuneInfo.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <memory>
@@ -56,6 +57,12 @@ std::optional<TuneInfo> readTuneInfo(std::string_view bytes, const std::string& 
     info.subsongs = std::max(1, t.subsongs());
     info.defaultSubsong = std::clamp(t.defaultSubsong(), 1, info.subsongs);
     for (int s = 1; s <= info.subsongs; ++s) info.seconds.push_back(double(t.frames(s)) / std::max(1, t.frameRate(s)));
+    // A YM dump's loop frame, as the player counts its passes (PlayerView::poll): from there to the end.
+    if (t.ym && t.ym->frameCount > 0) {
+        const uint32_t from = std::min<uint32_t>(t.ym->loopFrame, t.ym->frameCount - 1);
+        // -1 without a loop: read, the whole pass played again, not read at each start (O1).
+        info.again = {from > 0 ? double(t.ym->frameCount - from) / std::max(1, t.frameRate(1)) : -1.0};
+    }
     info.title = tagText(t.title());
     info.author = tagText(t.author());
     if (t.sndh) {
@@ -68,6 +75,65 @@ std::optional<TuneInfo> readTuneInfo(std::string_view bytes, const std::string& 
         else info.names.clear();
     }
     return info;
+}
+
+TuneSheet readTuneSheet(std::string_view bytes, const std::string& fileName) {
+    TuneSheet s;
+    const auto sizeText = [&] {
+        return bytes.size() < 1024 ? std::to_string(bytes.size()) + " bytes"
+                                   : std::to_string((bytes.size() + 512) / 1024) + " kB";
+    };
+    const auto hzText = [](double hz) {
+        char b[16];
+        std::snprintf(b, sizeof b, std::fabs(hz - std::round(hz)) < 0.005 ? "%.0f" : "%.2f", hz);
+        return std::string(b);
+    };
+    const std::span<const uint8_t> data(reinterpret_cast<const uint8_t*>(bytes.data()), bytes.size());
+    const plugin::YmTuneLoad load = plugin::loadYmTune(data, fileName);
+    if (load.tune && load.tune->sndh) {
+        const plugin::YmTune& t = *load.tune;
+        const ymio::SndhInfo& i = t.sndh->info;
+        const bool sc68 = t.sndh->format == ymio::SndhFile::Format::Sc68;
+        s.format.push_back(sc68 ? "SC68" : "SNDH");
+        if (t.sndh->packed) s.format.push_back(sc68 ? "packed" : "ICE packed");
+        s.format.push_back(sizeText());
+        const std::string rate = std::to_string(t.frameRate());
+        s.replay = i.vbl() ? "VBL at " + rate + " Hz" : std::string("Timer ") + i.timer + " at " + rate + " Hz";
+        s.machine = t.steDma ? "STE (YM2149 + DMA)" : "ST (YM2149)";
+        s.year = tagText(i.year);
+        s.ripper = tagText(i.ripper);
+        s.converter = tagText(i.converter);
+        for (int k = 1; k <= std::max(1, t.subsongs()); ++k)
+            s.tagged.push_back(size_t(k - 1) < i.frames.size() && i.frames[size_t(k - 1)] > 0);
+        return s;
+    }
+    if (load.tune && load.tune->ym) {
+        const ymio::YmFile& y = *load.tune->ym;
+        std::string mark = ymio::formatName(y.format);  // "YM6!" shown "YM6", "YM3b" as it is
+        if (!mark.empty() && mark.back() == '!') mark.pop_back();
+        s.format.push_back(y.source.empty() ? mark : y.source);
+        if (bytes.size() > 7 && bytes.substr(2, 3) == "-lh") s.format.push_back("LHA packed");
+        s.format.push_back(sizeText());
+        s.replay = "VBL at " + hzText(y.playerRate) + " Hz";
+        const double mhz = y.clock.hz() / 1e6;
+        s.machine = std::fabs(mhz - 2.0) < 0.05     ? "ST (YM2149)"
+                    : std::fabs(mhz - 1.7734) < 0.01 ? "ZX Spectrum (AY-3-8912)"
+                    : std::fabs(mhz - 1.0) < 0.01    ? "Amstrad CPC (AY-3-8912)"
+                                                     : "YM2149 at " + hzText(mhz) + " MHz";
+        s.tagged = {true};
+        return s;
+    }
+    // A project or a module: its kind, by its content or else the file's extension.
+    if (plugin::isNativeFile(bytes)) {
+        s.format.push_back("STYM2149 project");
+    } else if (const size_t dot = fileName.rfind('.'); dot != std::string::npos && dot + 1 < fileName.size()) {
+        std::string ext = fileName.substr(dot + 1);
+        for (char& c : ext) c = char(std::toupper(uint8_t(c)));
+        s.format.push_back(ext);
+    }
+    s.format.push_back(sizeText());
+    s.tagged = {false};
+    return s;
 }
 
 std::string tuneLine(const TuneInfo* i, const std::string& fileName) {
@@ -140,6 +206,11 @@ InfoJob infoJob(std::string bytes, const plugin::ParamValues& values, const plug
             const std::unique_ptr<plugin::NativeRead> heap = plugin::readNativeFileOnHeap(*data);
             const plugin::NativeRead& r = *heap;
             if (!r.ok) return lengthInfo(0);
+            // A project or a Song saved with its length: nothing to measure.
+            // A Song over the current project: only at the same replay tick (review).
+            if (r.length && (r.kind == plugin::FileKind::Project ||
+                             (r.kind == plugin::FileKind::Song && plugin::lengthFits(*r.length, values))))
+                return lengthInfo(double(r.length->frames) / 50.0);
             plugin::ParamValues v = values;
             const auto hx = std::make_unique<plugin::NonParamState>(base);
             plugin::NonParamState& x = *hx;

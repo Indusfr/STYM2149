@@ -17,6 +17,7 @@
 // data size, d6 its rate class (0 below 75 Hz, 1 below 150 Hz, 2 above), a0 the address of the data and a6 that of the
 // replay, as libsc68's run_music_init passes them; the play at the address + 8. An Amiga track (Paula) is refused.
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -46,17 +47,25 @@ SndhParseResult parseSc68(std::span<const uint8_t> data);
 // on an STE), its name (MN) when it has one. Loaded at sc68's $10000, where the SNDH runs as at any address.
 struct Sc68WriteInfo {
     std::string title, composer;
+    std::string author;  // SCAN; empty: the composer, as SCCN's default is SCAN
     uint32_t frameHz = 50;  // play calls per second of every track (FQ)
     bool ste = false;  // STE machine: TY gets the DMA and LMC1992 bits
-    std::vector<uint32_t> frames;     // length of each subsong in frames
+    std::vector<uint32_t> frames;     // length of each subsong in frames (FR, TI)
     std::vector<std::string> names;   // name of each subsong (empty: none)
-    // The disk's tags as sc68 reads them (review of 13/11/2026): TG year, ripper, converter (each when not empty) and
-    // DF, the default track (1-based here; written when not 1).
+    std::vector<bool> loops;          // each subsong that loops for ever (LP -1; 1 otherwise)
+    // The disk's tags of sc68 3 (TG year, ripper, converter, each when not empty; skipped by the older loaders, which
+    // pass over any other chunk) and DF, the default track (1-based here; written when not 1).
     std::string year, ripper, converter;
     int defaultSubsong = 1;  // DF chunk, 1-based here
 };
 // The SC68 file (not packed) holding `sndh`. Pure function, runs on the export worker.
 std::vector<uint8_t> sc68File(std::span<const uint8_t> sndh, const Sc68WriteInfo& info);
+
+// A track's SCTI: its SCFR frames at SCFQ Hz, in seconds rounded, 1 at least; 0 for unknown frames.
+inline uint32_t sc68Seconds(uint32_t frames, uint32_t frameHz) {
+    const uint32_t hz = frameHz ? frameHz : 1;
+    return frames ? std::max<uint32_t>(1, (frames + hz / 2) / hz) : 0;
+}
 
 // The external replay named in an RE chunk (in any case; sc68's file name without ".bin"): one of the 94 replays of
 // sc68's data68/Replay (GPL v3, third_party/sc68) embedded in STYM2149; empty if none is.

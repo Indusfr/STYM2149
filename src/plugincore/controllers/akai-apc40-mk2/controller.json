@@ -2,7 +2,9 @@
   "format": 1,
   "id": "akai-apc40-mk2",
   "name": "APC40 mkII",
+  "status": "documentation",
   "vendor": "Akai",
+  "script": "controller.lua",
   "ports": {
     "in": [
       "APC40 mkII"
@@ -17,49 +19,49 @@
   "map": [
     {
       "key": "CC7",
-      "id": "mixFad0",
+      "id": "mixFad@f0",
       "range": true,
       "channel": 1
     },
     {
       "key": "CC7",
-      "id": "mixFad1",
+      "id": "mixFad@f1",
       "range": true,
       "channel": 2
     },
     {
       "key": "CC7",
-      "id": "mixFad2",
+      "id": "mixFad@f2",
       "range": true,
       "channel": 3
     },
     {
       "key": "CC7",
-      "id": "mixFad3",
+      "id": "mixFad@f3",
       "range": true,
       "channel": 4
     },
     {
       "key": "CC7",
-      "id": "mixFad4",
+      "id": "mixFad@f4",
       "range": true,
       "channel": 5
     },
     {
       "key": "CC7",
-      "id": "mixFad5",
+      "id": "mixFad@f5",
       "range": true,
       "channel": 6
     },
     {
       "key": "CC7",
-      "id": "mixFad6",
+      "id": "mixFad@f6",
       "range": true,
       "channel": 7
     },
     {
       "key": "CC7",
-      "id": "mixFad7",
+      "id": "mixFad@f7",
       "range": true,
       "channel": 8
     },
@@ -70,6 +72,12 @@
     {
       "key": "Note93",
       "id": "cmd:record"
+    },
+    {
+      "key": "CC14",
+      "channel": 1,
+      "id": "mixMaster",
+      "range": true
     }
   ],
   "grid": {
@@ -105,6 +113,17 @@
       11,
       2
     ],
-    "pulseChannel": 10
+    "pulseChannel": 10,
+    "buttons": {
+      "scenes": [
+        "Note82",
+        "Note83",
+        "Note84",
+        "Note85",
+        "Note86"
+      ],
+      "stopAll": "Note81",
+      "shift": "Note98"
+    }
   }
 }

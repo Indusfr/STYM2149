@@ -589,6 +589,7 @@ void MidiLog::dropFront(size_t n) {
     n = std::min(n, lines_.size());
     lines_.erase(lines_.begin(), lines_.begin() + std::ptrdiff_t(n));
     stamps_.erase(stamps_.begin(), stamps_.begin() + std::ptrdiff_t(n));
+    wholes_.erase(wholes_.begin(), wholes_.begin() + std::ptrdiff_t(n));
     base_ += (long long)n;
     if (hasSelection()) {
         // The part of the selection still kept; none when all of it left.
@@ -601,14 +602,33 @@ void MidiLog::dropFront(size_t n) {
 void MidiLog::addLine(std::string line, double stamp) {
     lines_.push_back(std::move(line));
     stamps_.push_back(stamp);
+    wholes_.emplace_back();
     if (lines_.size() > size_t(kept_)) dropFront(1);
     // Scrolled back: the lines shown stay put, until they leave the buffer (back_ clamped by push).
     if (back_ > 0) ++back_;
 }
 
-void MidiLog::push(const std::string& message, double stamp) {
+std::string MidiLog::hexLines(std::span<const uint8_t> bytes, int length) {
+    std::string out;
+    char b[8];
+    for (size_t i = 0; i < bytes.size(); ++i) {
+        std::snprintf(b, sizeof b, "%02X", unsigned(bytes[i]));
+        if (i > 0) out += i % kWholeLine == 0 ? '\n' : ' ';
+        out += b;
+    }
+    if (length > int(bytes.size())) out += " ... (" + std::to_string(length) + " bytes)";
+    return out;
+}
+
+void MidiLog::push(const std::string& message, double stamp, std::span<const uint8_t> sysEx, int length) {
+    std::shared_ptr<const Whole> whole;
+    if (!sysEx.empty())
+        whole = std::make_shared<const Whole>(
+            Whole{message.substr(0, message.find('\n')), hexLines(sysEx, std::max(length, int(sysEx.size())))});
+    // Two SysEx of the same length and first bytes are the same message only with the same bytes.
+    const std::string key = whole ? message + '\n' + whole->hex : message;
     // The same message again: its count, on a line of its own under it.
-    if (!last_.empty() && message == last_) {
+    if (!last_.empty() && key == last_) {
         const std::string count = "  repeated x" + std::to_string(++repeats_);
         if (repeats_ == 2) addLine(count, stamp);
         else {
@@ -620,10 +640,11 @@ void MidiLog::push(const std::string& message, double stamp) {
         for (size_t from = 0; from <= message.size(); ++lines) {
             const size_t nl = message.find('\n', from);
             addLine(message.substr(from, nl == std::string::npos ? std::string::npos : nl - from), stamp);
+            wholes_.back() = whole;
             if (nl == std::string::npos) break;
             from = nl + 1;
         }
-        last_ = lines <= size_t(kept_) ? message : std::string();  // all its lines kept
+        last_ = lines <= size_t(kept_) ? key : std::string();  // all its lines kept
         repeats_ = 1;
     }
     back_ = std::min(back_, maxBack());
@@ -635,6 +656,7 @@ void MidiLog::clear() {
     base_ += (long long)lines_.size();
     lines_.clear();
     stamps_.clear();
+    wholes_.clear();
     selectNone();
     last_.clear();
     repeats_ = 0;
@@ -678,8 +700,9 @@ std::string MidiLog::text(bool all, bool stamps) const {
     std::string out;
     for (long long i = lo; i <= hi; ++i) {
         const size_t k = size_t(i - base_);
+        char t[24] = "";
         if (stamps) {
-            char t[24] = "--:--:--.---";
+            std::snprintf(t, sizeof t, "--:--:--.---");
             if (const double st = stamps_[k]; st > 0) {
                 const std::time_t secs = std::time_t(st);
                 std::tm tm{};
@@ -691,13 +714,41 @@ std::string MidiLog::text(bool all, bool stamps) const {
                 std::snprintf(t, sizeof t, "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec,
                               int(std::fmod(st, 1.0) * 1000) % 1000);
             }
-            out += t;
-            out += "  ";
         }
-        out += lines_[k];
-        out += '\n';
+        const std::string stamp = stamps ? std::string(t) + "  " : std::string();
+        // The cut line of a SysEx kept whole (its bytes, indented): every byte, kWholeLine a line.
+        if (const Whole* w = wholes_[k].get(); w && !lines_[k].empty() && lines_[k][0] == ' ') {
+            for (size_t from = 0; from <= w->hex.size();) {
+                const size_t nl = w->hex.find('\n', from);
+                out += stamp + "  " + w->hex.substr(from, nl == std::string::npos ? std::string::npos : nl - from) + '\n';
+                if (nl == std::string::npos) break;
+                from = nl + 1;
+            }
+            continue;
+        }
+        out += stamp + lines_[k] + '\n';
     }
     return out;
+}
+
+// Over a line of a SysEx kept whole: its first line, then its bytes, kBubbleLines lines at most.
+std::string MidiLog::tipAt(gemui::Point p) const {
+    const Rect r = bounds();
+    const double rowsShown = double(std::min(size_t(rows()), lines_.size()));
+    if (p.y < box().y + 2 || p.y >= box().y + 2 + rowsShown * kLine || p.x >= r.right() - gemui::ScrollPane::kBar)
+        return Widget::tipAt(p);
+    const long long at = lineAt(p);
+    const Whole* w = at >= base_ && at - base_ < (long long)wholes_.size() ? wholes_[size_t(at - base_)].get() : nullptr;
+    if (!w) return Widget::tipAt(p);
+    std::string out = w->head;
+    size_t from = 0;
+    for (int n = 0; n < kBubbleLines && from <= w->hex.size(); ++n) {
+        const size_t nl = w->hex.find('\n', from);
+        out += '\n' + w->hex.substr(from, nl == std::string::npos ? std::string::npos : nl - from);
+        from = nl == std::string::npos ? w->hex.size() + 1 : nl + 1;
+    }
+    if (from <= w->hex.size()) out += "\n...";
+    return out + "\nCtrl+C: copy it whole";
 }
 
 long long MidiLog::lineAt(gemui::Point p) const {
@@ -918,12 +969,16 @@ void Keyboard::setWheelSlot(double w) {
 
 double Keyboard::wheelSlot() const noexcept { return wheelSlot_ > 0 ? wheelSlot_ : keyUnit(); }
 
+// Ten octaves at most, 0 to 9 (Indus, 24/12/2026 07:55, at 50 %, full, octaves up to 16 drawn): a box wider
+// than ten octaves of keys of the width set makes the keys wider.
+constexpr int kMaxWhiteKeys = 70;
+
 double Keyboard::keyUnit() const noexcept {
-    return keyW_ > 0 ? keyW_ : std::round(box().w / 28 * 64) / 64;
+    return keyW_ > 0 ? std::max(keyW_, std::floor(box().w / kMaxWhiteKeys * 64) / 64) : std::round(box().w / 28 * 64) / 64;
 }
 
 int Keyboard::whiteKeys() const noexcept {
-    return keyW_ > 0 ? std::max(28, int((box().w + 1e-9) / keyW_)) : 28;
+    return keyW_ > 0 ? std::clamp(int((box().w + 1e-9) / keyUnit()), 28, kMaxWhiteKeys) : 28;
 }
 
 void Keyboard::setBend(int v) {
@@ -2446,7 +2501,7 @@ std::optional<std::pair<int, int>> sizePreference(const Host& host, std::string_
 
 // The key of a title for the Windows menu: lower case, the accented letters of the GEM font as their base
 // letter, the other characters as they are.
-static std::string windowSortKey(std::string_view title) {
+std::string windowSortKey(std::string_view title) {
     static constexpr std::string_view kFrom = "àáâãäåçèéêëìíîïñòóôõöùúûüýÿÀÁÂÃÄÅÇÈÉÊËÌÍÎÏÑÒÓÔÕÖÙÚÛÜÝ";
     static constexpr std::string_view kTo = "aaaaaaceeeeiiiinooooouuuuyyaaaaaaceeeeiiiinooooouuuuy";
     std::string key;

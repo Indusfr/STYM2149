@@ -1,0 +1,118 @@
+{
+  "format": 1,
+  "id": "novation-flkey-2-daw",
+  "name": "FLkey 2 (DAW mode)",
+  "status": { "level": "documentation", "note": "after the facts of FL Studio's script" },
+  "vendor": "Novation",
+  "script": "controller.lua",
+  "ports": {
+    "in": [
+      "FLkey 2 37 DAW",
+      "FLkey 2 49 DAW",
+      "FLkey 2 61 DAW",
+      "FLkey 2 DAW",
+      "MIDIIN2 (FLkey 2"
+    ],
+    "out": [
+      "FLkey 2 37 DAW",
+      "FLkey 2 49 DAW",
+      "FLkey 2 61 DAW",
+      "FLkey 2 DAW",
+      "MIDIIN2 (FLkey 2"
+    ]
+  },
+  "init": [
+    "9F 0C 7F",
+    "B6 1D 12",
+    "B6 1E 02",
+    "B6 45 7F"
+  ],
+  "exit": [
+    "9F 0C 00"
+  ],
+  "map": [
+    {
+      "key": "CC115",
+      "id": "cmd:playStop",
+      "channel": 1
+    },
+    {
+      "key": "CC116",
+      "id": "cmd:stop",
+      "channel": 1
+    },
+    {
+      "key": "CC117",
+      "id": "cmd:record",
+      "channel": 1
+    },
+    {
+      "key": "CC118",
+      "id": "cmd:loop",
+      "channel": 1
+    },
+    {
+      "key": "CC76",
+      "id": "cmd:songMode",
+      "channel": 1
+    },
+    {
+      "key": "CC75",
+      "id": "cmd:metronome",
+      "channel": 1
+    }
+  ],
+  "grid": {
+    "rows": 2,
+    "cols": 8,
+    "channel": 1,
+    "notes": [
+      [
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103
+      ],
+      [
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119
+      ]
+    ],
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "lines": "track"
+  }
+}

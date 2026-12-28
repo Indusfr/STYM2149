@@ -195,6 +195,9 @@ int LfoPanel::divisionOf(std::string_view text) {
 
 // Ranges and tooltips that do not depend on the track; refresh() sets the rest.
 void LfoPanel::build() {
+    // Learnable by MIDI learn and the knobs' Modulation page: "lfoRate", "lfoDepth", "lfo2Rate", "lfo2Depth".
+    rate_.setId(which_ ? "lfo2Rate" : "lfoRate");
+    depth_.setId(which_ ? "lfo2Depth" : "lfoDepth");
     rate_.setRange(0, kRatePositions, 1);
     depth_.setRange(0, depthMax(LfoTarget::Volume), 1);
     sync_.setTip("Sync to the tempo: one LFO cycle per division, at the host's tempo in a DAW, the sequencer's "

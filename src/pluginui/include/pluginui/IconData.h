@@ -20,7 +20,7 @@ extern const std::array<gemui::AssetBitmap, 16> kShapes;  // 36 × 16, envelope 
 extern const gemui::AssetBitmap kToolMove, kToolDraw, kToolErase, kToolSplit, kToolJoin, kToolSelect;
 extern const gemui::AssetBitmap kClipCopy, kClipCut, kClipPaste;
 // Toolbars of the Piano Roll, Tracker, Sequencer and Song windows, 15 x 15, drawn for STYM2149.
-extern const gemui::AssetBitmap kTbAllUses, kTbBmGo, kTbBmSet, kTbChordArp, kTbClone, kTbConsolidate, kTbDegDown,
+extern const gemui::AssetBitmap kTbAllUses, kTbBmGo, kTbBmSet, kTbChordArp, kTbClone, kTbNewPattern, kTbConsolidate, kTbDegDown,
     kTbDegUp, kTbDeselect, kTbDma, kTbDuplicate, kTbFadeIn, kTbFadeOut, kTbFind, kTbFindNext, kTbFixed, kTbFlood,
     kTbGoto, kTbHumanize, kTbInterpolate, kTbInvert, kTbLegato, kTbLonger, kTbLoop, kTbLoopEntry, kTbLoopPoint,
     kTbMarker, kTbMoveLeft, kTbMoveRight, kTbMutate, kTbNoloop, kTbNoteoff, kTbPasteRep, kTbRandom, kTbRemove,

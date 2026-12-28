@@ -73,7 +73,7 @@ constexpr std::string_view kDemoText =
 
 // The main window's frame: its content as the instrument's main window lays it out (MainWindow::layoutPlayerView),
 // 18 px inside the frame, the Player view 44 px below its top.
-constexpr double kInner = 18, kContentTop = 44, kContentW = 944;
+constexpr double kInner = 18, kContentTop = 44;
 
 // A menu entry with its label (translated when shown) and its shortcut text ("^Q").
 MenuItem item(std::string label, std::string key = {}) {
@@ -152,8 +152,12 @@ void PlayerWindow::build() {
     title_.setCloseTip("Quit STYM2149 Player");
     // The full box at the right of the title bar switches the compact view on and off, as Compact does (Indus,
     // 11/11/2026 04:03).
-    title_.onFull = [this] { view_.toggleCompact(); };
-    title_.setFullTip("Switch the compact view on or off (the Compact button)");
+    // Mini: back to the view it came from.
+    title_.onFull = [this] {
+        if (PlayerPanel::viewOf(host_) == 2) view_.miniBack();
+        else view_.toggleCompact();
+    };
+    title_.setFullTip("Switch the compact view on or off; from Mini, back to the view before (Options > View)");
     // Moved by its title bar on the full desktop, as the instrument's main window; the compact desktop is
     // only as large as the window.
     title_.setMovable(true);
@@ -266,7 +270,14 @@ void PlayerWindow::buildMenus() {
                 devices.why = "The host chooses the audio output";
             }
             items.push_back(std::move(devices));
-            items.push_back(MenuItem::separatorItem());
+            // Mini (Indus, 24/12/2026 09:51, mock-up E): Audio settings, View and Settings only.
+            const bool mini = PlayerPanel::viewOf(host_) == 2;
+            // Always on top under it, between two lines (Indus, 25/12/2026 10:46); in Mini only (15:54).
+            if (mini) {
+                items.push_back(MenuItem::separatorItem());
+                items.push_back(view_.onTopItem());
+                items.push_back(MenuItem::separatorItem());
+            }
             // Shown or hidden by a pick, checked when shown; the preferences of the instrument's Player view.
             auto shownEntry = [this](const char* label, bool shown, const char* key) {
                 MenuItem m = item(label);
@@ -278,10 +289,14 @@ void PlayerWindow::buildMenus() {
                 };
                 return m;
             };
-            items.push_back(shownEntry("Oscilloscope", scopeShown(), "mainScope"));
-            items.push_back(shownEntry("Spectrum analyser", PlayerView::spectrumShown(host_), "playerSpectrum"));
-            items.push_back(shownEntry("Register monitor", regsShown(), "mainRegs"));
-            items.push_back(MenuItem::separatorItem());
+            if (!mini) {
+                items.push_back(shownEntry("Oscilloscope", scopeShown(), "mainScope"));
+                items.push_back(shownEntry("Spectrum analyser", PlayerView::spectrumShown(host_), "playerSpectrum"));
+                items.push_back(shownEntry("Register monitor", regsShown(), "mainRegs"));
+                items.push_back(MenuItem::separatorItem());
+            }
+            // View: Normal, Compact or Mini, in place of Compact view.
+            items.push_back(view_.viewMenu("View", true));
             MenuItem settings = item("Settings...");
             settings.pick = [this] { settings_.show(); };
             items.push_back(std::move(settings));
@@ -300,6 +315,9 @@ void PlayerWindow::openMenu(int title) { menu_.openTitle(title); }
 // finished job, the desktop's timers.
 void PlayerWindow::tick(double nowMs) {
     nowMs_ = nowMs;
+    // Mini: a window or a box opened or closed on the strip (review of 24/12/2026, B2 and B3).
+    if (!first_ && PlayerPanel::viewOf(host_) == 2)
+        if (const gemui::Point d = wantedDesk(); d.x != deskW_ || d.y != deskH_) fitDesk();
     if (langs_.followUi(host_)) relayoutLanguage();
     bool changed = first_;
     for (int i = 0; i < plugin::kParamCount; ++i) {
@@ -426,9 +444,14 @@ void PlayerWindow::refreshRegisters() {
 // The main window under the menu bar, a margin around it, centred; the compact desktop as tall as they are, the full
 // one of Settings > Desktop columns and rows otherwise (at least as large as the window).
 void PlayerWindow::layout() {
-    const int w = compactPlayer() ? kDeskW : std::max(kDeskW, DeskSize::widthFor(DeskSize::preferredColumns(host_)));
+    const bool mini = PlayerPanel::viewOf(host_) == 2;  // narrower
+    const int w = mini              ? PlayerPanel::kMiniDeskW
+                  : compactPlayer() ? kDeskW
+                                    : std::max(kDeskW, DeskSize::widthFor(DeskSize::preferredColumns(host_)));
     const bool compact = compactPlayer();
-    const double x0 = (w - kWinW) / 2, y0 = gemui::MenuBar::height() + (compact ? 0 : kPad);
+    const int winW = mini ? PlayerPanel::kMiniWinW : kWinW;
+    const double contentW = winW - 2 * kInner;
+    const double x0 = (w - winW) / 2, y0 = gemui::MenuBar::height() + (compact ? 0 : kPad);
     // Moved: laid out at its home place, then carried by the offset; the areas to repaint are where the window
     // really is.
     const gemui::Point off = off_;
@@ -439,18 +462,18 @@ void PlayerWindow::layout() {
     }
     menu_.setBounds({0, 0, deskW_, gemui::MenuBar::height()});
     desk_.setWorkTop(gemui::MenuBar::height());
-    title_.setBounds({int(x0) + 6, int(y0) + 6, kWinW - 12, gemui::TitleBar::kHeight});
-    double y = view_.layout(x0 + kInner, y0 + kContentTop, kContentW);
-    const bool scope = scopeShown(), regs = regsShown();
-    y = view_.placeScope(scope_, scope, x0 + kInner, y, kContentW);  // the spectrum analyser at its right
+    title_.setBounds({int(x0) + 6, int(y0) + 6, winW - 12, gemui::TitleBar::kHeight});
+    double y = view_.layout(x0 + kInner, y0 + kContentTop, contentW);
+    const bool scope = scopeShown(), regs = regsShown() && !view_.mini();  // Mini: neither
+    y = view_.placeScope(scope_, scope, x0 + kInner, y, contentW);  // the spectrum analyser at its right
     regs_.setVisible(regs);
     if (regs) {
         y += 10;
-        regs_.setBox({x0 + kInner, y, kContentW, 40});
+        regs_.setBox({x0 + kInner, y, contentW, 40});
         y += 40;
     }
-    y = view_.layoutVolume(x0 + kInner, y + 12, kContentW);
-    frame_.setBox({x0, y0, double(kWinW), y + 18 - y0});
+    y = view_.layoutVolume(x0 + kInner, y + 12, contentW);
+    frame_.setBox({x0, y0, double(winW), y + 18 - y0});
     if (compact) {
         // No band of desktop around it (Indus, 11/11/2026 04:07): the frame stretched from the left edge to
         // the right one and from the menu bar to the bottom (the desktop's height rounded to 8 px), the title bar
@@ -491,13 +514,28 @@ void PlayerWindow::moveMainTo(int x, int y) {
 
 // The desktop resized to what the view wants: compact, the main window's height rounded up to 8 px (as the ST's
 // desktop) under the menu bar; full, at least Settings > Desktop columns and rows.
-void PlayerWindow::fitDesk() {
-    settings_.refresh();  // Desktop columns and rows greyed in the compact view
-    int w = kDeskW, h = (gemui::MenuBar::height() + frame_.bounds().h + 7) / 8 * 8;  // compact: no margin
+gemui::Point PlayerWindow::wantedDesk() const {
+    const bool mini = PlayerPanel::viewOf(host_) == 2;
+    int w = mini ? PlayerPanel::kMiniDeskW : kDeskW;  // Mini narrower
+    int h = (gemui::MenuBar::height() + frame_.bounds().h + 7) / 8 * 8;  // compact: no margin
     if (!compactPlayer()) {
         w = std::max(w, DeskSize::widthFor(DeskSize::preferredColumns(host_)));
         h = std::max(h, DeskSize::heightFor(DeskSize::preferredRows(host_)));
+    } else if (mini) {
+        // Settings, Audio settings or a box open on the strip (review of 24/12/2026, B2 and B3): the room it needs
+        // while it is open (Indus, 25/12/2026 18:25), the screen's height at most.
+        bool open = false;
+        const int strip = h;
+        PlayerPanel::miniRoom(*this, desk_, w, h, open);
+        h = (h + 7) / 8 * 8;
+        if (const int screen = host_.screenDeskHeight() / 8 * 8; screen > 0) h = std::min(h, std::max(screen, strip));
     }
+    return {w, h};
+}
+
+void PlayerWindow::fitDesk() {
+    settings_.refresh();  // Desktop columns and rows greyed in the compact view
+    const auto [w, h] = wantedDesk();
     if (h == deskH_ && w == deskW_) return;
     const bool wider = w != deskW_;
     deskW_ = w;
@@ -508,6 +546,7 @@ void PlayerWindow::fitDesk() {
     menu_.layout();
     for (gemui::FloatWindow* f : floatWindows())
         if (f->visible()) f->keepOnDesktop();
+    if (PlayerPanel::viewOf(host_) == 2 && compactPlayer()) PlayerPanel::centreOnMini(*this, deskW_, deskH_);
     help_.relayout();
     placeDeskIcons();
     if (wider) layout();  // the main window centred again
@@ -643,10 +682,11 @@ bool PlayerWindow::dropFiles(const std::vector<std::string>& paths, std::optiona
     }
     PlayerView::Removed removed;  // the subsongs a playlist file removes
     bool capped = false;          // a folder's subfolders down to kFolderMaxFiles files
-    const std::vector<std::string> tunes = view_.expand(paths, &removed, &capped);
+    PlayerView::Loops loops;      // its Loops
+    const std::vector<std::string> tunes = view_.expand(paths, &removed, &capped, &loops);
     if (tunes.empty()) return false;
     // Playlist files alone: added without playing; tunes: the first plays when none plays.
-    view_.addFiles(tunes, !PlayerView::onlyPlaylists(paths), &removed);
+    view_.addFiles(tunes, !PlayerView::onlyPlaylists(paths), &removed, &loops);
     if (capped) showMessage(PlayerView::kFolderCapped, gemui::AlertIcon::Note);
     return true;
 }
@@ -767,6 +807,12 @@ bool PlayerWindow::keyDown(const gemui::KeyEvent& e) {
             desk_.closePopups();
             if (host_.standalone()) confirmQuit();
             return host_.standalone();
+        case '1':
+        case '2':
+        case '3':  // Options > View
+            desk_.closePopups();
+            view_.setViewOf(c - '1');
+            return true;
         default: return true;  // the other Ctrl keys do nothing here
         }
     }
@@ -782,8 +828,8 @@ std::optional<gemui::Rect> PlayerWindow::rectOf(std::string_view id) const {
     if (id == "playerWin") return frame_.bounds();
     if (id == "playerTitle") return title_.bounds();
     if (id == "menuBar") return menu_.bounds();
-    if (id == "scope") return scope_.bounds();
-    if (id == "regs") return regs_.bounds();
+    if (id == "scope" && scope_.visible()) return scope_.bounds();
+    if (id == "regs" && regs_.visible()) return regs_.bounds();
     if (auto r = audio_.rectOf(id)) return r;  // the Audio settings window's ids
     for (size_t k = 0; k < deskIcons_.size(); ++k)
         if (id == "deskIcon" + std::to_string(k) && deskIcons_[k].visible()) return deskIcons_[k].bounds();

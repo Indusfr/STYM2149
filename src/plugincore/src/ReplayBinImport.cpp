@@ -806,6 +806,7 @@ RegisterImportResult importReplayBin(std::span<const uint8_t> data, NonParamStat
                     case kSyrSync: l.setCmd(s, ymengine::seqCmd(SeqCmd::Sync, f.arg)); break;
                     case kSyrCut: l.setCmd(s, ymengine::seqCmd(SeqCmd::Cut, f.arg)); break;
                     case kSyrDelay: l.setCmd(s, ymengine::seqCmd(SeqCmd::Delay, f.arg)); break;
+                    case kSyrRtg: l.rtg[i] = uint8_t(std::clamp(f.arg, 0, 3)); break;  // 
                     default:
                         if (f.code < 0x80) note = f.code;
                         else ++cmdLost;

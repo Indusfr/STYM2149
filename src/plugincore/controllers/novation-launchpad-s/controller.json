@@ -2,6 +2,7 @@
   "format": 1,
   "id": "novation-launchpad-s",
   "name": "Launchpad, Launchpad S, Launchpad Mini",
+  "status": "documentation",
   "vendor": "Novation",
   "ports": {
     "in": [
@@ -25,19 +26,27 @@
   "map": [
     {
       "key": "CC104",
-      "id": "cmd:prevPattern"
+      "id": "cmd:sessionUp"
     },
     {
       "key": "CC105",
-      "id": "cmd:nextPattern"
+      "id": "cmd:sessionDown"
     },
     {
       "key": "CC106",
-      "id": "cmd:prevTrack"
+      "id": "cmd:sessionLeft"
     },
     {
       "key": "CC107",
-      "id": "cmd:nextTrack"
+      "id": "cmd:sessionRight"
+    },
+    {
+      "key": "CC109",
+      "id": "cmd:modeDrums"
+    },
+    {
+      "key": "CC110",
+      "id": "cmd:modeKeys"
     }
   ],
   "grid": {
@@ -130,8 +139,22 @@
       "off": 12,
       "clip": 63,
       "playing": 60,
-      "queued": 28,
+      "queued": 60,
       "stopping": 15
+    },
+    "buttons": {
+      "scenes": [
+        "Note8",
+        "Note24",
+        "Note40",
+        "Note56",
+        "Note72",
+        "Note88",
+        "Note104",
+        "Note120"
+      ],
+      "session": "CC108",
+      "mixer": "CC111"
     }
   }
 }

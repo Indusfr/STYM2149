@@ -76,8 +76,9 @@ std::string_view nativeExtension(FileKind k) noexcept;
 // Name offered by the first Save: "stym2149.stym", "stym2149.stympat"...
 std::string nativeFileName(FileKind k);
 // preset: what a Preset file adds, ignored for the other kinds.
+// `length`: a project's or a Song's, as measured for the Players; the other kinds go without.
 std::vector<uint8_t> encodeNativeFile(FileKind k, const ParamValues& values, const NonParamState& extras,
-                                      const PresetExtras& preset = {});
+                                      const PresetExtras& preset = {}, const ProjectLength* length = nullptr);
 // A Preset file put in place: the values and the extras of the file, the music of `now` kept (the patterns,
 // the Songs and their curves, the Session, the tags, the view, the export target, the sequencer's tempo, timing, swing,
 // loop and Song mode).
@@ -98,7 +99,11 @@ struct NativeRead {
     SongFile song;            // Song, applied by applySongFile
     ymengine::KitParams kit;  // kit
     PresetExtras preset;      // preset (with values and extras)
+    std::optional<ProjectLength> length;  // project or Song: one pass, measured when it was saved
 };
+// A length read from a file still right for `values` (review): measured at the same replay tick. A Song file
+// is played over the current project's parameters.
+bool lengthFits(const ProjectLength& l, const ParamValues& values) noexcept;
 // Parses a file read from disk; allocates. Message thread (File > Load) or tests. Prefer readNativeFileOnHeap in the
 // editor.
 NativeRead readNativeFile(std::string_view bytes);

@@ -7,6 +7,7 @@
 #include "plugincore/ControllerScript.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <exception>
@@ -99,6 +100,10 @@ int fSend(lua_State* L, ControllerApi& a) {
     a.send(bytesOf(L, 1));
     return 0;
 }
+int fKeyboard(lua_State* L, ControllerApi& a) {
+    a.keyboard(bytesOf(L, 1));
+    return 0;
+}
 int fGet(lua_State* L, ControllerApi& a) {
     if (const auto v = a.get(argString(L, 1))) lua_pushnumber(L, *v);
     else lua_pushnil(L);
@@ -166,6 +171,10 @@ int fRecording(lua_State* L, ControllerApi& a) {
     lua_pushboolean(L, a.recording());
     return 1;
 }
+int fMetronome(lua_State* L, ControllerApi& a) {
+    lua_pushboolean(L, a.metronome());
+    return 1;
+}
 int fPosition(lua_State* L, ControllerApi& a) {
     const auto [bar, step] = a.position();
     lua_pushinteger(L, bar);
@@ -174,6 +183,24 @@ int fPosition(lua_State* L, ControllerApi& a) {
 }
 int fPattern(lua_State* L, ControllerApi& a) {
     lua_pushinteger(L, a.pattern());
+    return 1;
+}
+int fPatternName(lua_State* L, ControllerApi& a) {
+    const std::string s = a.patternName(lua_isnoneornil(L, 1) ? a.pattern() : argInt(L, 1));
+    lua_pushlstring(L, s.data(), s.size());
+    return 1;
+}
+int fPatternUsed(lua_State* L, ControllerApi& a) {
+    lua_pushboolean(L, a.patternUsed(lua_isnoneornil(L, 1) ? a.pattern() : argInt(L, 1)));
+    return 1;
+}
+int fTrackName(lua_State* L, ControllerApi& a) {
+    const std::string s = a.trackName(lua_isnoneornil(L, 1) ? a.track() : argInt(L, 1));
+    lua_pushlstring(L, s.data(), s.size());
+    return 1;
+}
+int fTrackUsed(lua_State* L, ControllerApi& a) {
+    lua_pushboolean(L, a.trackUsed(lua_isnoneornil(L, 1) ? a.track() : argInt(L, 1)));
     return 1;
 }
 int fSetPattern(lua_State* L, ControllerApi& a) {
@@ -199,6 +226,10 @@ int fLaunch(lua_State* L, ControllerApi& a) {
 int fStopTrack(lua_State* L, ControllerApi& a) {
     a.stopTrack(argInt(L, 1));
     return 0;
+}
+int fClip(lua_State* L, ControllerApi& a) {
+    lua_pushinteger(L, a.playingClip(argInt(L, 1)));
+    return 1;
 }
 int fScene(lua_State* L, ControllerApi& a) {
     a.scene(argInt(L, 1));
@@ -248,7 +279,9 @@ int fGridNote(lua_State* L, ControllerApi& a) {
 }
 int fGridPress(lua_State* L, ControllerApi& a) {
     int c = 0, r = 0;
-    if (padArgs(L, a.gridLayout(), c, r)) a.padPress(c, r);
+    // The velocity, 3rd and optional (the Maschine's Fixed Vel): 100 when not given.
+    const int velocity = lua_isnoneornil(L, 3) ? 100 : std::clamp(argInt(L, 3), 1, 127);
+    if (padArgs(L, a.gridLayout(), c, r)) a.padPress(c, r, velocity);
     return 0;
 }
 int fGridRelease(lua_State* L, ControllerApi& a) {
@@ -272,7 +305,7 @@ int fGridRgb(lua_State* L, ControllerApi& a) {
     GridMessage m;
     for (const int b : g.rgb) switch (b) {
         case GridLayout::kRgbNote: m.push_back(uint8_t(g.noteOf(c, r))); break;
-        case GridLayout::kRgbIndex: m.push_back(uint8_t(r * g.cols + c)); break;
+        case GridLayout::kRgbIndex: m.push_back(uint8_t(g.indexOf(c, r))); break;
         case GridLayout::kRgbRed: m.push_back(scale((rgb >> 16) & 0xFF)); break;
         case GridLayout::kRgbGreen: m.push_back(scale((rgb >> 8) & 0xFF)); break;
         case GridLayout::kRgbBlue: m.push_back(scale(rgb & 0xFF)); break;
@@ -304,6 +337,110 @@ int fSolo(lua_State* L, ControllerApi& a) {
 int fSetSolo(lua_State* L, ControllerApi& a) {
     a.setSolo(argInt(L, 1), lua_toboolean(L, 2));
     return 0;
+}
+
+// the window in front, the grid's frame on it, the Mixer's bank, the knobs' page.
+int fWindow(lua_State* L, ControllerApi& a) {
+    const std::string s = a.window();
+    lua_pushlstring(L, s.data(), s.size());
+    return 1;
+}
+int fRole(lua_State* L, ControllerApi& a) {
+    const std::string s = a.role();
+    lua_pushlstring(L, s.data(), s.size());
+    return 1;
+}
+template <int I>
+int fFrame(lua_State* L, ControllerApi& a) {
+    lua_pushinteger(L, a.frame()[I]);
+    return 1;
+}
+int fFrameCanMove(lua_State* L, ControllerApi& a) {
+    lua_pushboolean(L, a.frameCanMove(argInt(L, 1), argInt(L, 2)));
+    return 1;
+}
+int fFrameMove(lua_State* L, ControllerApi& a) {
+    a.moveFrame(argInt(L, 1), argInt(L, 2));
+    return 0;
+}
+int fFramePlace(lua_State* L, ControllerApi& a) {
+    a.placeFrame(argInt(L, 1), argInt(L, 2));
+    return 0;
+}
+int fGridHold(lua_State* L, ControllerApi& a) {  // stym.grid.hold("delete", true)
+    lua_pushboolean(L, a.hold(luaL_checkstring(L, 1), lua_toboolean(L, 2) != 0));
+    return 1;
+}
+int fTrackColor(lua_State* L, ControllerApi& a) {
+    lua_pushinteger(L, a.trackColor(argInt(L, 1)));
+    return 1;
+}
+int fNotePlaying(lua_State* L, ControllerApi& a) {
+    lua_pushinteger(L, a.notePlaying());
+    return 1;
+}
+int fTempo(lua_State* L, ControllerApi& a) {
+    lua_pushnumber(L, a.tempo());
+    return 1;
+}
+int fSetTempo(lua_State* L, ControllerApi& a) {
+    const double bpm = luaL_checknumber(L, 1);
+    if (std::isfinite(bpm)) a.setTempo(bpm);
+    return 0;
+}
+int fKeyScale(lua_State* L, ControllerApi& a) {
+    const auto [scale, root] = a.keyScale();
+    lua_pushinteger(L, scale);
+    lua_pushinteger(L, root);
+    return 2;
+}
+int fSetKeyScale(lua_State* L, ControllerApi& a) {
+    a.setKeyScale(argInt(L, 1), argInt(L, 2));
+    return 0;
+}
+int fCanUndo(lua_State* L, ControllerApi& a) {
+    lua_pushboolean(L, a.canUndo());
+    return 1;
+}
+int fCanRedo(lua_State* L, ControllerApi& a) {
+    lua_pushboolean(L, a.canRedo());
+    return 1;
+}
+int fMixerBank(lua_State* L, ControllerApi& a) {
+    lua_pushinteger(L, a.mixerBank());
+    return 1;
+}
+int fMixerWidth(lua_State* L, ControllerApi& a) {
+    lua_pushinteger(L, a.mixerWidth());
+    return 1;
+}
+int fSetMixerBank(lua_State* L, ControllerApi& a) {
+    a.setMixerBank(argInt(L, 1));
+    return 0;
+}
+int fKnobPage(lua_State* L, ControllerApi& a) {
+    lua_pushinteger(L, a.knobPage());
+    return 1;
+}
+int fSetKnobPage(lua_State* L, ControllerApi& a) {
+    a.setKnobPage(argInt(L, 1));
+    return 0;
+}
+int fKnobPages(lua_State* L, ControllerApi& a) {
+    lua_pushinteger(L, a.knobPages());
+    return 1;
+}
+int fKnobName(lua_State* L, ControllerApi& a) {
+    const std::string s = a.knobPageName(lua_isnoneornil(L, 1) ? a.knobPage() : argInt(L, 1));
+    lua_pushlstring(L, s.data(), s.size());
+    return 1;
+}
+
+int fParam(lua_State* L, ControllerApi& a) {
+    const auto [name, value] = a.param(argString(L, 1));
+    lua_pushlstring(L, name.data(), name.size());
+    lua_pushlstring(L, value.data(), value.size());
+    return 2;
 }
 
 void table(lua_State* L, const luaL_Reg* fns) {
@@ -365,8 +502,27 @@ const char* lightName(GridLight l) {
     case GridLight::Playing: return "playing";
     case GridLight::Queued: return "queued";
     case GridLight::Stopping: return "stopping";
+    case GridLight::Recording: return "recording";
+    case GridLight::RecQueued: return "recqueued";
+    case GridLight::Held: return "held";
     default: return "off";
     }
+}
+
+// stym.grid.light(state, color, blink, pulse, button): the light's velocity, channel and RGB (0xRRGGBB) from
+// the controller's own table, as the JSON lights it.
+int fGridLight(lua_State* L, ControllerApi& a) {
+    const std::string name = argString(L, 1);
+    GridLight l = GridLight::Off;
+    for (const GridLight k : {GridLight::Clip, GridLight::Playing, GridLight::Queued, GridLight::Stopping,
+                              GridLight::Recording, GridLight::RecQueued, GridLight::Held})
+        if (name == lightName(k)) l = k;
+    const GridColor c = gridLightColor(a.gridLayout(), l, argInt(L, 2), lua_toboolean(L, 3) != 0,
+                                       std::clamp(argInt(L, 4), 0, kGridPulses - 1), lua_toboolean(L, 5) != 0);
+    lua_pushinteger(L, c.velocity);
+    lua_pushinteger(L, c.channel);
+    lua_pushinteger(L, lua_Integer(c.rgb));
+    return 3;
 }
 
 }  // namespace
@@ -411,33 +567,57 @@ ControllerScript::ControllerScript(ControllerApi& api) : api_(api) {
         lua_setglobal(L_, "setmetatable");
         const luaL_Reg top[] = {{"send", bind<fSend>},
                                 {"send_sysex", bind<fSend>},
+                                {"keyboard", bind<fKeyboard>},
                                 {"get", bind<fGet>},
                                 {"set", bind<fSet>},
+                                {"param", bind<fParam>},
                                 {"press", bind<fPress>},
                                 {"log", bind<fLog>},
                                 {"time", bind<fTime>},
                                 {"store", bind<fStore>},
                                 {"load", bind<fLoad>},
                                 {"track_rgb", bind<fTrackRgb>},
+                                {"window", bind<fWindow>},
+                                {"role", bind<fRole>},
+                                {"can_undo", bind<fCanUndo>},
+                                {"can_redo", bind<fCanRedo>},
                                 {nullptr, nullptr}};
+        const luaL_Reg frame[] = {{"col", bind<fFrame<0>>},   {"row", bind<fFrame<1>>},
+                                  {"cols", bind<fFrame<2>>},  {"rows", bind<fFrame<3>>},
+                                  {"can_move", bind<fFrameCanMove>}, {"move", bind<fFrameMove>},
+                                  {"place", bind<fFramePlace>},
+                                  {nullptr, nullptr}};
+        const luaL_Reg knobs[] = {{"page", bind<fKnobPage>}, {"set_page", bind<fSetKnobPage>},
+                                  {"pages", bind<fKnobPages>}, {"name", bind<fKnobName>},
+                                  {nullptr, nullptr}};
         const luaL_Reg transport[] = {{"play", bind<fPlay>},         {"stop", bind<fStop>},
                                       {"record", bind<fRecord>},     {"playing", bind<fPlaying>},
                                       {"recording", bind<fRecording>}, {"position", bind<fPosition>},
+                                      {"tempo", bind<fTempo>},       {"set_tempo", bind<fSetTempo>},
+                                      {"metronome", bind<fMetronome>},
                                       {nullptr, nullptr}};
         const luaL_Reg song[] = {{"pattern", bind<fPattern>}, {"set_pattern", bind<fSetPattern>},
                                  {"track", bind<fTrack>},     {"set_track", bind<fSetTrack>},
-                                 {"tracks", bind<fTracks>},   {nullptr, nullptr}};
+                                 {"tracks", bind<fTracks>},   {"pattern_name", bind<fPatternName>},
+                                 {"pattern_used", bind<fPatternUsed>},
+                                 {"track_name", bind<fTrackName>}, {"track_used", bind<fTrackUsed>}, {"track_color", bind<fTrackColor>},
+                                 {"note_playing", bind<fNotePlaying>}, {"scale", bind<fKeyScale>},
+                                 {"set_scale", bind<fSetKeyScale>}, {nullptr, nullptr}};
         const luaL_Reg session[] = {{"launch", bind<fLaunch>}, {"stop", bind<fStopTrack>}, {"scene", bind<fScene>},
+                                    {"clip", bind<fClip>},
                                     {"state", bind<fState>},   {"bank", bind<fBank>},      {"set_bank", bind<fSetBank>},
                                     {"rows", bind<fRows>},     {"cols", bind<fCols>},      {nullptr, nullptr}};
         const luaL_Reg grid[] = {{"rows", bind<fGridRows>},   {"cols", bind<fGridCols>},
                                  {"note", bind<fGridNote>},   {"press", bind<fGridPress>},
                                  {"release", bind<fGridRelease>}, {"rgb", bind<fGridRgb>},
-                                 {"refresh", bind<fGridRefresh>},
+                                 {"refresh", bind<fGridRefresh>}, {"light", bind<fGridLight>},
+                                 {"hold", bind<fGridHold>},
                                  {nullptr, nullptr}};
         const luaL_Reg mixer[] = {{"volume", bind<fVolume>}, {"set_volume", bind<fSetVolume>},
                                   {"mute", bind<fMute>},     {"set_mute", bind<fSetMute>},
                                   {"solo", bind<fSolo>},     {"set_solo", bind<fSetSolo>},
+                                  {"bank", bind<fMixerBank>}, {"set_bank", bind<fSetMixerBank>},
+                                  {"width", bind<fMixerWidth>},
                                   {nullptr, nullptr}};
         table(L_, top);
         table(L_, transport);
@@ -450,6 +630,10 @@ ControllerScript::ControllerScript(ControllerApi& api) : api_(api) {
         lua_setfield(L_, -2, "grid");
         table(L_, mixer);
         lua_setfield(L_, -2, "mixer");
+        table(L_, frame);
+        lua_setfield(L_, -2, "frame");
+        table(L_, knobs);
+        lua_setfield(L_, -2, "knobs");
         lua_setglobal(L_, "stym");
         // print writes to the controller's log.
         lua_pushcfunction(L_, bind<fLog>);
@@ -516,6 +700,18 @@ void ControllerScript::exit() { call("exit", 0); }
 void ControllerScript::onTick() { call("on_tick", 0); }
 void ControllerScript::onState() { call("on_state", 0); }
 
+void ControllerScript::onParam(const std::string& name, const std::string& value) {
+    if (failed_ || !L_ || !has("on_param")) return;
+    try {
+        lua_pushlstring(L_, name.data(), name.size());
+        lua_pushlstring(L_, value.data(), value.size());
+    } catch (...) {
+        lua_settop(L_, 0);
+        return;
+    }
+    call("on_param", 2);
+}
+
 bool ControllerScript::onMidi(const std::vector<uint8_t>& m) {
     if (failed_ || !L_ || m.empty() || !has("on_midi")) return false;
     try {
@@ -555,10 +751,14 @@ bool ControllerScript::onMidi(const std::vector<uint8_t>& m) {
     return call("on_midi", 1, &handled) && handled;
 }
 
-bool ControllerScript::onLights(const GridLights& lights, const GridTints& tints, int rows, int cols, bool blinkOn) {
+bool ControllerScript::onLights(const GridLights& lights, const GridTints& tints, int rows, int cols, bool blinkOn,
+                                int pulse) {
     if (failed_ || !L_ || !has("on_lights")) return false;
+    const GridLayout g = api_.gridLayout();
     try {
-        lua_createtable(L_, int(lights.size()), 3);
+        lua_createtable(L_, int(lights.size()), 4);
+        lua_pushinteger(L_, pulse);
+        lua_setfield(L_, -2, "pulse");
         lua_pushinteger(L_, rows);
         lua_setfield(L_, -2, "rows");
         lua_pushinteger(L_, cols);
@@ -566,11 +766,20 @@ bool ControllerScript::onLights(const GridLights& lights, const GridTints& tints
         lua_pushboolean(L_, blinkOn);
         lua_setfield(L_, -2, "blink");
         for (size_t i = 0; i < lights.size(); ++i) {
-            lua_createtable(L_, 0, 2);
+            lua_createtable(L_, 0, 5);
             lua_pushstring(L_, lightName(lights[i]));
             lua_setfield(L_, -2, "state");
-            lua_pushinteger(L_, i < tints.size() ? tints[i] : 0);
+            const int tint = i < tints.size() ? tints[i] : 0;
+            lua_pushinteger(L_, tint);
             lua_setfield(L_, -2, "color");
+            // The JSON's colour of the light, for a script that only sends it its own way.
+            const GridColor c = gridLightColor(g, lights[i], tint, blinkOn, pulse);
+            lua_pushinteger(L_, c.velocity);
+            lua_setfield(L_, -2, "velocity");
+            lua_pushinteger(L_, c.channel);
+            lua_setfield(L_, -2, "channel");
+            lua_pushinteger(L_, lua_Integer(c.rgb));
+            lua_setfield(L_, -2, "rgb");
             lua_rawseti(L_, -2, lua_Integer(i + 1));
         }
     } catch (...) {

@@ -54,6 +54,8 @@ struct SndhFile;
 
 namespace stym::plugin {
 
+struct YmTune;  // plugincore/YmTune.h
+
 // Frames of a tune, at most (10 minutes at 50 Hz) and by default for an SNDH without a length (3 minutes).
 inline constexpr uint32_t kRegisterImportMaxSeconds = 600;
 inline constexpr uint32_t kSndhImportDefaultSeconds = 180;
@@ -93,6 +95,7 @@ struct TimerEffect {
 struct RegisterTune {
     std::string title, author;
     std::string year, ripper, converter;  // an SNDH's or SC68's other headers
+    std::string artist;  // an SC68's SCAN when it is not the composer
     uint32_t rate = 50;            // frames per second
     double rateHz = 0;             // the same to the hundredth where it is not whole (Arkos Tracker); 0: rate
     double clockHz = 2'000'000;    // chip clock of the file: an Atari's periods kept, another clock's brought to the
@@ -225,6 +228,12 @@ void findRegisterLoop(RegisterTune& t);
 // Ticks to capture for an SNDH subsong: its length tag, otherwise kSndhImportDefaultSeconds; at most
 // kRegisterImportMaxSeconds.
 uint32_t sndhImportFrames(const ymio::SndhFile& f, int subsong);
+// The length of a subsong whose tags give none (Indus, 18/12/2026 13:27, « calculer la durée réelle du morceau
+// à l'export et l'afficher dans l'infobulle »): its routine played as the import plays it (registerTune) until its
+// loop is found, up to kRegisterImportMaxSeconds; the first pass (intro and one loop) stored in the tune
+// (YmTune::measured) and returned. 0: no loop found (stored too, not measured again), cancelled (not stored), or a
+// tune whose length is known already (returned as is). Slow (seconds): a worker thread, or an export.
+uint32_t measureTuneLength(const YmTune& tune, int subsong, const std::atomic<bool>* cancel = nullptr);
 
 // Grid of the patterns: steps of `framesPerStep` frames (the Speed of the Ticks timing, 1 to kGridMaxFrames), the first
 // one at frame `offset` (negative: the tune starts within the first step), `stepsPerPattern` steps per pattern.

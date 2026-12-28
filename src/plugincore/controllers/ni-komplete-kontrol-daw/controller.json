@@ -1,0 +1,100 @@
+{
+  "format": 1,
+  "id": "ni-komplete-kontrol-daw",
+  "name": "Komplete Kontrol S MK2 / MK3, A, M (DAW mode)",
+  "status": { "level": "pending", "by": "Indus", "note": "Kontrol S49 MK2; NI's Host Integration must run" },
+  "vendor": "Native Instruments",
+  "script": "controller.lua",
+  "ports": {
+    "in": [
+      "Komplete Kontrol DAW - 1",
+      "KONTROL S49 MK3 DAW",
+      "KONTROL S61 MK3 DAW",
+      "KONTROL S88 MK3 DAW",
+      "MIDIIN2 (KONTROL S49 MK3)",
+      "MIDIIN2 (KONTROL S61 MK3)",
+      "MIDIIN2 (KONTROL S88 MK3)",
+      "Komplete Kontrol A DAW",
+      "Komplete Kontrol M DAW"
+    ],
+    "out": [
+      "Komplete Kontrol DAW - 1",
+      "KONTROL S49 MK3 DAW",
+      "KONTROL S61 MK3 DAW",
+      "KONTROL S88 MK3 DAW",
+      "MIDIIN2 (KONTROL S49 MK3)",
+      "MIDIIN2 (KONTROL S61 MK3)",
+      "MIDIIN2 (KONTROL S88 MK3)",
+      "Komplete Kontrol A DAW",
+      "Komplete Kontrol M DAW"
+    ]
+  },
+  "init": [
+    "BF 01 03"
+  ],
+  "exit": [
+    "BF 02 01"
+  ],
+  "map": [
+    {
+      "key": "CC16",
+      "id": "cmd:playStop",
+      "channel": 16
+    },
+    {
+      "key": "CC18",
+      "id": "cmd:record",
+      "channel": 16
+    },
+    {
+      "key": "CC19",
+      "id": "cmd:countIn",
+      "channel": 16
+    },
+    {
+      "key": "CC20",
+      "id": "cmd:stop",
+      "channel": 16
+    },
+    {
+      "key": "CC22",
+      "id": "cmd:loop",
+      "channel": 16
+    },
+    {
+      "key": "CC23",
+      "id": "cmd:metronome",
+      "channel": 16
+    },
+    {
+      "key": "CC24",
+      "id": "cmd:tapTempo",
+      "channel": 16
+    },
+    {
+      "key": "CC32",
+      "id": "cmd:undo",
+      "channel": 16
+    },
+    {
+      "key": "CC33",
+      "id": "cmd:redo",
+      "channel": 16
+    },
+    {
+      "key": "CC34",
+      "id": "cmd:quantize",
+      "channel": 16
+    },
+    {
+      "key": "CC96",
+      "id": "cmd:wheelPush",
+      "channel": 16
+    },
+    {
+      "key": "CC97",
+      "id": "cmd:instruments",
+      "channel": 16
+    }
+  ]
+}

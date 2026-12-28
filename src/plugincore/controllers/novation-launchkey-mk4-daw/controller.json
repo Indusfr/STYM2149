@@ -1,0 +1,190 @@
+{
+  "format": 1,
+  "id": "novation-launchkey-mk4-daw",
+  "name": "Launchkey MK4 (DAW mode)",
+  "status": { "level": "pending", "by": "Indus", "note": "Launchkey 49 MK4" },
+  "vendor": "Novation",
+  "script": "controller.lua",
+  "screen": true,
+  "ports": {
+    "in": [
+      "Launchkey MK4 DAW",
+      "Launchkey 25 MK4 DAW",
+      "Launchkey 37 MK4 DAW",
+      "Launchkey 49 MK4 DAW",
+      "Launchkey 61 MK4 DAW",
+      "Launchkey 88 MK4 DAW",
+      "MIDIIN2 (Launchkey"
+    ],
+    "out": [
+      "Launchkey MK4 DAW",
+      "Launchkey 25 MK4 DAW",
+      "Launchkey 37 MK4 DAW",
+      "Launchkey 49 MK4 DAW",
+      "Launchkey 61 MK4 DAW",
+      "Launchkey 88 MK4 DAW",
+      "MIDIIN2 (Launchkey"
+    ]
+  },
+  "init": [
+    "9F 0C 7F",
+    "B6 1D 02"
+  ],
+  "exit": [
+    "B6 54 00",
+    "9F 0C 00"
+  ],
+  "map": [
+    {
+      "key": "CC106",
+      "id": "cmd:sessionUp"
+    },
+    {
+      "key": "CC107",
+      "id": "cmd:sessionDown"
+    },
+    {
+      "key": "CC103",
+      "id": "cmd:prevTrack"
+    },
+    {
+      "key": "CC102",
+      "id": "cmd:nextTrack"
+    },
+    {
+      "key": "CC115",
+      "id": "cmd:playStop"
+    },
+    {
+      "key": "CC116",
+      "id": "cmd:stop"
+    },
+    {
+      "key": "CC117",
+      "id": "cmd:record"
+    },
+    {
+      "key": "CC118",
+      "id": "cmd:loop"
+    },
+    {
+      "key": "CC74",
+      "id": "cmd:capture"
+    },
+    {
+      "key": "CC75",
+      "id": "cmd:quantize"
+    },
+    {
+      "key": "CC76",
+      "id": "cmd:metronome"
+    },
+    {
+      "key": "CC77",
+      "id": "cmd:undo"
+    },
+    {
+      "key": "CC5",
+      "id": "mixFad@0",
+      "range": true
+    },
+    {
+      "key": "CC6",
+      "id": "mixFad@1",
+      "range": true
+    },
+    {
+      "key": "CC7",
+      "id": "mixFad@2",
+      "range": true
+    },
+    {
+      "key": "CC8",
+      "id": "mixFad@3",
+      "range": true
+    },
+    {
+      "key": "CC9",
+      "id": "mixFad@4",
+      "range": true
+    },
+    {
+      "key": "CC10",
+      "id": "mixFad@5",
+      "range": true
+    },
+    {
+      "key": "CC11",
+      "id": "mixFad@6",
+      "range": true
+    },
+    {
+      "key": "CC12",
+      "id": "mixFad@7",
+      "range": true
+    },
+    {
+      "key": "CC13",
+      "id": "mixMaster",
+      "range": true
+    }
+  ],
+  "grid": {
+    "rows": 2,
+    "cols": 8,
+    "channel": 1,
+    "notes": [
+      [
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103
+      ],
+      [
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119
+      ]
+    ],
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 3,
+    "buttons": {
+      "scenes": [
+        "CC104"
+      ]
+    }
+  }
+}

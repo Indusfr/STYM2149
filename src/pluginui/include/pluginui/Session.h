@@ -32,6 +32,17 @@
 
 namespace stym::pluginui {
 
+// A pattern beside the current one while a Song plays (SeqWindow::songSides): pattern -1 for a Rest or
+// a Note-off of that length.
+struct SongSide {
+    int pat = -1, steps = 0;
+    int written = -1;  // its first step on the curves' time line, -1 unknown
+};
+struct SongSides {
+    int prev = -1, next = -1;
+    std::vector<SongSide> before, after;
+};
+
 // Modulation table of a track (orn* fields of the prototype's patch), STYM2149 instrument sequences played with it
 // and LFO, kept by an undo step of the track. Each field is a copy of the ymengine::TrackPatch
 // field of the same name (ornament* for the first seven), whose meaning and range Params.h gives.
@@ -176,9 +187,11 @@ struct UndoEntry {
     int index = 0;                    // pattern (Pattern), track (Track), kept sample (Dma, -1: none), Digidrum
                                       // slot (Digi), number of replaced patterns (Import) or resolution (Grid)
     ymseq::Pattern pattern;           // Pattern
+    bool existed = true;              // Pattern: whether it existed (a new or duplicated one undone goes)
     // Pattern: the Session cells of pattern `index` whose « Play the curves » is off, by track (R2: a cell
     // cleared, copied or pasted takes its rule along, and Undo brings it back with its notes).
     std::bitset<ymseq::kTracks> noCurves;
+    std::map<int, std::string> names;  // Pattern: the names of its clips, by track
     ymseq::Song song;                 // Import: the current Song
     std::vector<ymseq::Song> songs;   // Song, Grid: every Song, `current` the one played and edited;
                                       // Import: every Song, `songAt` the one played
@@ -209,6 +222,7 @@ struct UndoEntry {
     std::bitset<ymseq::kPatterns> used;    // Import: created patterns
     std::array<int, ymseq::kTracks> lengths{};  // Grid, Import: own lengths of the tracks (TrackSeq::length)
     std::array<uint8_t, plugin::kTracks> trackColors{};  // Import: the colours of the tracks
+    std::array<std::string, plugin::kTracks> trackNames{};  // Import: the names of the tracks
     int current = 0;                       // Import: current pattern; Song, Grid: current Song
     // Import XM: instruments and DMA slots 0 to slots-1, sequencer rate (timing, speed).
     bool xm = false;
@@ -261,7 +275,7 @@ struct UndoEntry {
     bool operator==(const UndoEntry& o) const {
         if (kind != o.kind || index != o.index) return false;
         switch (kind) {
-        case Kind::Pattern: return pattern.sameContent(o.pattern) && noCurves == o.noCurves;
+        case Kind::Pattern: return pattern.sameContent(o.pattern) && noCurves == o.noCurves && names == o.names;
         case Kind::Song: return songs == o.songs && current == o.current;
         case Kind::Mix: return params == o.params;
         case Kind::Kit: return kit == o.kit;

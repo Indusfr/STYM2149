@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <string_view>
 
 #include <lame.h>
 
@@ -53,7 +54,8 @@ Mp3Writer::Mp3Writer(ByteSink& sink, uint32_t rate, int kbps, const AudioTags& t
     // The ID3v2 tag is written here, before the first frame, so that the Info tag's place is known.
     lame_set_write_id3tag_automatic(gf, 0);
     const std::string title = tagText(tags.title), artist = tagText(tags.artist), genre = tagText(tags.genre);
-    const bool id3 = !title.empty() || !artist.empty() || !genre.empty();
+    const auto gains = replayGainFields(tags);  // TXXX frames, Latin-1
+    const bool id3 = !title.empty() || !artist.empty() || !genre.empty() || !gains.empty();
     if (id3) {
         id3tag_init(gf);
         id3tag_add_v2(gf);
@@ -62,6 +64,7 @@ Mp3Writer::Mp3Writer(ByteSink& sink, uint32_t rate, int kbps, const AudioTags& t
         if (!artist.empty()) id3tag_set_artist(gf, artist.c_str());
         // TCON: the text as typed; one of ID3v1's genres by its name or number is written as LAME names it.
         if (!genre.empty()) id3tag_set_genre(gf, genre.c_str());
+        for (const auto& [key, value] : gains) id3tag_set_fieldvalue(gf, ("TXXX=" + key + "=" + value).c_str());
     }
     if (lame_init_params(gf) < 0) {
         lame_close(gf);
@@ -71,7 +74,17 @@ Mp3Writer::Mp3Writer(ByteSink& sink, uint32_t rate, int kbps, const AudioTags& t
     if (id3) {
         const size_t need = lame_get_id3v2_tag(gf, nullptr, 0);
         std::vector<uint8_t> tag(need);
-        if (need > 0 && lame_get_id3v2_tag(gf, tag.data(), tag.size()) == need) sink_.write(tag);
+        if (need > 0 && lame_get_id3v2_tag(gf, tag.data(), tag.size()) == need) {
+            // The track's values, after "KEY\0" in their TXXX frames.
+            const uint64_t base = sink_.position();
+            auto find = [&](std::string_view key) -> uint64_t {
+                const auto it = std::search(tag.begin(), tag.end(), key.begin(), key.end());
+                const size_t at = size_t(it - tag.begin()) + key.size();
+                return it == tag.end() || at >= tag.size() || tag[at] != 0 ? 0 : base + at + 1;
+            };
+            if (tags.trackGain) slots_ = {find(kTrackGainKey), find(kTrackPeakKey)};
+            sink_.write(tag);
+        }
     }
     audioStart_ = sink_.position();
     l_.resize(kChunk);

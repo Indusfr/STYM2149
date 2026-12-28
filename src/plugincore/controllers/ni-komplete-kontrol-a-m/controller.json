@@ -1,0 +1,71 @@
+{
+  "format": 1,
+  "id": "ni-komplete-kontrol-a-m",
+  "name": "Komplete Kontrol A and M (MIDI mode)",
+  "status": {
+    "level": "documentation",
+    "note": "Controller Editor template STYM2149"
+  },
+  "vendor": "Native Instruments",
+  "script": "controller.lua",
+  "ports": {
+    "in": [
+      "Komplete Kontrol A",
+      "Komplete Kontrol M32"
+    ],
+    "out": [
+      "Komplete Kontrol A",
+      "Komplete Kontrol M32"
+    ]
+  },
+  "map": [
+    {
+      "key": "CC14",
+      "id": "knob@0",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC15",
+      "id": "knob@1",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC16",
+      "id": "knob@2",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC17",
+      "id": "knob@3",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC18",
+      "id": "knob@4",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC19",
+      "id": "knob@5",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC20",
+      "id": "knob@6",
+      "range": true,
+      "channel": 1
+    },
+    {
+      "key": "CC21",
+      "id": "knob@7",
+      "range": true,
+      "channel": 1
+    }
+  ]
+}

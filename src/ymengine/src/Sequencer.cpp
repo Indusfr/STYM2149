@@ -8,6 +8,7 @@
 // track arpeggios) are in host samples, as in the prototype; what they trigger is dated at the cycle of the sample
 // (at()). Deliberate deviations.
 #include <bit>
+#include <bitset>
 #include <cmath>
 #include <limits>
 #include <numeric>
@@ -516,6 +517,15 @@ void Impl::seqStart(uint64_t c, int from, int fromStep, bool resume) noexcept {
     // Played from a Song entry (the Song window, the YM Player): the Session view's clips give way to the Song
     // (Indus, 18/11/2026 04:44).
     if (from >= 0 && seq.session) sessionOff();
+    // A Session whose clips were all stopped (Stop All) and none waits: Play goes back to the arrangement, the Song or
+    // the pattern (Indus, 10/12/2026 03:01, « Quand on a fait un Stop All dans Session, Song ne fonctionne
+    // plus »; the Song stayed off until the Arrangement button).
+    if (seq.session) {
+        bool any = false;
+        for (int t = 0; t < kTracks && !any; ++t)
+            any = seq.clip[size_t(t)] >= 0 || seq.clipNext[size_t(t)] >= 0;
+        if (!any) sessionOff();
+    }
     const bool song = songActive();
     if (song) {
         songLoopReset();
@@ -584,6 +594,7 @@ void Impl::seqStart(uint64_t c, int from, int fromStep, bool resume) noexcept {
         resumeRep = std::clamp<int>(seq.resumeRep, 0, std::max<int>(1, seqData->song[size_t(seq.songPos)].repeats) - 1);
     }
     digiCmd = filledDigiCmd();  // and from the Digidrum channel of the settings, on every machine
+    digiHxxRow = {};
     // and from the STE bass and treble of the settings, gliding if a command had changed them
     for (int k = 0; k < kMaxChips; ++k)  // of each machine
         if (toneBass[size_t(k)] != setBass[size_t(k)] || toneTreble[size_t(k)] != setTreble[size_t(k)])
@@ -622,8 +633,10 @@ void Impl::seqHalt(uint64_t c, bool logged) noexcept {
     if (songActive()) {  // where Play takes the Song up; the end of a Song without loop: its start
         seq.resumeOk = true;
         seq.resumePos = seq.songPos;
-        seq.resumeRep = seq.songRep;
-        seq.resumeStep = seq.stepAbs < 0 ? 0 : seq.resumeHeld ? seq.step + 1 : seq.step;  // R33
+        // Play starts again at the start of the pattern of the stopped entry; Pause keeps the exact step
+        // (Indus 13/12/2026, in place of the step that kept). A Locate sets its own step after this.
+        seq.resumeRep = 0;
+        seq.resumeStep = 0;
         // The pass of a jump's section the entry plays: loopCount already counts a jump queued at its start.
         songResumeLoop(seq.songPos, seq.songPass);
     }
@@ -717,7 +730,9 @@ void Impl::sessionLaunch(int track, int pattern, uint64_t c, bool flip) noexcept
     pattern = std::clamp(pattern, -1, kSeqPatterns - 1);
     if (!seq.session) {
         seq.session = true;
-        const int cur = seq.pattern < kSeqPatterns ? seq.pattern : -1;
+        // The tracks go on with the pattern playing; stopped, only the clip launched plays (Indus, 21/12/2026 08:39,
+        // « quand rien n'est joué et qu'on clique sur un clip, cela ne devrait être que le clip qui est joué »).
+        const int cur = seq.on && seq.pattern < kSeqPatterns ? seq.pattern : -1;
         for (int t = 0; t < kTracks; ++t) {
             seq.clip[size_t(t)] = int16_t(cur);
             seq.clipNext[size_t(t)] = SeqState::kNoClip;
@@ -754,12 +769,14 @@ int64_t Impl::sessionEntryFrom(int t) const noexcept {
     return seq.stepAbs - modPos(seq.stepAbs, cycle);
 }
 
-// Session view: the clips launched for this moment (clipNext) start on their tracks at cycle c.
-void Impl::sessionApply(uint64_t c) noexcept {
+// Session view: the clips launched for this moment (clipNext) start on their tracks at cycle c. legatoOnly:
+// only the clips that take over a clip playing, at its position.
+void Impl::sessionApply(uint64_t c, bool legatoOnly) noexcept {
     const bool legato = seqData && seqData->sessionLegato;
     for (int t = 0; t < kTracks; ++t) {
         const int16_t n = seq.clipNext[size_t(t)];
         if (n == SeqState::kNoClip) continue;
+        if (legatoOnly && (n < 0 || seq.clip[size_t(t)] < 0)) continue;
         seq.clipNext[size_t(t)] = SeqState::kNoClip;
         const bool flip = seq.clipNextFlip >> t & 1;
         seq.clipNextFlip &= ~(uint64_t(1) << t);
@@ -790,7 +807,11 @@ void Impl::sessionStep(uint64_t c, bool wrap) noexcept {
         const int beat = std::max(1, int(jsRound(stepsPerBeat() * 4 / den)));
         at = q == SeqLaunchQuant::Step || modPos(seq.stepAbs, q == SeqLaunchQuant::Bar ? int64_t(num) * beat : beat) == 0;
     }
+    // Legato with the Pattern quantization (Indus, 10/12/2026 02:15): at the wrap the clip replaced is at its
+    // step 0, so Legato would change nothing: a clip taking over a clip playing switches at the next step, at its
+    // position; a stop, or a clip on a silent track, still waits for the wrap.
     if (at) sessionApply(c);
+    else if (q == SeqLaunchQuant::Pattern && seqData && seqData->sessionLegato) sessionApply(c, true);
     if (!seqData) return;
     for (int t = 0; t < kTracks; ++t) {
         const int p = seq.clip[size_t(t)];
@@ -970,6 +991,64 @@ int Impl::songTempoAt(int entry, int step) const noexcept {
     return 0;
 }
 
+// Speed (Ticks) in effect at `entry` after its rows up to `step`, as the first pass of the Song reaches it: the last
+// Sxx met (on the tracks played, the entry's variations included, the last track winning), in the entry then in the
+// entries before it, back to an entry with its own TK (its TK); none: the song's speed. A jump back or the loop of
+// the Song takes it up, so that the Sxx of an outro no longer slow down the restart point (Indus, 17/12/2026,
+// Frost Moon looped from Start kept the S0C of its last entry).
+int Impl::songSpeedAt(int entry, int step) const noexcept {
+    const auto& song = seqData->song;
+    const int max = trackCount();
+    // The tracks at the Song's step only: one with its own length, phase or division plays another of its steps
+    // there, which the Replay BIN cannot follow either (review).
+    std::array<bool, kTracks> counted{};
+    for (int i = 0; i < max; ++i) {
+        int dp = 1, dq = 1;
+        const TrackParams& tr = tracks[size_t(i)];
+        counted[size_t(i)] = tr.mix.enabled && tr.seq.length <= 0 && tr.seq.phase == 0 && !trackDiv(i, dp, dq);
+    }
+    // A lane read whole without an Sxx is not read again (review, O2): a long Song walks back over the same
+    // patterns, on the audio thread, at the instant of its loop.
+    std::bitset<size_t(kSeqPatterns) * kTracks> bare;
+    for (int j = std::min(entry, int(song.size()) - 1); j >= 0; --j, step = kSeqSteps - 1) {
+        const SeqSongEntry& e = song[size_t(j)];
+        if (e.kind == SeqSongKind::Loop) continue;
+        if (const int pat = songEntryPattern(j); pat >= 0 && pat < kSeqPatterns) {
+            const int last = std::min({step, patternSteps(pat) - 1, kSeqSteps - 1});
+            const bool whole = last == std::min(patternSteps(pat), kSeqSteps) - 1;
+            // The last row with an Sxx, the last track winning on it, as seqSpeedCmd reads them.
+            int bestStep = -1, best = 0;
+            for (int i = max - 1; i >= 0; --i) {
+                if (!counted[size_t(i)]) continue;
+                int tp = pat;
+                for (const auto& [t, v] : e.tracks)
+                    if (t == i) {
+                        tp = v;
+                        break;
+                    }
+                if (tp < 0) continue;
+                tp = std::min(tp, kSeqPatterns - 1);
+                const size_t key = size_t(tp) * kTracks + size_t(i);
+                if (bare[key]) continue;
+                const auto& l = seqData->patterns[size_t(tp)].lanes[size_t(i)];
+                if (!l) continue;
+                int s = last;
+                for (; s > bestStep; --s)
+                    if (seqCmdParam(l->cmdAt(SeqCmd::Speed, s)) > 0) break;
+                if (s > bestStep) {
+                    bestStep = s;
+                    best = seqCmdParam(l->cmdAt(SeqCmd::Speed, s));
+                } else if (whole && bestStep < 0) {
+                    bare.set(key);
+                }
+            }
+            if (bestStep >= 0) return std::min(best, kSpeedMax);
+        }
+        if (e.speed > 0) return std::min<int>(e.speed, kSpeedMax);
+    }
+    return std::clamp<int>(global.speed, 1, kSpeedMax);
+}
+
 // Pattern played outside the Song when the Song stopped on a Rest or NoteOff entry: that of its first Pattern
 // entry, otherwise the first one.
 int Impl::restFallback() const noexcept {
@@ -1106,6 +1185,7 @@ bool Impl::songOnPattern(uint64_t c) noexcept {
         }
     if (seqData->song[size_t(seq.songPos)].kind == SeqSongKind::NoteOff) songNoteOff(c);
     if (seq.songBack && seq.songQueued >= 0) seq.cmdBpm = songTempoAt(seq.songPos - 1, kSeqSteps - 1);
+    if (seq.songBack && seq.songQueued >= 0 && ticksTiming()) seq.speed = songSpeedAt(seq.songPos - 1, kSeqSteps - 1);
     seq.songBack = false;
     songArm();
     return true;
@@ -1682,7 +1762,8 @@ bool Impl::digiYields(int i, double note) const noexcept {
     const TrackPatch& src = tracks[size_t(i)].patch;
     if (src.generator != Generator::Digidrum) return false;
     const int k = chipOfTrack(i);
-    const int ch = digiChannelOf(k, digiSlotOf(src, note, padSlot, true, &digiPadsOf(src, VoiceTag::Sequencer, i)));
+    const int ch =
+        digiChannelOf(k, digiSlotOf(src, note, padSlot, true, &digiPadsOf(src, VoiceTag::Sequencer, i)), true);
     if (ch < 0 || ch > 2) return false;
     const int max = trackCount();
     for (int y = 0; y < max; ++y) {
@@ -1704,7 +1785,8 @@ void Impl::laneTrigger(int i, double note, double level, int gen, double drumTr,
         const bool digi = (g >= 0 ? Generator(g) : src.generator) == Generator::Digidrum;
         const int k = chipOfTrack(i);
         const int own =
-            digi ? digiChannelOf(k, digiSlotOf(src, note, padSlot, true, &digiPadsOf(src, VoiceTag::Sequencer, i))) : -1;
+            digi ? digiChannelOf(k, digiSlotOf(src, note, padSlot, true, &digiPadsOf(src, VoiceTag::Sequencer, i)), true)
+                 : -1;
         const int was = laneVoice(i);
         laneDigiCh[size_t(i)] = int8_t(own);
         const int now = laneVoice(i);
@@ -1712,6 +1794,8 @@ void Impl::laneTrigger(int i, double note, double level, int gen, double drumTr,
     }
     const int vi = laneVoice(i);
     Voice& v = voices[size_t(vi)];
+    // 16 to 64 channels: a Chipdrum hit with a release goes on to its release on a chord voice of the track.
+    if (studio() && v.on && v.track == i && drumRelMs(v) > 0) laneTail(i, c);
     if (!studio() && !dmaTrack(i)) {
         // A Digidrum hit that takes the channel of a note held by another track keeps that note, which plays on at
         // the end of the hit (Indus, 10/11/2026 16:55); a hit after a hit keeps the note the first one took.
@@ -1739,7 +1823,8 @@ void Impl::laneTrigger(int i, double note, double level, int gen, double drumTr,
 void Impl::killLane(int vi, bool hard, uint64_t c, bool cut) noexcept {
     Voice& v = voices[size_t(vi)];
     if (!v.on || v.tag != VoiceTag::Sequencer || v.fading() || (!hard && v.stage == 4)) return;
-    if (cut && softCut()) hardFade(v, 64, c, cutFadeRate());
+    if (!hard && drumRelMs(v) > 0) relVoice(v, 32, c);  // the end of a Chipdrum hit with a release
+    else if (cut && softCut()) hardFade(v, 64, c, cutFadeRate());
     else if (hard) hardFade(v, 8, c);
     else relVoice(v, 32, c);
     seqLogPush('K', vi, hard ? 1 : 0);
@@ -1941,8 +2026,11 @@ bool Impl::laneTail(int i, uint64_t c) noexcept {
     LaneState& L = lanes[size_t(i)];
     const int vi = laneVoice(i);
     Voice& v = voices[size_t(vi)];
-    if (!studio() || lanePatch(i, L.ins).mono || !v.on || v.tag != VoiceTag::Sequencer || v.fading() || isDrum(v.gen) ||
-        !v.adsrOn || v.rel <= 0)
+    // A Chipdrum hit with a release moves too, released or in its release, so that the next hit leaves it its
+    // tail.
+    const bool drumTail = v.on && v.tag == VoiceTag::Sequencer && drumRelMs(v) > 0;
+    if (!studio() || !v.on || v.tag != VoiceTag::Sequencer ||
+        (!drumTail && (lanePatch(i, L.ins).mono || v.fading() || isDrum(v.gen) || !v.adsrOn || v.rel <= 0)))
         return false;
     int ti = -1, tk = -1;
     for (int k = 0; k < lentRanks; ++k) {
@@ -1979,6 +2067,19 @@ bool Impl::laneTail(int i, uint64_t c) noexcept {
     seqLogPush('R', ti);
     touch(ti, c);
     return true;
+}
+
+// The Chipdrum hits with a release that the chord voices of the track play (several hits on a step) are let go with
+// the track's hit, at the end of its steps or at the next hit; without a release they play to their end.
+void Impl::drumChordsRelease(int i, uint64_t c) noexcept {
+    for (int k = 0; k < kSeqChordVoices; ++k) {
+        const int vi = kLaneVoices + i * kSeqChordVoices + k;
+        Voice& v = voices[size_t(vi)];
+        if (!v.on || v.track != i || v.tag != VoiceTag::Chord || v.fading() || drumRelMs(v) <= 0) continue;
+        relVoice(v, 32, c);
+        seqLogPush('R', vi);
+        touch(vi, c);
+    }
 }
 
 // Immediate silencing of the chord voices of the track (CUT of the drums, MIDI Start); a CUT (`cut`) with Fade in 16
@@ -2238,6 +2339,7 @@ void Impl::laneStep(int i, double stepSamp, uint64_t c) noexcept {
                 seqLogPush('L', vi, 0, 0, v->accent);
             } else {
                 L.digiKit = digiKit;
+                drumChordsRelease(i, c);
                 laneTrigger(i, n, lvl, -1, drumTr, 0, c);
                 polyTrigger(i, l, st, lvl, l.mix[s], 0, drumTr, 0, c);
             }
@@ -2734,6 +2836,7 @@ void Impl::laneLineCmds(int i, double stepSamp, uint64_t c, bool late) noexcept 
             if (!dmaTrack(t) && chipOfTrack(t) == k && laneDigi(t) && laneDigiCh[size_t(t)] < 0)
                 laneDigiCh[size_t(t)] = int8_t(was);
         digiCmd[size_t(k)] = int8_t(std::min(seqCmdParam(h), kDigiChannelCmdMax));
+        digiHxxRow[size_t(std::clamp(k, 0, kMaxChips - 1))] = songRow;  // its hits on this line
     }
     // bxx, txx: the STE bass and treble from this row on, for the whole output, or in Multi-PSG for the
     // machine of the track's chip; the shelves glide.
@@ -2927,6 +3030,7 @@ void Impl::laneCount(int i, uint32_t dt) noexcept {
         const Voice& v = voices[size_t(vi)];
         if (!(ticksTiming() && isDrum(tracks[size_t(i)].patch.generator) && v.track != i && !isDrum(v.gen)))
             killLane(vi, false, at(), true);
+        drumChordsRelease(i, at());
     }
     if (L.rtLeft > 0 && (L.rtClk -= dt) <= 0) {
         const uint64_t c = at();

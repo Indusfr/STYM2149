@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <array>
 #include <tuple>
+#include <utility>
 #include <functional>
 #include <optional>
 #include <string>
@@ -45,7 +46,9 @@ class TrackerWindow;
 // per effect column its letter and its two digits.
 // After the effect columns, the Piano Roll rows that the track unfolds, one field of two characters each.
 // INS: three hex digits, 001 to FFF (Indus, 14/11/2026 20:10, « Élargis la colonne INS »).
-enum class TrackerField : uint8_t { Note, Voice, InsHi, InsMid, InsLo, Vol, FxLetter, FxHi, FxLo, Row };
+// CH (Indus, 23/12/2026 05:30): on the Digidrum track of Authentic 3ch and Multi-PSG without Merge Digi, the YM
+// channel its hits play on (Hxx), one character between INS and VOL; last in the enum, its place given by trackerPos.
+enum class TrackerField : uint8_t { Note, Voice, InsHi, InsMid, InsLo, Vol, FxLetter, FxHi, FxLo, Row, Ch };
 // A cursor position inside one track's column: the kind of field and which column of that kind.
 struct TrackerPos {
     TrackerField field = TrackerField::Note;
@@ -54,9 +57,13 @@ struct TrackerPos {
 };
 // Field index (EditorSession::trackerField) → field, and back, for a track with `nv` voice columns and `fx` effect
 // columns; count of the fields of a track with `fx` effect columns, `nv` voice columns and `nr` row columns.
-TrackerPos trackerPos(int index, int nv = 0, int fx = 4) noexcept;
-int trackerIndex(TrackerPos p, int nv = 0, int fx = 4) noexcept;
-inline int trackerFields(int fx, int nv = 0, int nr = 0) noexcept { return 5 + nv + 3 * fx + nr; }
+// `ch`: 1 when the track shows the CH column, after INS.
+// ins 0: no INS column, its three fields left out.
+TrackerPos trackerPos(int index, int nv = 0, int fx = 4, int ch = 0, int ins = 1) noexcept;
+int trackerIndex(TrackerPos p, int nv = 0, int fx = 4, int ch = 0, int ins = 1) noexcept;
+inline int trackerFields(int fx, int nv = 0, int nr = 0, int ch = 0, int ins = 1) noexcept {
+    return 5 + nv + ch + 3 * fx + nr - (ins > 0 ? 0 : 3);
+}
 
 // Text of a note in the Tracker (no "-"): English "C4 ", "C#4" (3 characters); Latin "Do4  ", "Sol#4" (the name, the
 // octave, then spaces to 5 characters, Indus 11/11/2026 16:10); percussion "P1 " ("P1   " in Latin).
@@ -132,6 +139,8 @@ public:
     gemui::Rect fieldRect(int track, int step, int field) const;
 
 private:
+    // The controller's red frame, over the columns shown and their widths in characters.
+    void paintCtrlFrame(gemui::Painter& p, const std::vector<int>& shown, const std::vector<int>& chars) const;
     TrackerWindow& w_;
     bool dragging_ = false;
     int levelTrack_ = -1;  // the track whose level slider is dragged, -1 none
@@ -175,6 +184,19 @@ public:
     // and the Song entry played, the VU meters and the keys, at 30 Hz.
     void refresh();
     void refreshEngineStatus(const plugin::EngineStatus& t);
+    // The lines and the tracks a grid controller's pads cover, framed in red as in the Session: showCtrlFrame
+    // scrolls the view to the frame (not the lines in Centered, which follow the line played or the cursor);
+    // repaintGrid draws it again.
+    void showCtrlFrame();
+    // The controller frame's left and right edges out of sight: a track of the frame not shown.
+    std::pair<bool, bool> ctrlFrameOut(const std::vector<int>& shown) const;
+    std::pair<bool, bool> ctrlFrameOut() const { return ctrlFrameOut(shownTracks()); }
+    void repaintGrid() { grid_.repaint(); }
+    // How the grid of a controller follows the line played (Indus, 21/12/2026 03:54, « en mode paged,
+    // l'affichage sur le contrôleur se comporte comme en centered »): as this window, Centered or Paged, while playing.
+    bool centeredNow() const;
+    int playedStep() const noexcept { return playStep_; }  // the line played, -1 none (the grid's)
+    bool pagedNow() const;
     // Keys when the window is in front: true = taken.
     bool key(const gemui::KeyEvent& e);
     // A note from MIDI or the screen keyboard, Edit mode on and the window in front of the Piano Roll: written at
@@ -213,11 +235,28 @@ public:
     bool mergeDigi() const;              // the option on, in Authentic 3ch or Multi-PSG
     void setMergeDigi(bool on);
     int digiOf(int t) const;             // the Digidrum track merged into YM track t, -1 none
+    bool digiUsed(int d) const;          // Digidrum track d has a hit in a pattern of the project
     int mergeHost(int t) const;          // the YM track that shows Digidrum track t, -1 when t is shown
     bool digiHitAt(int t, int s, const ymseq::Pattern* side = nullptr) const;  // a hit of t's merged track at line s
     // The hit shown in t's merged column at the Digidrum track's line ds, t's own line being s: none where the
     // Digidrum priority is Note and t has a note there, the note playing.
     bool digiPlayedAt(int t, int ds, int s, const ymseq::Pattern* side = nullptr) const;
+    // Merge Digi (Indus, 22/12/2026 08:45): the track whose INS, VOL and effects show on t's line s (the
+    // Digidrum track's line ds, -1: s), the merged Digidrum track's where its hit plays, t otherwise; fieldTrack:
+    // the track the cursor's field writes (the Note field and the others: the cursor's track).
+    int hitTrack(int t, int s, const ymseq::Pattern* side = nullptr, int ds = -1) const;
+    // Merge Digi in the Session: of a column's two tracks, the one whose clip does not play while the other's
+    // does: 1 the YM voice, 2 the Digidrum track; 0 when both play, neither, or the column hosts no hits.
+    int mergeSilent(int t) const;
+    // mergeSilent of every track, kept from the last engine status or layout of the heads (review,
+    // O1): read by the grid's cells and polyRow, where each call went through the Digidrum track's lane.
+    int silentOf(int t) const noexcept { return t >= 0 && t < int(ymseq::kTracks) ? silent_[size_t(t)] : 0; }
+    void refreshSilent();
+    int playRow() const noexcept { return playStep_; }  // the line played, -1 none (tests)
+    const gemui::Button& headButton(size_t i) const { return heads_[i]; }  // the column heads, left to right (tests)
+    int fieldTrack() const;
+    // The VOL slider of a merged hit: the Digidrum track's volume at its line s, one undo step.
+    void openHitVol(const gemui::Rect& cell, int d, int s);
     // Merge Digi off: the note of a YM voice or the hit of the Digidrum track at line s (the line of the
     // screen; each track at its own line there) that does not play, the other one taking the channel.
     bool unplayedAt(int t, int s, const ymseq::Pattern* side = nullptr) const;
@@ -267,6 +306,8 @@ public:
     struct ColumnShape {
         bool latin = false, unfold = false, drum = false, chipdrum = false, collapsed = false;
         int noteChars = 3, fx = 1, voices = 0;
+        bool ins = true;  // the INS column (none on a Digidrum track without an instrument)
+        int ch = 0;  // the CH column's characters: 0 none, 2 in Authentic 3ch ("A "), 3 in Multi-PSG (C16)
         std::vector<ymseq::TrackerRow> rows;  // rowColumns
         std::vector<int> autos;               // autoParams
     };
@@ -296,6 +337,29 @@ public:
     };
     std::vector<StatusPart> statusParts() const;
     TrackerPos posOf(int t, int field) const;  // a field of the track
+    int indexOf(int t, TrackerPos p) const;     // and back (with the CH column)
+    // The CH column of the Digidrum track, the kind its effect columns leave out (Hxx, shown in CH), and the
+    // channel played at a line (0 A, 1 B, 2 C), `own` when an Hxx sits on that line of the track.
+    bool chColumn(int t) const;
+    bool insColumn(int t) const;  // false on a Digidrum track without an instrument in the pattern
+    int insChars(int t) const;    // 4 ("001 "), 0 without
+    int insTrack_ = -1, insWas_ = 1;  // the cursor's track and its INS column at the last refresh (N4)
+    int chChars(int t) const;  // 0, 2 or 3
+    std::string chText(int t, int s, const ymseq::Pattern* side = nullptr) const;  // "A ", "B2 ", "C16"
+    int chPlayed(int t, int s, const ymseq::Pattern* side = nullptr) const;  // the hit's channel, -1 none
+    bool lineHxx(int t, int s, const ymseq::Pattern* side = nullptr) const;  // an Hxx of t's chip on line s
+    std::function<bool(ymseq::Lane&)> chEdit(int t, int s, int v) const;   // CH typed: this hit alone
+    ymengine::SeqCmd cmdSkip(int t, int s = -1, const ymseq::Pattern* side = nullptr) const;  //
+    struct DigiCh {
+        int channel = 0;
+        bool own = false;
+    };
+    DigiCh digiChAt(int t, int s, const ymseq::Pattern* side = nullptr) const;
+    // The channel of chip k at each line of pattern p (B1/B2/O1): from the one carried in, each line's Hxx, the
+    // track furthest right winning on a line as in the engine; kept for one frame while the grid paints.
+    const std::array<int8_t, ymseq::kSteps>& digiChLines(int k, const ymseq::Pattern& p) const;
+    int digiChCarried(int k) const;  // the channel the current pattern starts with
+    void chMenu(const gemui::Rect& cell, int t, int s);  // right click on CH
     int firstChar(int t, int field) const;      // the first field of the value at field
     int ticksAt(int s) const;  // TIK column: the line's ticks (Sxx), 0 if none
     void ticksMenu(const gemui::Rect& cell, int s, bool remove);
@@ -512,7 +576,7 @@ private:
     TransportRow transportRow() {
         return {play_,    pause_,   rec_,     loop_,    start_,   prev_,    next_,     tbarSep_,
                 metro_,   launch_,  labLaunch_, labTrack_, trackSel_, insOpen_, insNum_, labBank_,
-                bankPrev_, banks_,  bankNext_,  labPattern_, pats_,  &rowMute_, &rowSolo_};
+                bankPrev_, banks_,  bankNext_,  labPattern_, pats_,  &rowMute_, &rowSolo_, &tap_};
     }
     void refreshBar(bool layOut = true);  // layOut false: the caller lays the window out
     void mirror(gemui::Button& mine, gemui::Button& seq);  // a control of the Piano Roll's on its model
@@ -555,10 +619,13 @@ private:
     gemui::Label labFont_{"Font"};
     void fontMenu();
     // Audition (Indus, 06/12/2026 19:32-19:34): what the cursor plays when it moves onto a line, stopped: Off,
-    // Track (the note of its track) or Row (every track's), as Settings > Tracker > Audition ("trackerAudition").
+    // Track (the note of its track) or Row (every track's) ("trackerAudition"), at the right of the toolbar.
     gemui::Label labAud_{"Audition"};
     gemui::Button audBtn_{"Off"};
     void auditionMenu();
+    // Off, Track and Row, the one in force marked (`at` its index): the Audition button's menu and the track head's
+    // submenu (review of 24/12/2026, S1).
+    std::vector<gemui::MenuItem> auditionItems(int* at = nullptr);
     void auditionMove(int fromTrack, int fromRow);  // after a move of the cursor (moveTo)
     void auditionStep(int t, int s);                // the note of track t at line s, if one starts there
     void buildToolbar();
@@ -588,7 +655,7 @@ private:
     gemui::Button capture_{"Capture host"};  // Capture host, in a plugin, on the Steps row
     // The names of the switches shown as check boxes (Indus, 22/11/2026 15:20 and 15:26).
     SwitchLabel labKeys_{"Keys"}, labSnap_{"Snap"}, labUnfold_{"Expand"}, labLaunch_{"Launch"}, labToolbar_{"Toolbar"},
-        labOrder_{"Order"};
+        labOrder_{"Order"}, labEdit_{"Edit"};  // Edit a check box
     gemui::Button clear_{"Clear"}, rotL_{"<"}, rotR_{">"}, trDn_{"-1"}, trUp_{"+1"}, trOctDn_{"Oct-"},
         trOctUp_{"Oct+"};
     gemui::Button play_, pause_, rec_, loop_, start_, prev_, next_, metro_, trackSel_, insOpen_{"Instrument"}, insNum_,
@@ -665,6 +732,7 @@ private:
     int barY_ = 0, headY_ = 0, gridBottom_ = 0;
     int firstRow_ = 0;  // first step shown
     int playStep_ = -1;
+    std::array<int8_t, ymseq::kTracks> silent_{};  // refreshSilent (O1)
     double playFrac_ = 0;  // how far into the step played, 0 to 1: the smooth scrolling of Centered
     int64_t playAbs_ = -1;  // steps since playback started (a track with its own length loops on it), -1 stopped
     std::array<int16_t, ymseq::kTracks> trackStep_{};  // each track's step in its loop, from the engine
@@ -708,12 +776,25 @@ private:
     // The ST channel a hit of the Digidrum track d plays on at step s, as the engine picks it (digiChannelOf): the
     // channel of its own that the sample holds, otherwise the track's (the setting; an Hxx of the pattern
     // changes that one for the engine alone, the columns do not follow it) —.
-    int digiHitChannel(int d, const ymseq::Lane& l, int s) const;
+    int digiHitChannel(int d, const ymseq::Lane& l, int s, const ymseq::Pattern* side = nullptr) const;
+    int digiSlotChannel(int d, const ymseq::Lane& l, int s) const;  // the sample's own channel, -1 the track's
     // The ST channels the hits of the Digidrum track d play on in the current pattern (bits 0-2), for headName; kept
     // by Digidrum track while refreshHeads runs (O5).
     int digiHitSlots(int d) const;
     mutable std::array<int8_t, ymseq::kTracks> headSlots_{};
+    // digiUsed of each track (-1: not read yet), for the extras' version usedVersion_ (review of 24/12/2026, O1).
+    mutable std::array<int8_t, ymseq::kTracks> used_{};
+    mutable uint64_t usedVersion_ = ~uint64_t(0);
     mutable bool headSlotsOn_ = false;
+    // digiChLines while the grid paints a frame (O1): one table a chip and a pattern.
+    struct DigiChLines {
+        const ymseq::Pattern* p = nullptr;
+        int chip = -1;
+        std::array<int8_t, ymseq::kSteps> ch{};
+    };
+    mutable std::vector<DigiChLines> digiChCache_;
+    mutable bool digiChCacheOn_ = false;
+    mutable DigiChLines digiChOne_;  // outside a frame: the last one, built again each call
     bool fixedCursor_ = false;  // the Fixed cursor setting, as last laid out
     bool playing_ = false;
     bool paused_ = false;  // the bar refreshed when it changes

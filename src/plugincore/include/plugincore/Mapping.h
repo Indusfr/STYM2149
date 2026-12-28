@@ -131,6 +131,9 @@ ymengine::SeqClock seqClockOf(const ParamValues& v, ymengine::SeqClock base) noe
 // Engine settings: a copy of `base` (the non-automatable state) with the fields carried by the parameters written
 // over it. toMix gives the mixer strip of a track alone (on, level, pan, mute, solo, send).
 ymengine::GlobalParams toGlobal(const ParamValues& v, const ymengine::GlobalParams& base) noexcept;
+// The Soft clip heard: the setting on, in 16 to 64 ch only; Authentic 3ch and Multi-PSG play as real
+// machines, without one (Indus, 18/12/2026 03:45).
+bool softClipOn(const ParamValues& v) noexcept;
 ymengine::TrackParams toTrack(const ParamValues& v, int track, const ymengine::TrackParams& base) noexcept;
 ymengine::TrackMix toMix(const ParamValues& v, int track) noexcept;
 

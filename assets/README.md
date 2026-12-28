@@ -11,15 +11,15 @@ do not carry them in their binaries: they read them from their **Assets** folder
 
 | File | Font | Characters | Licence |
 |---|---|---|---|
-| `gem-8x16.bdf` | GEM 8×16 system font of the Atari ST (EmuTOS `bios/fnt_st_8x16.c`) | 151 | GPL-2.0-or-later (EmuTOS) |
-| `gem-8x8.bdf` | GEM 8×8 system font (EmuTOS `bios/fnt_st_8x8.c`) | 151 | GPL-2.0-or-later (EmuTOS) |
-| `gem-6x6.bdf` | GEM 6×6 system font, the SMALL font of the AES (EmuTOS `bios/fnt_st_6x6.c`) | 151 | GPL-2.0-or-later (EmuTOS) |
+| `gem-8x16.bdf` | GEM 8×16 system font of the Atari ST (EmuTOS `bios/fnt_st_8x16.c`) | 152 | GPL-2.0-or-later (EmuTOS) |
+| `gem-8x8.bdf` | GEM 8×8 system font (EmuTOS `bios/fnt_st_8x8.c`) | 152 | GPL-2.0-or-later (EmuTOS) |
+| `gem-6x6.bdf` | GEM 6×6 system font, the SMALL font of the AES (EmuTOS `bios/fnt_st_6x6.c`) | 152 | GPL-2.0-or-later (EmuTOS) |
 
-Fixed pitch; each glyph fills its cell. The 151 characters, by Unicode code point: printable ASCII (U+0020 to U+007E);
+Fixed pitch; each glyph fills its cell. The 152 characters, by Unicode code point: printable ASCII (U+0020 to U+007E);
 the GEM glyphs in the private use area, U+E001 to U+E008 (up, down, right and left arrows, close box, size box,
 full box, check mark: characters 0x01 to 0x08 of the Atari ST encoding); then ♪ and •, the engravings ù ² Ö Ä Ü ß ´
 of the AZERTY and QWERTZ keyboards, and the accented letters and signs of the Atari ST encoding used by the translated
-texts. Glyphs from EmuTOS, commit `02c2db75fc875265c1449efea014450466cf20b7` (© The EmuTOS development team,
+texts; last, ∞ (0xDF, the Player's Per title). Glyphs from EmuTOS, commit `02c2db75fc875265c1449efea014450466cf20b7` (© The EmuTOS development team,
 <https://emutos.sourceforge.io>).
 
 The interface writes its text with the 8×16 font from 8 to 16 px: `src/gemui/src/FontData.cpp` rasterises it at each

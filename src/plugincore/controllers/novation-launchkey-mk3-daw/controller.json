@@ -1,0 +1,187 @@
+{
+  "format": 1,
+  "id": "novation-launchkey-mk3-daw",
+  "name": "Launchkey MK3 (DAW mode)",
+  "status": "documentation",
+  "vendor": "Novation",
+  "script": "controller.lua",
+  "ports": {
+    "in": [
+      "LKMK3 DAW",
+      "MIDIIN2 (LKMK3",
+      "Launchkey MK3 25 DAW",
+      "Launchkey MK3 37 DAW",
+      "Launchkey MK3 49 DAW",
+      "Launchkey MK3 61 DAW",
+      "Launchkey MK3 88 DAW"
+    ],
+    "out": [
+      "LKMK3 DAW",
+      "MIDIIN2 (LKMK3",
+      "Launchkey MK3 25 DAW",
+      "Launchkey MK3 37 DAW",
+      "Launchkey MK3 49 DAW",
+      "Launchkey MK3 61 DAW",
+      "Launchkey MK3 88 DAW"
+    ]
+  },
+  "init": [
+    "9F 0C 7F",
+    "BF 03 02",
+    "BF 09 03",
+    "BF 0A 01"
+  ],
+  "exit": [
+    "9F 0C 00"
+  ],
+  "map": [
+    {
+      "key": "CC115",
+      "id": "cmd:playStop",
+      "channel": 16
+    },
+    {
+      "key": "CC116",
+      "id": "cmd:stop",
+      "channel": 16
+    },
+    {
+      "key": "CC117",
+      "id": "cmd:record",
+      "channel": 16
+    },
+    {
+      "key": "CC118",
+      "id": "cmd:loop",
+      "channel": 16
+    },
+    {
+      "key": "CC74",
+      "id": "cmd:capture",
+      "channel": 16
+    },
+    {
+      "key": "CC75",
+      "id": "cmd:quantize",
+      "channel": 16
+    },
+    {
+      "key": "CC76",
+      "id": "cmd:metronome",
+      "channel": 16
+    },
+    {
+      "key": "CC77",
+      "id": "cmd:undo",
+      "channel": 16
+    },
+    {
+      "key": "CC106",
+      "id": "cmd:sessionUp",
+      "channel": 16
+    },
+    {
+      "key": "CC107",
+      "id": "cmd:sessionDown",
+      "channel": 16
+    },
+    {
+      "key": "CC37",
+      "id": "mixSel@0",
+      "channel": 16
+    },
+    {
+      "key": "CC38",
+      "id": "mixSel@1",
+      "channel": 16
+    },
+    {
+      "key": "CC39",
+      "id": "mixSel@2",
+      "channel": 16
+    },
+    {
+      "key": "CC40",
+      "id": "mixSel@3",
+      "channel": 16
+    },
+    {
+      "key": "CC41",
+      "id": "mixSel@4",
+      "channel": 16
+    },
+    {
+      "key": "CC42",
+      "id": "mixSel@5",
+      "channel": 16
+    },
+    {
+      "key": "CC43",
+      "id": "mixSel@6",
+      "channel": 16
+    },
+    {
+      "key": "CC44",
+      "id": "mixSel@7",
+      "channel": 16
+    }
+  ],
+  "grid": {
+    "rows": 2,
+    "cols": 8,
+    "channel": 1,
+    "notes": [
+      [
+        96,
+        97,
+        98,
+        99,
+        100,
+        101,
+        102,
+        103
+      ],
+      [
+        112,
+        113,
+        114,
+        115,
+        116,
+        117,
+        118,
+        119
+      ]
+    ],
+    "colors": {
+      "off": 0,
+      "clip": 13,
+      "playing": 21,
+      "queued": 21,
+      "stopping": 5
+    },
+    "trackColors": [
+      5,
+      9,
+      8,
+      13,
+      17,
+      21,
+      29,
+      33,
+      37,
+      41,
+      45,
+      49,
+      53,
+      57,
+      11,
+      2
+    ],
+    "pulseChannel": 3,
+    "buttons": {
+      "scenes": [
+        "CC104"
+      ]
+    }
+  }
+}

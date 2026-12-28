@@ -53,6 +53,7 @@ void Ym2149::reset() noexcept {
     }
     // AtariAudio resets the envelope position to 0 after writing R13 (hold phase of shape 0).
     envPos_ = 0;
+    volWrites_ = {};  // the writes of the reset are not the tune's
 }
 
 void Ym2149::restart() noexcept {
@@ -96,8 +97,14 @@ void Ym2149::writeRegister(unsigned reg, uint8_t value) noexcept {
         envPos_ = -64;
         envCounter_ = 0;
         break;
+    case 8: case 9: case 10:  // read directly by tick(); a volume written counted
+        if (!(regs_[reg] & 0x10)) {
+            ++volWrites_.count[reg - 8];
+            volWrites_.values[reg - 8] |= uint16_t(1u << (regs_[reg] & 15u));
+        }
+        break;
     default:
-        break;  // R8-R10 are read directly by tick(); R14/R15 have no effect on the sound.
+        break;  // R14/R15 have no effect on the sound.
     }
 }
 

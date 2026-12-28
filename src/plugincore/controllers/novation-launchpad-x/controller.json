@@ -2,6 +2,7 @@
   "format": 1,
   "id": "novation-launchpad-x",
   "name": "Launchpad X",
+  "status": "documentation",
   "vendor": "Novation",
   "ports": {
     "in": [
@@ -22,23 +23,27 @@
   "map": [
     {
       "key": "CC91",
-      "id": "cmd:prevPattern"
+      "id": "cmd:sessionUp"
     },
     {
       "key": "CC92",
-      "id": "cmd:nextPattern"
+      "id": "cmd:sessionDown"
     },
     {
       "key": "CC93",
-      "id": "cmd:prevTrack"
+      "id": "cmd:sessionLeft"
     },
     {
       "key": "CC94",
-      "id": "cmd:nextTrack"
+      "id": "cmd:sessionRight"
     },
     {
       "key": "CC98",
-      "id": "cmd:record"
+      "id": "cmd:capture"
+    },
+    {
+      "key": "CC96",
+      "id": "cmd:modeKeys"
     }
   ],
   "grid": {
@@ -78,6 +83,19 @@
     "rgb": {
       "message": "F0 00 20 29 02 0C 03 03 {note} {r} {g} {b} F7",
       "max": 127
+    },
+    "buttons": {
+      "scenes": [
+        "CC89",
+        "CC79",
+        "CC69",
+        "CC59",
+        "CC49",
+        "CC39",
+        "CC29"
+      ],
+      "stopAll": "CC19",
+      "session": "CC95"
     }
   }
 }

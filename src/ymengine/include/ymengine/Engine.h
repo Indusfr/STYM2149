@@ -553,6 +553,9 @@ public:
         // their own; whether its release part plays.
         int ornStep = -1, ornNoiseStep = -1, ornVolStep = -1;
         bool ornRelease = false;
+        // The sound the voice plays: its instrument (1 to 4096; the chained one while it sounds), 0 the
+        // track's sound; the pitch table of the bank it plays (1 to 255, 0: none) and that table's step (-1: none).
+        int ins = 0, bankTable = 0, bankStep = -1;
     };
     VoiceInfo voice(int index) const noexcept;  // index 0 to kVoices - 1; outside: a VoiceInfo with on = false
     // Notes played live that a sequencer or chord note took the voice of while they sounded, in the 3-channel modes or

@@ -173,7 +173,7 @@ void load(Data& d) {
     if (!big.error.empty()) {
         error = big.error;
     } else if (big.w != 8 || big.h != 16 || big.top != -13 || !expectedCodes(big)) {
-        error = "gem-8x16.bdf: an 8 × 16 cell, 13 rows above the baseline and the 151 characters of assets/README.md";
+        error = "gem-8x16.bdf: an 8 × 16 cell, 13 rows above the baseline and the 152 characters of assets/README.md";
     } else {
         for (int i = 0; i < kFallbackCount; ++i) d.fallbackCodes[i] = big.glyphs[size_t(kFallbackFirst + i)].code;
         for (Size& z : d.sizes)

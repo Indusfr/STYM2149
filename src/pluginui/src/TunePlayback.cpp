@@ -14,6 +14,7 @@
 #include "plugincore/Mapping.h"
 #include "plugincore/MaxYmImport.h"
 #include "plugincore/ProjectFiles.h"
+#include "plugincore/ReplayBinImport.h"
 #include "plugincore/TTrakImport.h"
 #include "plugincore/XmImport.h"
 #include "plugincore/YmtImport.h"
@@ -175,6 +176,12 @@ void TunePlayback::playBytes(const std::string& bytes, const std::string& path) 
         });
         return;
     }
+    // Replay BIN or .SYR module written by STYM2149 (Indus, 27/12/2026 09:25): imported as File > Import >
+    // Replay BIN imports it, then played as a project.
+    if (!plugin::replayBinModule(data).empty()) {
+        playReplayBin(data, name);
+        return;
+    }
     // YM dump, SNDH or SC68 file, which the YM Player reads itself.
     const std::string error = m_.host_.loadYm(bytes, name);
     if (error.empty()) {
@@ -198,7 +205,7 @@ void TunePlayback::playBytes(const std::string& bytes, const std::string& path) 
     spec.lines = {{"Unsupported file"},
                   {""},
                   {"Expected a YM, SNDH, SC68, maxYMiser, YM-Tracker,"},
-                  {"TTrak, Arkos Tracker, XM, MOD, S3M, OKT or STYM2149 file."}};
+                  {"TTrak, Arkos Tracker, XM, MOD, S3M, OKT, Replay BIN or STYM2149 file."}};
     gemui::Alert::open(m_.playerDesk(), std::move(spec));
 }
 
@@ -207,9 +214,18 @@ bool projectPlaysDma(const plugin::ParamValues& values, const plugin::NonParamSt
     return std::any_of(extras.dmaSamples.begin(), extras.dmaSamples.end(), [](const auto& s) { return !s.empty(); });
 }
 
-ModulePlay modulePlay(const Host& host) {
-    const plugin::ParamValues v = hostValues(host);
-    return {plugin::voiceMode(v), !plugin::steMachine(v), stTable(host)};
+plugin::ParamValues playedValues(const PlayerHost& m) {
+    plugin::ParamValues v = hostValues(m.host_);
+    if (const int c = m.playerComputer(); c >= 0) {  // the Player view's own Computer
+        v[size_t(plugin::paramIndex(plugin::Global::Computer))] = float(c);
+        plugin::clockFollowsComputer(v, 0);
+    }
+    return v;
+}
+
+ModulePlay modulePlay(const PlayerHost& m) {
+    const plugin::ParamValues v = playedValues(m);
+    return {plugin::voiceMode(v), !plugin::steMachine(v), stTable(m.host_)};
 }
 
 PlayedPtr stymProject(const plugin::NativeRead& r, const plugin::ParamValues& values,
@@ -222,6 +238,7 @@ PlayedPtr stymProject(const plugin::NativeRead& r, const plugin::ParamValues& va
     case FileKind::Project:
         p.values = r.values;
         p.extras = r.extras;
+        p.length = r.length;
         break;
     case FileKind::Pattern: {
         p.extras.seq.cur() = r.pattern;
@@ -235,6 +252,7 @@ PlayedPtr stymProject(const plugin::NativeRead& r, const plugin::ParamValues& va
         bool on = false;
         plugin::applySongFile(r.song, p.extras.seq, on);
         if (r.song.hasTags) p.extras.tags = r.song.tags;  // its title, composer...
+        if (r.length && plugin::lengthFits(*r.length, p.values)) p.length = r.length;  // B1
         break;
     }
     case FileKind::Kit:
@@ -247,7 +265,7 @@ PlayedPtr stymProject(const plugin::NativeRead& r, const plugin::ParamValues& va
 // A STYM2149 file played: a project as it is; a pattern or a Song over a copy of the current project.
 void TunePlayback::playStym(const plugin::NativeRead& r, const std::string& name) {
     std::string holds;
-    const PlayedPtr p = stymProject(r, hostValues(m_.host_), m_.host_.extras(), holds);
+    const PlayedPtr p = stymProject(r, playedValues(m_), m_.host_.extras(), holds);
     if (!p) {
         gemui::Alert::Spec spec;
         spec.icon = gemui::AlertIcon::Stop;
@@ -260,7 +278,7 @@ void TunePlayback::playStym(const plugin::NativeRead& r, const std::string& name
     const bool own = r.kind == FileKind::Project || (r.kind == FileKind::Song && r.song.hasTags);
     plugin::PlayerFileTags tags;
     if (own) tags = {tagText(p->extras.tags.title), tagText(p->extras.tags.composer), false};
-    playProject(p->values, p->extras, p->song, name + "  -  STYM2149", tags);
+    playProject(p->values, p->extras, p->song, name + "  -  STYM2149", tags, p->length ? &*p->length : nullptr);
 }
 
 PlayedPtr moduleProject(std::span<const uint8_t> data, plugin::ModuleFormat format, const ModulePlay& how,
@@ -304,7 +322,7 @@ PlayedPtr moduleProject(std::span<const uint8_t> data, plugin::ModuleFormat form
 void TunePlayback::playModule(std::span<const uint8_t> data, const std::string& name, plugin::ModuleFormat format) {
     std::string error;
     const PlayedPtr p =
-        moduleProject(data, format, modulePlay(m_.host_), hostValues(m_.host_), m_.host_.extras(), error);
+        moduleProject(data, format, modulePlay(m_), playedValues(m_), m_.host_.extras(), error);
     if (!p) {
         playRefusal(m_.playerDesk(), name, error);
         return;
@@ -344,6 +362,17 @@ void TunePlayback::playArkos(std::shared_ptr<const ymio::ArkosSong> song, const 
                   name + "  -  Arkos Tracker", {tagText(song->title), tagText(song->author), false});
 }
 
+// Its kind in the name: "Replay BIN" for the program, "SYR" for the module alone.
+void TunePlayback::playReplayBin(std::span<const uint8_t> data, const std::string& name) {
+    auto bytes = std::make_shared<const std::vector<uint8_t>>(data.begin(), data.end());
+    playConverted([bytes](plugin::NonParamState& x) { return plugin::importReplayBin(*bytes, x); },
+                  name + "  -  " + replayBinKind(data), {});
+}
+
+const char* replayBinKind(std::span<const uint8_t> data) noexcept {
+    return plugin::replayBinModule(data).data() == data.data() ? "SYR" : "Replay BIN";
+}
+
 PlayedPtr convertedProject(const std::function<plugin::RegisterImportResult(plugin::NonParamState&)>& convert,
                            const plugin::ParamValues& values, const plugin::NonParamState& base,
                            plugin::PlayerFileTags tags, std::string& error) {
@@ -372,7 +401,7 @@ void TunePlayback::playConverted(std::function<plugin::RegisterImportResult(plug
     auto out = std::make_shared<PlayedPtr>();
     auto error = std::make_shared<std::string>();
     startJob(
-        [convert = std::move(convert), v = hostValues(m_.host_),
+        [convert = std::move(convert), v = playedValues(m_),
          x = std::make_shared<const plugin::NonParamState>(m_.host_.extras()), tags = std::move(tags), out,
          error](const std::atomic<bool>&) { *out = convertedProject(convert, v, *x, tags, *error); },
         [this, out, error, name] {
@@ -388,9 +417,10 @@ void TunePlayback::playConverted(std::function<plugin::RegisterImportResult(plug
 // The copy of a project given to the YM Player, from the start of its Song, or of its current pattern when
 // it has no Song (or `song` is false).
 void TunePlayback::playProject(const plugin::ParamValues& values, plugin::NonParamState& x, bool song,
-                               const std::string& name, const plugin::PlayerFileTags& tags) {
+                               const std::string& name, const plugin::PlayerFileTags& tags,
+                               const plugin::ProjectLength* length) {
     x.seq.viewBank = 0;
-    const std::string error = m_.host_.playProject(values, x, song && !x.seq.song.entries.empty(), name, tags);
+    const std::string error = m_.host_.playProject(values, x, song && !x.seq.song.entries.empty(), name, tags, length);
     if (!error.empty()) {
         playRefusal(m_.playerDesk(), name.substr(0, name.find("  -  ")), error);
         return;

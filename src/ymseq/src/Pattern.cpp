@@ -257,4 +257,10 @@ int patternFromLabel(std::string_view label) noexcept {
     return bank < 0 ? -1 : bank * 8 + (label[1] - '1');
 }
 
+bool Pattern::occupied() const noexcept {
+    for (const LanePtr& l : lanes)  // the shared empty track skipped without a comparison
+        if (l && l != emptyLane() && !l->empty()) return true;
+    return std::any_of(bpm.begin(), bpm.end(), [](uint8_t v) { return v != 0; });
+}
+
 }  // namespace stym::ymseq

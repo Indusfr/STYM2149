@@ -311,6 +311,24 @@ void InstrumentsWindow::goTo(int k) {
 
 const plugin::Instrument& InstrumentsWindow::at(int k) const { return m_.extras_.instruments[size_t(k)]; }
 
+int InstrumentsWindow::stepLoaded(int by) {
+    const int n = count();
+    if (n <= 0 || by == 0) return -1;
+    const int fam = MainWindow::generatorFamily(plugin::effectiveGenerator(m_.values_, m_.cur_));
+    int k = stepped_ >= 0 && stepped_ < n ? stepped_ : (cursor() >= 0 ? cursor() : (by > 0 ? -1 : n));
+    for (int i = 0; i < n; ++i) {
+        k += by > 0 ? 1 : -1;
+        if (k < 0 || k >= n) return -1;  // no wrap: the first or last instrument stays
+        if (at(k).used && MainWindow::generatorFamily(at(k).patch.generator) == fam) {
+            loadIntoChannel(k);
+            stepped_ = k;
+            if (isOpen()) goTo(k);
+            return k;
+        }
+    }
+    return -1;
+}
+
 // The undo step keeps the slots listed as they are now (and, with renumber, the INS rows and the tracks' instruments);
 // then the change goes to the host, which publishes it to the audio thread, and the state is read back.
 void InstrumentsWindow::edit(std::vector<int> slots, bool renumber,

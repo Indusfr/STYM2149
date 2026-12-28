@@ -35,8 +35,8 @@ AppName=STYM2149 Player
 AppVersion={#AppVersion}
 AppVerName=STYM2149 Player {#AppVersion}{#BuildLabel}
 AppPublisher=PRISM
-AppPublisherURL=https://github.com/Indusfr/STYM2149-Player
-AppSupportURL=https://github.com/Indusfr/STYM2149-Player/issues
+AppPublisherURL=https://github.com/Indusfr/STYM2149
+AppSupportURL=https://github.com/Indusfr/STYM2149/issues
 AppCopyright=Copyright © 2026 Indus / PRISM
 VersionInfoVersion={#AppVersion}
 PrivilegesRequired=admin
@@ -92,6 +92,8 @@ Source: "{#Repo}\docs\MANUAL.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#Repo}\docs\MANUAL.fr.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#Repo}\docs\CONTROLLERS.md"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#Repo}\docs\CONTROLLERS.fr.md"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#Repo}\docs\CONTROLLERS.pdf"; DestDir: "{app}\docs"; Flags: ignoreversion
+Source: "{#Repo}\docs\CONTROLLERS.fr.pdf"; DestDir: "{app}\docs"; Flags: ignoreversion
 ; The manual in PDF, with a Start menu entry in the language of the installer.
 Source: "{#Repo}\docs\MANUAL.pdf"; DestDir: "{app}\docs"; Flags: ignoreversion
 Source: "{#Repo}\docs\MANUAL.fr.pdf"; DestDir: "{app}\docs"; Flags: ignoreversion
@@ -101,7 +103,9 @@ Source: "{#Repo}\third_party\licenses\*"; DestDir: "{app}\licenses"; Flags: igno
 [Icons]
 Name: "{group}\STYM2149 Player"; Filename: "{app}\STYM2149 Player.exe"
 Name: "{group}\Manual (PDF)"; Filename: "{app}\docs\MANUAL.pdf"; Languages: en de es pt it
+Name: "{group}\MIDI controllers manual (PDF)"; Filename: "{app}\docs\CONTROLLERS.pdf"; Languages: en de es pt it
 Name: "{group}\Manuel (PDF)"; Filename: "{app}\docs\MANUAL.fr.pdf"; Languages: fr
+Name: "{group}\Manuel des contrôleurs MIDI (PDF)"; Filename: "{app}\docs\CONTROLLERS.fr.pdf"; Languages: fr
 Name: "{group}\{cm:UninstallProgram,STYM2149 Player}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\STYM2149 Player"; Filename: "{app}\STYM2149 Player.exe"; Tasks: desktopicon
 

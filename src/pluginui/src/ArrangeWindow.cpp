@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <bit>
 #include <cctype>
+#include <climits>
 #include <cmath>
 #include <memory>
 #include <numeric>
@@ -63,6 +64,9 @@ void trackRule(gemui::Painter& p, int x, int y, int w) {
         p.fill({x, y, w, 1}, gemui::Color{0xFF808080});
     }
 }
+
+// The notes and lines a loop of its own plays again.
+constexpr gemui::Color kPolyGrey{0xFF808080};
 
 std::string patternLabel(int pat) { return std::string(1, ymseq::bankLetter(pat)) + std::to_string(pat % 8 + 1); }
 
@@ -120,7 +124,7 @@ void ArrangeWindow::build() {
     pause_.onClick = [this] { m_.seq_.togglePause(); };
     rec_.onClick = [this] { m_.seq_.toggleRecord(); };
     loop_.onClick = [this] { m_.seq_.toggleLoop(); };
-    start_.onClick = [this] { m_.seq_.transportStart(); };
+    start_.onClick = [this] { m_.seq_.restartSong(); };  // the Song from its first entry
     add(fromSel_);  // Loop from
     fromSel_.setPopup(true);
     fromSel_.setTip(SeqWindow::kLoopFromTip);
@@ -214,6 +218,10 @@ void ArrangeWindow::build() {
     {
         using T = ToolBar::Tool;
         std::vector<std::vector<T>> groups;
+        groups.push_back({T{&icons::kTbNewPattern.bitmap(), "",
+                            "New pattern: an empty pattern after the selected entry (at the end without one), made the "
+                            "current one",
+                            [this] { return newPatternTool(); }}});
         groups.push_back({T{&icons::kToolSplit.bitmap(), "", "Split the block at the play head or the cursor: Shift+Ctrl+E",
                             [this] {
                                 gemui::MenuItem m;
@@ -431,6 +439,7 @@ void ArrangeWindow::layout() {
 
 void ArrangeWindow::refresh() {
     if (!isOpen()) return;
+    setTitle(m_.projectTitled("SEQUENCER", "", bounds().w));  // the project's title after it
     // The Song changed elsewhere (Song window, undo, a file): the selection follows its entry, as the Song window
     // keeps it, rather than the index of a block that may now be another entry's.
     if (!(m_.extras_.seq.song == seenSong_)) {
@@ -852,6 +861,69 @@ void ArrangeWindow::scrollTracks(int track) {
     firstTrack_ = track;
     refreshBars();
     if (firstTrack_ != before) view_.repaint();
+}
+
+// The Song entries by the tracks the pads of a grid controller cover in front (Indus, 12/12/2026 09:53): from
+// the first item of its first entry to the end of its last entry's (their repeats too), from its first track's row to
+// its last one's bottom; the passes a Back replays as the grid's columns, in the view as played.
+namespace {
+struct FrameSpan {
+    int x0 = INT_MAX, x1 = INT_MIN, start = INT_MAX, rowFirst = INT_MAX, rowLast = INT_MIN;
+};
+}  // namespace
+
+static FrameSpan frameSpan(const ArrangeWindow& w, const SessionWindow::SeqFrame& f,
+                           const std::vector<ArrangeWindow::Item>& all,
+                           const std::vector<SessionWindow::SeqCol>& cols) {
+    FrameSpan s;
+    // The columns of the grid, the passes a Back replays among them: an entry whose Loop is expanded has an
+    // item per pass, matched pass by pass; folded, its one item stands for all its passes. Each Loop as it is shown,
+    // not as the button says (Indus, 13/12/2026 21:20, one Loop expanded alone made the frame 10 entries wide
+    // instead of 8).
+    const auto first = cols.begin() + std::clamp(f.row0, 0, int(cols.size())),
+               last = cols.begin() + std::clamp(f.row0 + f.rows, 0, int(cols.size()));
+    std::vector<char> replayed;  // by entry: an item of a pass replayed shown
+    for (const ArrangeWindow::Item& it : all)
+        if (it.pass > 0 && it.entry >= 0) {
+            if (size_t(it.entry) >= replayed.size()) replayed.resize(size_t(it.entry) + 1, 0);
+            replayed[size_t(it.entry)] = 1;
+        }
+    const auto unrolled = [&](int e) { return e >= 0 && size_t(e) < replayed.size() && replayed[size_t(e)]; };
+    for (const ArrangeWindow::Item& it : all) {
+        if (it.len == 0 || std::none_of(first, last, [&](const SessionWindow::SeqCol& c) {
+                return c.entry == it.entry && (c.pass == it.pass || !unrolled(it.entry));
+            }))
+            continue;
+        s.start = std::min(s.start, it.start);
+        s.x0 = std::min(s.x0, w.stepX(it.start));
+        s.x1 = std::max(s.x1, w.stepX(it.start + it.len));
+    }
+    for (int t = f.col0; t < f.col0 + f.cols; ++t)
+        if (const int k = w.rowOf(t, -1); k >= 0) {
+            s.rowFirst = std::min(s.rowFirst, k);
+            s.rowLast = std::max(s.rowLast, k);
+        }
+    return s;
+}
+
+Rect ArrangeWindow::ctrlFrameRect() const {
+    const SessionWindow::SeqFrame& f = m_.sessionWindow().seqFrame();
+    if (!f.sequencer) return {};
+    const FrameSpan s = frameSpan(*this, f, items(), m_.sessionWindow().seqCols());
+    if (s.x0 >= s.x1 || s.rowFirst > s.rowLast) return {};
+    const int y0 = view_.bounds().y + tracksTop() + (s.rowFirst - firstTrack_) * rowH();
+    return {s.x0, y0, s.x1 - s.x0, (s.rowLast - s.rowFirst + 1) * rowH()};
+}
+
+void ArrangeWindow::showCtrlFrame() {
+    const SessionWindow::SeqFrame& f = m_.sessionWindow().seqFrame();
+    if (!f.sequencer || !isOpen()) return;
+    const FrameSpan s = frameSpan(*this, f, items(), m_.sessionWindow().seqCols());
+    if (s.x0 >= s.x1 || s.rowFirst > s.rowLast) return;
+    const Rect v = view_.bounds();
+    if (s.x0 < v.x + ArrangeView::kHeadW || s.x1 > v.right()) scrollBars(s.start / std::max(1, barSteps()));
+    if (s.rowFirst < firstTrack_) scrollTracks(s.rowFirst);
+    else if (s.rowLast >= firstTrack_ + rowsShown()) scrollTracks(std::min(s.rowFirst, s.rowLast - rowsShown() + 1));
 }
 
 // Follows the sequencer at 30 Hz: the play head in Song mode (entry, repeat, step), the view scrolled to keep it in
@@ -1658,6 +1730,9 @@ void ArrangeWindow::blockMenu(int item, int track, gemui::Point at) {
     list.push_back(std::move(piano));
     list.push_back(std::move(trk));
     list.push_back(MenuItem::separatorItem());
+    // New pattern and the patterns to insert before or after the entry.
+    for (MenuItem& m : newPatternItems(it.entry)) list.push_back(std::move(m));
+    list.push_back(MenuItem::separatorItem());
     // The track pressed, in this entry: its pattern, silent, or another pattern's.
     if (track >= 0) {
         // A cell is one repeat of its entry (Indus, 26/11/2026 05:46): alone, that repeat becomes an entry of
@@ -2196,13 +2271,13 @@ int ArrangeWindow::entryBefore(int x) const {
 }
 
 // Inserts an entry of pattern pat (pat < 0: a new pattern, the first one never created) after afterEntry; one undo
-// step.
-void ArrangeWindow::insertPattern(int afterEntry, int pat) {
+// step. Returns the pattern inserted, -1 when every pattern is created already.
+int ArrangeWindow::insertPattern(int afterEntry, int pat) {
     if (pat < 0) {  // a new pattern: the first one not created
         const ymseq::Project& p = m_.extras_.seq;
         for (int k = 0; k < ymseq::kPatterns && pat < 0; ++k)
             if (!p.used.test(size_t(k))) pat = k;
-        if (pat < 0) return;
+        if (pat < 0) return -1;
         m_.seq_.edit([pat](plugin::NonParamState& st) { st.seq.ensure(pat); });
     }
     int at = 0;
@@ -2213,26 +2288,72 @@ void ArrangeWindow::insertPattern(int afterEntry, int pat) {
     seenSong_ = m_.extras_.seq.song;
     syncSelection();
     refresh();
+    return pat;
 }
 
-// Menu of the patterns to add after an entry: New pattern, then those created.
-void ArrangeWindow::addMenu(gemui::Point at, int afterEntry) {
+// New pattern (Indus, 22/12/2026 04:36-04:38): an empty pattern inserted after the entry, then the current one
+// (not while the Song plays, which would queue it instead of its next entry).
+void ArrangeWindow::newPattern(int afterEntry) {
+    const int pat = insertPattern(afterEntry, -1);
+    if (pat >= 0 && !(m_.seq_.playing() && m_.extras_.global.songMode) && pat != m_.extras_.seq.current)
+        m_.seq_.selectPattern(pat);
+}
+
+// The toolbars' New pattern: greyed when every pattern is created.
+gemui::MenuItem ArrangeWindow::newPatternTool() {
+    gemui::MenuItem m;
+    if (m_.extras_.seq.used.all()) {
+        m.disabled = true;
+        m.why = "Every pattern is created already";
+    } else m.pick = [this] { m_.newPatternAfterSelection(); };
+    return m;
+}
+
+std::vector<gemui::MenuItem> ArrangeWindow::insertItems(int after) {
     using gemui::MenuItem;
     std::vector<MenuItem> list;
     MenuItem fresh;
     fresh.label = "New pattern";
-    fresh.pick = [this, afterEntry] { insertPattern(afterEntry, -1); };
+    fresh.pick = [this, after] { newPattern(after); };
+    if (m_.extras_.seq.used.all()) {
+        fresh.disabled = true;
+        fresh.why = "Every pattern is created already";
+    }
     list.push_back(std::move(fresh));
-    list.push_back(MenuItem::separatorItem());
     const ymseq::Project& p = m_.extras_.seq;
+    bool any = false;
     for (int k = 0; k < ymseq::kPatterns; ++k) {
         if (!p.used.test(size_t(k))) continue;
+        if (!any) list.push_back(MenuItem::separatorItem());
+        any = true;
         MenuItem m;
         m.label = patternLabel(k);
         m.raw = true;
-        m.pick = [this, afterEntry, k] { insertPattern(afterEntry, k); };
+        m.pick = [this, after, k] { insertPattern(after, k); };
         list.push_back(std::move(m));
     }
+    return list;
+}
+
+std::vector<gemui::MenuItem> ArrangeWindow::newPatternItems(int entry) {
+    using gemui::MenuItem;
+    std::vector<MenuItem> list;
+    MenuItem fresh = insertItems(entry).front();  // New pattern, right after the entry
+    list.push_back(std::move(fresh));
+    MenuItem before;
+    before.label = "Insert pattern before";
+    before.sub = insertItems(entry - 1);
+    list.push_back(std::move(before));
+    MenuItem after;
+    after.label = "Insert pattern after";
+    after.sub = insertItems(entry);
+    list.push_back(std::move(after));
+    return list;
+}
+
+// Menu of the patterns to add after an entry: New pattern, then those created.
+void ArrangeWindow::addMenu(gemui::Point at, int afterEntry) {
+    std::vector<gemui::MenuItem> list = insertItems(afterEntry);
     onlyOnThisSong(list);  // afterEntry names an entry of this Song (non-regression 23/11/2026, N4)
     gemui::MenuList::open(m_.desk_, std::move(list), -1, {double(at.x), double(at.y), 1.0, 1.0}, false, true);
 }
@@ -2287,6 +2408,37 @@ std::pair<int, int> entrySpan(const std::vector<ArrangeWindow::Item>& all, int e
     return {a, b};
 }
 }  // namespace
+
+// Drag and drop of entries from another window (Indus, 22/12/2026 03:26): before the entry under the pointer,
+// after it past its middle; before the first or after the last one beyond them.
+int ArrangeWindow::songDropAt(gemui::Point p) const {
+    const Rect v = view_.bounds();
+    if (!isOpen() || !v.contains(p) || p.x < v.x + ArrangeView::kHeadW || p.y < v.y + ArrangeView::kRulerH) return -1;
+    const auto& all = items();
+    const int n = m_.extras_.seq.song.size();
+    if (all.empty()) return n;
+    const int item = itemAt(p.x);
+    if (item < 0) return p.x < stepX(all.front().start) ? 0 : n;
+    const int e = all[size_t(item)].entry;
+    const auto [a, b] = entrySpan(all, e);
+    if (a < 0) return e;
+    return p.x * 2 >= stepX(a) + stepX(b) && all[size_t(item)].len > 0 ? e + 1 : e;
+}
+
+void ArrangeWindow::showSongDrop(int at) {
+    if (at == extDrop_) return;
+    extDrop_ = at;
+    view_.repaint();
+}
+
+// The x of the bar of a drop at `at` (0 to the Song's size), -1 off the time line.
+int ArrangeWindow::dropX(int at) const {
+    const auto& all = items();
+    if (at < 0 || all.empty()) return -1;
+    if (at >= m_.extras_.seq.song.size()) return stepX(all.back().start + all.back().len);
+    const int a = entrySpan(all, at).first;
+    return a < 0 ? -1 : stepX(a);
+}
 
 // The loop region on entries fromEntry..toEntry (-1: none), one undo step when it changes; setCycleSpan sets it from
 // two x and switches Loop on.
@@ -2652,14 +2804,18 @@ void ArrangeView::paint(gemui::Painter& p) {
     {
         const int ty = r.y + kRulerH + kSongH;
         p.fill({r.x, ty, r.w, 1}, kRowRule);
-        p.text("BPM", r.x + 6, ty + 1, 12, colors::kBlack);
+        p.text("BPM", r.x + 6, ty + 1, 12, w_.rowSliderLocked(false) ? gemui::rgb(0x80, 0x80, 0x80) : colors::kBlack);
         // Its slider and the value it sets, the TK row's below: grey where it is locked.
         const auto rowSlider = [&](bool tk) {
             const Rect sr = w_.rowSliderRect(tk);
             if (sr.w <= 0) return;
             const int lo = tk ? 1 : ArrangeWindow::kRowBpmMin, hi = tk ? int(ymengine::kSpeedMax) : ArrangeWindow::kRowBpmMax;
             const double v = std::clamp(w_.rowSliderValue(tk), double(lo), double(hi));
+            // Locked, greyed like a disabled slider, with the row's name before it (Indus, 22/12/2026 04:51).
+            const bool locked = w_.rowSliderLocked(tk);
+            if (locked) p.beginOpacity(sr, gemui::kOpacitySliderOff);
             paintLevelSlider(p, sr, int(std::lround((v - lo) * 100 / (hi - lo))));
+            if (locked) p.endOpacity();
             const gemui::RawText raw;
             p.text(w_.rowSliderText(tk), sr.right() + 5, sr.y - 3, 12,
                    w_.rowSliderLocked(tk) ? gemui::rgb(0x80, 0x80, 0x80) : colors::kBlack);
@@ -2833,15 +2989,28 @@ void ArrangeView::paint(gemui::Painter& p) {
             // As the Session's clips (Indus, 25/11/2026 09:17, S6): the pattern's name in a corner (in reverse
             // video when it is another pattern's lane), its note of the Session a folded corner, its
             // text under the name in rows of 40 px and more.
+            const ymseq::TrackSeq& tsq = pr.tracks[size_t(t)];
+            const int ownLen = tsq.length > 0 && tsq.division < 0 ? std::min(tsq.length, ymseq::kSteps) : 0;
+            const bool poly = ownLen > 0 && ownLen != pat.steps;
+            const std::string tag = poly ? std::to_string(ownLen) + "/" + std::to_string(pat.steps) : std::string();
+            int tagX = blk.x + 1;  // where the polymetry's tag goes: after the name shown
             {
                 const gemui::RawText raw;
-                const std::string name = own.name.empty() ? patternLabel(tp) : own.name;
+                // The Session's name of this clip in place of the pattern's (Indus, 23/12/2026 04:35, « 1+2 »),
+                // cut so that the polymetry's tag keeps its room, never the tag.
+                const auto& names = pr.session.names;
+                const auto cn = names.find(ymseq::Project::SessionState::cellKey(t, tp));
+                const std::string name = cn != names.end() && !cn->second.empty() ? cn->second
+                                         : own.name.empty()                       ? patternLabel(tp)
+                                                                                  : own.name;
                 const int nw = int(gemui::Font::width(name, 12));
+                const int tagRoom = tag.empty() ? 0 : int(gemui::Font::width(tag, 12)) + 4 + 4;
                 if (blk.h >= 24 || tp != se.pat) {
                     std::string shown = name;
-                    while (!shown.empty() && gemui::Font::width(shown, 12) + 6 > blk.w) popChar(shown);
+                    while (!shown.empty() && gemui::Font::width(shown, 12) + 6 + tagRoom > blk.w) popChar(shown);
                     if (!shown.empty()) {
                         const int sw = std::min(nw, int(gemui::Font::width(shown, 12)));
+                        tagX = blk.x + 3 + sw + 4;
                         if (tp != se.pat) p.fill({blk.x + 1, blk.y + 1, sw + 4, 13}, colors::kBlack);
                         p.text(shown, blk.x + 3, blk.y + 1, 12, tp != se.pat ? colors::kWhite : colors::kBlack);
                     }
@@ -2876,8 +3045,15 @@ void ArrangeView::paint(gemui::Painter& p) {
                                !pr.session.notes.at(ymseq::Project::SessionState::cellKey(t, tp)).empty();
             const int barH = blk.h >= 40 ? 4 : 3;
             const int top = blk.y + (noted ? 28 : named ? 15 : 2), bottom = blk.bottom() - 3;
+            // A track with a loop of its own (polymetry, Indus, 22/12/2026 03:53): past its length the loop
+            // plays again from its phase, as the Tracker's Centered shows it; those notes in grey, a dotted
+            // rule where each loop ends, and its length over the pattern's in a tag after the pattern's name.
+            const int ph = poly ? std::clamp(tsq.phase, 0, ownLen - 1) : 0;
+            const auto srcOf = [&](int s) {  // the step of the lane that plays at step s of the block
+                return !poly || s < ownLen ? s : ph + (s - ownLen) % std::max(1, ownLen - ph);
+            };
             int lo = 1 << 20, hi = -(1 << 20);
-            for (int s = 0; s < pat.steps; ++s)
+            for (int s = 0; s < (poly ? std::min(ownLen, pat.steps) : pat.steps); ++s)
                 if (lane.pat[size_t(s)] >= 0) {
                     const int n = noteOf(lane, s);
                     lo = std::min(lo, n);
@@ -2886,20 +3062,39 @@ void ArrangeView::paint(gemui::Painter& p) {
             const int room = std::max(0, bottom - top - barH);  // y range of a bar's top
             const int steps = std::max(1, pat.steps);
             const auto colX = [&](int s) { return blk.x + 2 + (blk.w - 4) * s / steps; };
+            const auto padAt = [&](int s) { return lane.pat[size_t(srcOf(s))]; };
+            const auto tieAt = [&](int s) { return lane.tie[size_t(srcOf(s))]; };
+            const gemui::Color grey = gemui::rgb(0x80, 0x80, 0x80);
             for (int s = 0; s < pat.steps; ++s) {
-                if (lane.pat[size_t(s)] < 0) continue;
-                const int n = noteOf(lane, s);
+                if (padAt(s) < 0) continue;
+                const int n = noteOf(lane, srcOf(s));
                 int d = 1;  // its hold (LaneEditor::noteLenAt)
-                if (lane.tie[size_t(s)])
-                    while (s + d < pat.steps && lane.pat[size_t(s + d)] < 0 && lane.tie[size_t(s + d)]) ++d;
+                if (tieAt(s))
+                    while (s + d < pat.steps && padAt(s + d) < 0 && tieAt(s + d)) ++d;
                 const int ny = hi == lo ? top + room / 2 : top + room - room * (n - lo) / (hi - lo);
                 const int nx = colX(s);
                 // A note right after it: a gap of 1 px between them, so that two notes alike that follow
                 // each other stay two (Indus, 27/11/2026 04:49).
-                const bool follows = s + d < pat.steps && lane.pat[size_t(s + d)] >= 0;
+                const bool follows = s + d < pat.steps && padAt(s + d) >= 0;
                 const int end = colX(s + d) - (follows ? 1 : 0);
                 const int right = std::min(std::max(end, nx + (follows ? 1 : 2)), blk.right() - 2);
-                if (right > nx && room >= 0 && bottom - top >= barH) p.fill({nx, ny, right - nx, barH}, colors::kBlack);
+                if (right > nx && room >= 0 && bottom - top >= barH)
+                    p.fill({nx, ny, right - nx, barH}, poly && s >= ownLen ? grey : colors::kBlack);
+            }
+            if (poly) {
+                // Where each loop ends inside the block: a dotted rule.
+                for (int e = ownLen; e < pat.steps; e += std::max(1, ownLen - ph)) {
+                    const int x = colX(e);
+                    for (int y = blk.y + 2; y < blk.bottom() - 2; y += 2) p.fill({x, y, 1, 1}, colors::kBlack);
+                }
+                const gemui::RawText raw;
+                const int tw = int(gemui::Font::width(tag, 12)) + 4;
+                // After the name shown, on its line.
+                const int tx = named ? tagX : blk.x + 1;
+                if (tx + tw + 2 <= blk.right()) {
+                    p.fill({tx, blk.y + 1, tw, 13}, colors::kBlack);
+                    p.text(tag, tx + 2, blk.y + 1, 12, colors::kWhite);
+                }
             }
             if (it.pass > 0)  // a pass replayed, washed out with white dots
                 for (int y = blk.y + 1; y < blk.bottom() - 1; ++y)
@@ -2908,6 +3103,13 @@ void ArrangeView::paint(gemui::Painter& p) {
         p.setClip(clipBefore.intersect(r));
     }
     p.fill({gx - 2, r.y, 2, r.h}, colors::kBlack);
+    // Where an entry dragged from another window goes, or one dragged here: a 3 px bar down the Song row and
+    // the tracks.
+    if (const int dx = w_.dropX(w_.extDrop_); dx >= gx && dx < r.right()) {
+        p.setClip(lineClip);
+        p.fill({dx - 1, r.y + kRulerH, 3, r.h - kRulerH}, colors::kBlack);
+        p.setClip(clipBefore.intersect(r));
+    }
     // The lasso: a dotted frame from where it was pressed to the pointer.
     if (w_.lasso_) {
         const int x0 = std::min(w_.lassoFrom_.x, w_.lassoTo_.x), x1 = std::max(w_.lassoFrom_.x, w_.lassoTo_.x);
@@ -2989,6 +3191,12 @@ void ArrangeView::paint(gemui::Painter& p) {
             }
         p.setClip(clipBefore.intersect(r));
         trackRule(p, r.x, lr.bottom(), r.w);
+    }
+    // The frame of a grid controller's pads, inside the cells it covers (their tops under the BPM row).
+    if (const Rect cf = w_.ctrlFrameRect(); !cf.empty()) {
+        p.setClip(clipBefore.intersect(Rect{gx, gy, std::max(0, r.right() - gx), std::max(0, r.bottom() - gy)}));
+        SessionGrid::paintFrame(p, cf.inset(4));
+        p.setClip(clipBefore.intersect(r));
     }
     // The play head.
     // From the top of the Bars ruler (Indus, 20/11/2026 04:06) to the bottom.
@@ -3150,6 +3358,10 @@ void ArrangeView::mouseDown(const gemui::MouseEvent& e) {
     const int t = w_.trackAt(e.pos.y);
     if (e.button == gemui::MouseButton::Right) {
         if (item >= 0) w_.blockMenu(item, t, e.pos);
+        else if (e.pos.x >= r.x + kHeadW && e.pos.y >= r.y + kRulerH) {  // after the Song's end: the patterns to add
+            const int n = w_.m_.extras_.seq.song.size();
+            w_.addMenu(e.pos, n - 1);
+        }
         return;
     }
     const auto all = w_.items();
@@ -3359,7 +3571,9 @@ void ArrangeView::mouseDrag(const gemui::MouseEvent& e) {
     if (w_.dragFrom_ < 0) return;
     if (!w_.dragMoved_ && std::abs(e.pos.x - w_.dragAt_.x) <= 5 && std::abs(e.pos.y - w_.dragAt_.y) <= 5) return;
     w_.dragMoved_ = true;
-    const int to = w_.itemAt(e.pos.x);
+    // Over another window that shows the Song: it comes in front and shows where the entry goes.
+    w_.otherDrop_ = w_.m_.songDragOver(e.pos, &w_);
+    const int to = w_.otherDrop_ >= 0 ? -1 : w_.itemAt(e.pos.x);
     if (to != w_.dragTo_) {
         w_.dragTo_ = to;
         repaint();
@@ -3471,21 +3685,36 @@ void ArrangeView::mouseUp(const gemui::MouseEvent& e) {
         repaint();
         return;
     }
-    const int from = w_.dragFrom_, to = w_.dragTo_;
+    const int from = w_.dragFrom_, to = w_.dragTo_, other = w_.otherDrop_;
     const bool moved = w_.dragMoved_;
     w_.dragFrom_ = w_.dragTo_ = -1;
     w_.dragMoved_ = false;
+    w_.otherDrop_ = -1;
+    if (moved) w_.m_.songDragOver({-1 << 20, -1 << 20}, &w_);  // the other window's bar goes
+    // Dropped on another window: a copy of the entry there, Shift: the entry itself.
+    if (moved && from >= 0 && other >= 0) {
+        const auto all = w_.items();
+        if (from < int(all.size())) w_.m_.song_.dropEntry(all[size_t(from)].entry, -1, other, e.mods.shift);
+        w_.keepSel_ = false;
+        w_.refresh();
+        repaint();
+        return;
+    }
     if (moved && from >= 0 && to >= 0) w_.moveEntry(from, to);
     else if (!moved && from >= 0 && w_.keepSel_) w_.selectItem(from, -1, !w_.pressAlt_);
     w_.keepSel_ = false;
     repaint();
 }
 
+bool ArrangeView::escapeCancels() const noexcept { return w_.dragFrom_ >= 0 && w_.dragMoved_; }
+
 // The press ended without a release: every gesture dropped, nothing written (a stroke keeps what it painted).
 void ArrangeView::mouseCancel() {
     w_.laneDrag_ = w_.lanePoint_ = -1;
     w_.levelDrag_ = -1;
     w_.rowDrag_ = -1;
+    if (w_.dragMoved_) w_.m_.songDragOver({-1 << 20, -1 << 20}, &w_);
+    w_.otherDrop_ = -1;
     w_.dragFrom_ = w_.dragTo_ = -1;
     w_.dragMoved_ = false;
     w_.lasso_ = false;
@@ -3645,9 +3874,15 @@ std::string ArrangeView::tipAt(gemui::Point p) const {
     if (const int t = w_.trackAt(p.y); t >= 0) {
         const auto& all = w_.items();
         if (const int pat = w_.cellPattern(all[size_t(item)].entry, t); pat >= 0) {
-            const auto& notes = w_.m_.extras_.seq.session.notes;
-            if (const auto it = notes.find(ymseq::Project::SessionState::cellKey(t, pat)); it != notes.end() && !it->second.empty())
-                return it->second;  // the Session's note of this clip
+            // The Session's name and note of this clip.
+            const auto& ss = w_.m_.extras_.seq.session;
+            const int key = ymseq::Project::SessionState::cellKey(t, pat);
+            const auto nm = ss.names.find(key);
+            const auto it = ss.notes.find(key);
+            const std::string name = nm != ss.names.end() ? nm->second : std::string();
+            const std::string note = it != ss.notes.end() ? it->second : std::string();
+            if (!name.empty() && !note.empty()) return name + "\n" + note;
+            if (!name.empty() || !note.empty()) return name.empty() ? note : name;
         }
     }
     return "Click: select this cell; Shift+click: the rectangle; Ctrl+click: add it or take it out. Double click: open "
@@ -3722,6 +3957,7 @@ void ArrangeMap::paint(gemui::Painter& p) {
         gemui::Color c{};
     };
     std::array<Line, ymseq::kTracks> line{};
+    lines_.fill({0, 0});
     for (uint64_t m = any; m; m &= m - 1) {
         const int t = std::countr_zero(m), k = row[size_t(t)];
         const int y0 = rowY(k), y1 = rowY(k + 1);
@@ -3731,6 +3967,7 @@ void ArrangeMap::paint(gemui::Painter& p) {
         const int sep = !falcon && y1 - y0 >= 3 ? 1 : 0;
         gemui::Color tint{};
         line[size_t(t)] = {y0, std::max(1, y1 - y0 - sep), w_.m_.trackTint(t, tint) ? tint : colors::kBlack};
+        lines_[size_t(t)] = {y0, y1 - y0};
     }
     // A mark on the bars (Indus, 27/11/2026 10:14, 10:26 and 11:03): every 4 bars, as the thicker ticks of
     // the Bars ruler, or every 8, 16... where they would come closer than 6 px; a plain line, grey between the tracks'
@@ -3755,8 +3992,21 @@ void ArrangeMap::paint(gemui::Painter& p) {
         const auto m0 = falcon ? marks_.end() : std::lower_bound(marks_.begin(), marks_.end(), x0);
         const auto m1 = falcon ? marks_.end() : std::lower_bound(m0, marks_.end(), x0 + w);
         for (uint64_t m = played_[i]; m; m &= m - 1) {  // the tracks it plays alone (OP6)
-            const Line& l = line[size_t(std::countr_zero(m))];
+            const int t = std::countr_zero(m);
+            const Line& l = line[size_t(t)];
             p.fill({x0, l.y, w, l.h}, l.c);
+            // A loop of its own shorter than the pattern (polymetry, Indus, 22/12/2026 04:15): the part played
+            // again in grey, as the blocks' notes, a notch of the band's white where each loop ends (none
+            // closer than 3 px).
+            const ymseq::TrackSeq& tsq = pr.tracks[size_t(t)];
+            const int own = tsq.length > 0 && tsq.division < 0 ? tsq.length : 0;
+            if (own > 0 && own < it.len) {
+                const int gx = xAt(it.start + own);
+                if (gx < x0 + w) p.fill({gx, l.y, x0 + w - gx, l.h}, kPolyGrey);
+                const int ph = std::clamp(tsq.phase, 0, own - 1), loop = std::max(1, own - ph);
+                if (int64_t(loop) * a.w >= int64_t(3) * T)
+                    for (int e = own; e < it.len; e += loop) p.fill({xAt(it.start + e), l.y, 1, l.h}, colors::kWhite);
+            }
             for (auto x = m0; x != m1; ++x) p.fill({*x, l.y, 1, l.h}, colors::kWhite);
         }
     }
@@ -3833,8 +4083,18 @@ void ArrangeMap::mouseUp(const gemui::MouseEvent&) { grab_ = -1; }
 void ArrangeMap::mouseCancel() { grab_ = -1; }
 
 std::string ArrangeMap::tipAt(gemui::Point p) const {
-    return p.x >= area().x ? "The whole Song: drag the frame to move the view, or click elsewhere to centre it there"
-                           : std::string();
+    if (p.x < area().x) return {};
+    std::string tip = "The whole Song: drag the frame to move the view, or click elsewhere to centre it there";
+    // The line of a track with a loop of its own: its length first.
+    for (int t = 0; t < ymseq::kTracks; ++t) {
+        const auto [y, h] = lines_[size_t(t)];
+        if (h <= 0 || p.y < y || p.y >= y + h) continue;
+        const ymseq::TrackSeq& tsq = w_.m_.extras_.seq.tracks[size_t(t)];
+        if (tsq.length > 0 && tsq.division < 0)
+            tip = "Own loop of " + std::to_string(tsq.length) + " steps\n" + tip;
+        break;
+    }
+    return tip;
 }
 
 }  // namespace stym::pluginui

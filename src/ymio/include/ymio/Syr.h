@@ -98,7 +98,8 @@
 //   +28 u16 items            items of the order list
 //   +30 u16 loopItem         item the order list goes back to at its end (the Song's restart point)
 //   +32 items × kSyrItemSize: off pattern, u16 bpm (0: none), u16 flags (bit 0 NoteOff entry;
-//     bit 1 reached by a jump back, the high byte then the tempo of the BPM rows before it, 0: none)
+//     bit 1 reached by a jump back, the high byte then the tempo of the BPM rows before it, 0: none;
+//     bits 3-7, in Ticks, reached by a jump back: the speed of the Sxx before it, 0: none)
 //   The order list is the Song walked once (repeats and Loop entries unrolled), then from loopItem the pass that
 //   follows the restart point; a Rest or NoteOff entry plays a pattern of its length without notes.
 // Pattern: u16 steps, off bpmRow (`steps` bytes, 0 or 32 to 255), then `tracks` offsets of the track streams (0: an
@@ -144,7 +145,8 @@
 //   +8  u16 sounds           DMA sounds (256 at most)
 //   +10 u16 trackSound[8]    the sound of each track's own settings
 //   +26 u16 trackGate[8]     gate of each track, as at +30
-//   +42 u8 volume[8][16]     the volume table (0 to 15) of each VOL of each track: its level and the track's
+//   +42 u8 volume[8][16]     the volume table (0 to 15) of each VOL of each track: its level and the track's;
+//                            the low nibble; the high nibble: the table of its hits of RTG, level × 0.92
 //   +170 u16 gain[16]        the gain of each volume table in 1/32768: a sample s (-128 to 127) plays as
 //                            (s × gain + 16384) >> 15; the sum of the eight tracks is not clipped (the writer lowers
 //                            the gains of a module whose mix would leave the 8 bits)
@@ -160,7 +162,8 @@
 //     +16 u32 the first sample played, in the slot (its Start, then the Oxx of the step: one sound per Oxx)
 // Stream of a DMA track (tracks 4 to 11), with the same codes:
 //   $00-$7F note      $80 i  INS (a DMA sound)     $81 v  VOL     $83 xx Sxx     $88 xx Zxx     $8B xx Cxx
-//   $8C hh ll GAT     $8E TIE
+//   $8C hh ll GAT     $8E TIE     $95 n  RTG (STYF only): the note struck again n times (1 to 3) in its
+//   step, every step / (n + 1), at the volume table in the high nibble of its VOL's byte at +42
 //   A looped sound stops at the release of its note (the gate, a step without note or TIE), any sound at a Cxx;
 //   a sound without loop plays to its end.
 // Stream of the bass and treble (stream 12, bit 12 of trackMask): the bxx and txx of every track, step by step,
