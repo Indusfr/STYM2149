@@ -59,7 +59,9 @@ part() {
         "$PKGBUILD" --analyze --root "$stage" "$work/$id.plist" >/dev/null
         local n=0
         while /usr/libexec/PlistBuddy -c "Print :$n" "$work/$id.plist" >/dev/null 2>&1; do
-            /usr/libexec/PlistBuddy -c "Set :$n:BundleIsRelocatable false" "$work/$id.plist"
+            # --analyze does not always write the key: set it whether it is there or not.
+            /usr/libexec/PlistBuddy -c "Delete :$n:BundleIsRelocatable" "$work/$id.plist" >/dev/null 2>&1 || true
+            /usr/libexec/PlistBuddy -c "Add :$n:BundleIsRelocatable bool false" "$work/$id.plist"
             n=$((n + 1))
         done
         args+=(--component-plist "$work/$id.plist")
