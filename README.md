@@ -60,7 +60,9 @@ cd STYM2149-0.9.0-linux-x86_64
 
 ### macOS 11 or later (Apple Silicon or Intel)
 
-`STYM2149-macOS-universal.zip` holds the bundles, universal (arm64 and x86_64), built and checked on GitHub's Macs (auval, pluginval at level 10, clap-validator). There is no installer: copy each bundle to its folder.
+`STYM2149-0.9.0-macos.pkg` installs STYM2149 for every user: the application in `/Applications`, the AU, VST3, VST2 and CLAP in `/Library/Audio/Plug-Ins`, a check box for each. `STYM2149-Suite-0.9.0-macos.pkg` installs STYM2149, STYM2149 Synth and the STYM2149 Player together. The installers are not signed with a Developer ID: the first time, macOS refuses to open one; open **System Settings > Privacy & Security** and click **Open Anyway**. Everything is universal (arm64 and x86_64), built and checked on GitHub's Macs (auval, pluginval at level 10, clap-validator).
+
+Without the installer, `STYM2149-macOS-universal.zip` holds the bundles: copy each one to its folder.
 
 | Bundle | Folder |
 |---|---|
@@ -80,7 +82,7 @@ Then let your host rescan its plugins. The zip also holds an AAX bundle, not sig
 
 ### STYM2149 Player and STYM2149 Synth
 
-The same way: `STYM2149-Player-0.9.0-windows-x64-setup.exe` (or the portable `.zip`) and `STYM2149-Synth-0.9.0-windows-x64-setup.exe` on Windows; the `stym2149-player` and `stym2149-synth` packages (`.deb`, `.rpm`) or their archives on Linux; `STYM2149-Player-macOS-universal.zip` and `STYM2149-Synth-macOS-universal.zip` on macOS, installed as above. Details in the manual, sections [1.4](docs/MANUAL.md#14-stym2149-player) and [1.5](docs/MANUAL.md#15-stym2149-synth).
+The same way: `STYM2149-Player-0.9.0-windows-x64-setup.exe` (or the portable `.zip`) and `STYM2149-Synth-0.9.0-windows-x64-setup.exe` on Windows; the `stym2149-player` and `stym2149-synth` packages (`.deb`, `.rpm`) or their archives on Linux; `STYM2149-Player-0.9.0-macos.pkg` and `STYM2149-Synth-0.9.0-macos.pkg` (or their zips) on macOS. Details in the manual, sections [1.4](docs/MANUAL.md#14-stym2149-player) and [1.5](docs/MANUAL.md#15-stym2149-synth).
 
 ## Build
 

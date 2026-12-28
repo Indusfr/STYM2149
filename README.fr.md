@@ -60,7 +60,9 @@ cd STYM2149-0.9.0-linux-x86_64
 
 ### macOS 11 ou ultérieur (Apple Silicon ou Intel)
 
-`STYM2149-macOS-universal.zip` contient les bundles, universels (arm64 et x86_64), construits et vérifiés sur les Mac de GitHub (auval, pluginval au niveau 10, clap-validator). Il n'y a pas d'installateur : copiez chaque bundle dans son dossier.
+`STYM2149-0.9.0-macos.pkg` installe STYM2149 pour tous les utilisateurs : l'application dans `/Applications`, les AU, VST3, VST2 et CLAP dans `/Library/Audio/Plug-Ins`, une case pour chacun. `STYM2149-Suite-0.9.0-macos.pkg` installe ensemble STYM2149, STYM2149 Synth et le STYM2149 Player. Les installeurs ne sont pas signés avec un Developer ID : la première fois, macOS refuse d'en ouvrir un ; ouvrez **Réglages Système > Confidentialité et sécurité** et cliquez sur **Ouvrir quand même**. Tout est universel (arm64 et x86_64), construit et vérifié sur les Mac de GitHub (auval, pluginval au niveau 10, clap-validator).
+
+Sans l'installeur, `STYM2149-macOS-universal.zip` contient les bundles : copiez chacun dans son dossier.
 
 | Bundle | Dossier |
 |---|---|
@@ -80,7 +82,7 @@ Faites ensuite relire ses plugins à votre hôte. Le zip contient aussi un bundl
 
 ### STYM2149 Player et STYM2149 Synth
 
-De la même façon : `STYM2149-Player-0.9.0-windows-x64-setup.exe` (ou le `.zip` portable) et `STYM2149-Synth-0.9.0-windows-x64-setup.exe` sous Windows ; les paquets `stym2149-player` et `stym2149-synth` (`.deb`, `.rpm`) ou leurs archives sous Linux ; `STYM2149-Player-macOS-universal.zip` et `STYM2149-Synth-macOS-universal.zip` sous macOS, installés comme ci-dessus. Détails dans le manuel, sections [1.4](docs/MANUAL.fr.md#14-stym2149-player) et [1.5](docs/MANUAL.fr.md#15-stym2149-synth).
+De la même façon : `STYM2149-Player-0.9.0-windows-x64-setup.exe` (ou le `.zip` portable) et `STYM2149-Synth-0.9.0-windows-x64-setup.exe` sous Windows ; les paquets `stym2149-player` et `stym2149-synth` (`.deb`, `.rpm`) ou leurs archives sous Linux ; `STYM2149-Player-0.9.0-macos.pkg` et `STYM2149-Synth-0.9.0-macos.pkg` (ou leurs zips) sous macOS. Détails dans le manuel, sections [1.4](docs/MANUAL.fr.md#14-stym2149-player) et [1.5](docs/MANUAL.fr.md#15-stym2149-synth).
 
 ## Construire
 

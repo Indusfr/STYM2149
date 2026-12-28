@@ -151,6 +151,30 @@ jobs:
             ditto -c -k --keepParent "$d" "../${d/-macOS/-macOS-universal}.zip"
           done
 
+      # The four installers, as on Windows: STYM2149, STYM2149 Synth, the STYM2149 Player and the Suite,
+      # made by Apple's pkgbuild and productbuild from the signed bundles.
+      - name: Installers
+        run: |
+          version=$(sed -n 's/^project(STYM2149 VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          packaging/macos/make_pkgs.sh "$version" "$ARTEFACTS" "$SYNTH" "$PLAYER" installers
+          ls -l installers
+          # The Suite installed on the runner, everything checked where it should be.
+          sudo installer -pkg "installers/STYM2149-Suite-$version-macos.pkg" -target /
+          for f in /Applications/STYM2149.app "/Applications/STYM2149 Synth.app" "/Applications/STYM2149 Player.app" \
+                   /Library/Audio/Plug-Ins/Components/STYM2149.component "/Library/Audio/Plug-Ins/VST3/STYM2149 Synth.vst3" \
+                   /Library/Audio/Plug-Ins/VST/STYM2149.vst /Library/Audio/Plug-Ins/CLAP/STYM2149.clap \
+                   "/Library/Application Support/STYM2149/Languages/fr.po" /Library/Documentation/STYM2149/MANUAL.pdf \
+                   /usr/local/bin/stym2149-player-cli /usr/local/share/man/man1/stym2149.1; do
+            [ -e "$f" ] || { echo "::error::the Suite did not install $f"; exit 1; }
+          done
+          /usr/local/bin/stym2149-player-cli --version
+          pkgutil --pkgs | grep io.github.indusfr
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: STYM2149-macOS-installers
+          path: installers/*.pkg
+
       - uses: actions/upload-artifact@v4
         with:
           name: STYM2149-macOS-universal

@@ -133,7 +133,21 @@ Bibliothèques d'exécution : les plugins et l'application utilisent ALSA, FreeT
 
 ### 1.3 macOS
 
-STYM2149, STYM2149 Synth et le STYM2149 Player tournent sous macOS 11 ou ultérieur, sur les Mac Apple Silicon comme Intel : chaque binaire est universel (arm64 et x86_64). Ils sont construits, vérifiés et empaquetés par l'intégration continue du dépôt public, sur les Mac de GitHub : auval, pluginval au niveau 10 et clap-validator pour les plugins de STYM2149 et de STYM2149 Synth. Chaque programme est livré en zip :
+STYM2149, STYM2149 Synth et le STYM2149 Player tournent sous macOS 11 ou ultérieur, sur les Mac Apple Silicon comme Intel : chaque binaire est universel (arm64 et x86_64). Ils sont construits, vérifiés et empaquetés par l'intégration continue du dépôt public, sur les Mac de GitHub : auval, pluginval au niveau 10 et clap-validator pour les plugins de STYM2149 et de STYM2149 Synth, et la Suite installée sur le Mac. Chaque programme est livré avec un installeur et en zip.
+
+**Installeurs**. Quatre `.pkg`, comme les quatre setups de Windows : `STYM2149-<version>-macos.pkg`, `STYM2149-Synth-<version>-macos.pkg`, `STYM2149-Player-<version>-macos.pkg`, et `STYM2149-Suite-<version>-macos.pkg`, qui réunit les trois. Chacun montre la licence, puis une case par partie (**Personnaliser**) : l'application, chaque format de plugin, les langues des infobulles, les manuels ; la Suite les regroupe par programme. Ils installent pour tous les utilisateurs et demandent un mot de passe d'administrateur :
+
+| Partie | Dossier |
+|---|---|
+| Applications | `/Applications` |
+| AU, VST3, VST2, CLAP | `/Library/Audio/Plug-Ins/Components`, `VST3`, `VST`, `CLAP` |
+| Langues des infobulles | `/Library/Application Support/<programme>/Languages` |
+| `stym2149-player-cli` | `/usr/local/bin`, ses `Assets` dans `/Library/Application Support/STYM2149 Player` |
+| Manuels et licence | `/Library/Documentation/<programme>` ; les pages man dans `/usr/local/share/man` |
+
+Une partie a le même identifiant dans chaque installeur : la Suite s'installe par-dessus un programme installé seul, et l'inverse. Les installeurs ne sont pas signés avec un Developer ID : macOS refuse d'en ouvrir un la première fois. Ouvrez **Réglages Système > Confidentialité et sécurité**, puis **Ouvrir quand même** sous le message sur l'installeur (jusqu'à macOS 14, un clic droit sur le `.pkg` > **Ouvrir** fait de même). Ce qu'il installe n'a pas de quarantaine. Pour désinstaller, supprimez les bundles et dossiers ci-dessus ; `pkgutil --pkgs | grep indusfr` liste les reçus, `sudo pkgutil --forget <id>` en retire un. L'AAX n'est pas dans les installeurs.
+
+**Zips**. Chaque programme est aussi livré en zip :
 
 | Zip | Contenu |
 |---|---|
@@ -141,7 +155,7 @@ STYM2149, STYM2149 Synth et le STYM2149 Player tournent sous macOS 11 ou ultéri
 | `STYM2149-Synth-macOS-universal.zip` | `STYM2149 Synth.component`, `STYM2149 Synth.vst3`, `STYM2149 Synth.vst`, `STYM2149 Synth.clap`, `STYM2149 Synth.app` |
 | `STYM2149-Player-macOS-universal.zip` | `STYM2149 Player.app`, `stym2149-player-cli` et son dossier `Assets` |
 
-Chaque zip contient aussi `LICENSE`, ce manuel en anglais et en français, en Markdown et en PDF (dossier `docs`), et les pages man (dossier `man`). Il n'y a pas d'installeur : copiez chaque bundle dans son dossier, pour votre utilisateur (ci-dessous) ou pour tous (les mêmes dossiers sous `/Library` au lieu de `~/Library`).
+Chaque zip contient aussi `LICENSE`, ce manuel en anglais et en français, en Markdown et en PDF (dossier `docs`), et les pages man (dossier `man`). Sans l'installeur, copiez chaque bundle dans son dossier, pour votre utilisateur (ci-dessous) ou pour tous (les mêmes dossiers sous `/Library` au lieu de `~/Library`).
 
 | Bundle | Dossier |
 |---|---|
@@ -171,7 +185,7 @@ Le STYM2149 Player, la vue Player seule en application (son icône : la puce de 
 
 - **Windows** : `STYM2149-Player-<version>-windows-x64-setup.exe` l'installe pour tous les utilisateurs dans `C:\Program Files\PRISM\STYM2149 Player` (droits administrateur), avec une entrée du menu Démarrer, une icône de bureau au choix et un désinstalleur, les langues des infobulles dans `C:\ProgramData\STYM2149 Player\Languages` ; il s'installe à côté de STYM2149. `STYM2149-Player-<version>-windows-x64.zip` ne s'installe pas : on l'extrait où l'on veut (une clé USB aussi) et on lance `STYM2149 Player.exe` ; il lit le dossier `Languages` placé à côté de lui.
 - **Linux** : `STYM2149-Player-<version>-linux-x86_64.tar.gz` se lance tel qu'extrait (`./"STYM2149 Player"`, le dossier `Languages` à côté) ; son `./install.sh` l'installe pour l'utilisateur (`~/.local/bin`, une entrée de menu et son icône, les langues dans `~/.local/share/STYM2149 Player/Languages`), `./install.sh --uninstall` le retire. Pour tout le système, `stym2149-player_…_amd64.deb` et `stym2149-player-….x86_64.rpm` (commande `stym2149-player`, langues dans `/usr/share/STYM2149 Player/Languages`).
-- **macOS** : `STYM2149-Player-macOS-universal.zip` (section 1.3) : `STYM2149 Player.app` dans `/Applications`, `stym2149-player-cli` avec son dossier `Assets` où vous voulez.
+- **macOS** : `STYM2149-Player-<version>-macos.pkg` (ou la Suite) installe `STYM2149 Player.app` dans `/Applications` et `stym2149-player-cli` dans `/usr/local/bin` (section 1.3) ; sans lui, `STYM2149-Player-macOS-universal.zip` : `STYM2149 Player.app` dans `/Applications`, `stym2149-player-cli` avec son dossier `Assets` où vous voulez.
 
 Ses réglages sont rangés à part de ceux de STYM2149, dans un dossier `STYM2149 Player`.
 
@@ -216,7 +230,7 @@ STYM2149 Synth est la vue Synth de STYM2149 (section 2.6) seule, (son icône : l
 
 - **Windows** : `STYM2149-Synth-<version>-windows-x64-setup.exe` installe, pour tous les utilisateurs (droits d'administrateur), les plugins 64 bits et l'application, chacun un composant que vous pouvez écarter : VST3 et VST2 dans les dossiers choisis sur leurs propres pages (`C:\Program Files\Common Files\VST3\PRISM` et `C:\Program Files\VstPlugins\PRISM` proposés, comme pour STYM2149), CLAP dans `C:\Program Files\Common Files\CLAP`, l'application dans `C:\Program Files\PRISM\STYM2149 Synth` avec son entrée du menu Démarrer, les langues dans `C:\ProgramData\STYM2149 Synth\Languages`. Il s'installe et se désinstalle à côté de STYM2149 et du STYM2149 Player.
 - **Linux** : le paquet `stym2149-synth`, `.deb` (Debian, Ubuntu : `sudo apt install ./stym2149-synth_<version>_amd64.deb`) ou `.rpm` (Fedora, AlmaLinux : `sudo dnf install ./stym2149-synth-<version>.x86_64.rpm`), installe pour tous les utilisateurs les plugins dans `/usr/lib/vst3`, `/usr/lib/vst`, `/usr/lib/lv2` et `/usr/lib/clap`, l'application (commande `stym2149-synth`) avec son entrée de menu, les langues dans `/usr/share/STYM2149 Synth/Languages` ; il s'installe à côté du paquet `stym2149`. Sans accès root, `STYM2149-Synth-<version>-linux-x86_64.tar.gz` ; son `./install.sh` installe les plugins dans `~/.vst3`, `~/.vst`, `~/.lv2` et `~/.clap`, l'application dans `~/.local/bin` avec une entrée de menu, les langues dans `~/.local/share/STYM2149 Synth/Languages` ; `./install.sh --uninstall` les retire.
-- **macOS** : `STYM2149-Synth-macOS-universal.zip` (section 1.3), les bundles AU, VST3, VST2 et CLAP et `STYM2149 Synth.app`, copiés comme ceux de STYM2149.
+- **macOS** : `STYM2149-Synth-<version>-macos.pkg` (ou la Suite, section 1.3) ; sans lui, `STYM2149-Synth-macOS-universal.zip`, les bundles AU, VST3, VST2 et CLAP et `STYM2149 Synth.app`, copiés comme ceux de STYM2149.
 
 Ses réglages sont rangés à part de ceux de STYM2149, dans un dossier `STYM2149 Synth`.
 
