@@ -63,7 +63,7 @@ renvoie sa valeur ou non.
 
 ### 1.3 Settings of, et le cadre DEVELOPER
 
-Indus, 26/12/2026. **Settings of**, en haut de GRID, liste les ports qui ont le rôle **Controller** dans
+**Settings of**, en haut de GRID, liste les ports qui ont le rôle **Controller** dans
 PORTS : les rangées en dessous (Brand, Model, Rows, Columns, First note, Session, Tracker, Scale...) montrent et
 changent les réglages du contrôleur choisi là, chaque contrôleur gardant les siens ; sans aucun, son menu dit de donner
 le rôle Controller à un port, et **Detect: press a pad...** donne ce rôle au port du pad frappé. Le cadre PORTS montre
@@ -77,7 +77,7 @@ les notes et les pads reçus s'affichent dans le MIDI monitor), **Files** (Reloa
 controllers folder, Copy this file to my folder, Export controller..., Import controller..., 5.5) et **Check** (Test the lights, Check pad by pad..., Learn a new grid..., Learn a keyboard..., 2.9).
 
 **Les voyants des clips sur les contrôleurs sans RVB ni canal de pulsation qui ont des couleurs de pistes** (Exquis,
-Push 1, APC mini, FLkey, FLkey 2 ; Indus, 26/12/2026) : un clip joué est la couleur de sa piste puis éteint au
+Push 1, APC mini, FLkey, FLkey 2) : un clip joué est la couleur de sa piste puis éteint au
 tempo, un clip en attente sa couleur puis vert ; la ligne ou le pas joué dans le Tracker, le Sequencer et le Piano
 Roll, et un clip sans couleur, vert puis éteint. En Session, l'Exquis les fait pulser lui-même au tempo : un clip joué
 dans sa couleur, en attente en vert, en arrêt en rouge.
@@ -112,14 +112,14 @@ clavier et l'en fait revenir ; il est allumé, vert tant que le clavier est acti
 | Tracker (sinon) | **Lignes**, comme le Channel Rack de FL Studio : une rangée par piste, une colonne par ligne | lignes et pistes |
 | Piano Roll | **Pas à pas** : une colonne par pas, une rangée par note ; un pad n'écrit que si son **Step** est allumé | pas et notes |
 | Sequencer | **Arrangement**, comme à l'écran : une colonne par entrée du Song, une rangée par piste | entrées (gauche, droite) et pistes (haut, bas) |
-| Synth, ou le clavier activé | **Clavier** par quartes : rien n'est écrit sans Step ni Rec (Indus, 23/12/2026) | l'octave |
+| Synth, ou le clavier activé | **Clavier** par quartes : rien n'est écrit sans Step ni Rec | l'octave |
 
 Avec un contrôleur à grille, le Piano Roll et le Sequencer dessinent le cadre du contrôleur comme
 la Session (toujours) : autour des pas et des notes couverts par ses pads, ou des entrées du Song et des pistes ; la
 fenêtre défile pour le montrer quand les flèches le déplacent. Une flèche est allumée là où le cadre peut aller,
 éteinte en butée, dans chaque fenêtre et sur le clavier (une octave de plus).
 
-**Un contrôleur dédié à une fenêtre** (Indus, 16/12/2026). Avec plusieurs contrôleurs, chacun peut
+**Un contrôleur dédié à une fenêtre**. Avec plusieurs contrôleurs, chacun peut
 s'en tenir à une fenêtre : le cadre **WINDOWS** de **Settings > Controllers** a une ligne par fenêtre, **Main window**,
 **Session**, **Tracker**, **Sequencer**, **Piano Roll** et **Mixer**, et son contrôleur :
 
@@ -131,7 +131,7 @@ s'en tenir à une fenêtre : le cadre **WINDOWS** de **Settings > Controllers** 
   à une autre fenêtre, il garde la première. Il travaille alors sur la plus en avant de ses fenêtres ouvertes (sur la
   fenêtre principale quand aucune des autres ne l'est), et un pad met celle-ci devant, ou la première d'entre elles
   quand aucune n'est ouverte. Le cadre WINDOWS les affiche ; PORTS montre le rôle seul.
-- l'un des ports de rôle **Keyboard** (Indus, 23/12/2026) : ce clavier joue et écrit dans cette fenêtre,
+- l'un des ports de rôle **Keyboard** : ce clavier joue et écrit dans cette fenêtre,
   quelle que soit la fenêtre devant : dans le Tracker, à son curseur avec Edit allumé ; dans le Piano Roll, à son pas
   avec Step allumé ; sur la fenêtre principale, la Session ou le Sequencer il joue seulement. Ses messages passent par
   la map MIDI (3) à la place de cette fenêtre : une commande apprise sur l'un de ses potentiomètres ou boutons agit sur
@@ -192,12 +192,12 @@ les clips, un clip qui enregistre pulse entre le rouge et sa couleur, un clip en
 - **Deux grilles réunies** : deux contrôleurs du même fichier (deux Launchpad, deux APC mini) ouverts sur
   deux ports font une grille deux fois plus large : le cadre du second est à côté de celui du premier et le suit.
   **Settings > Controllers > Two grids: one** (activé par défaut) les sépare.
-- **Vertical ou horizontal** (Indus, 20/12/2026) : **Settings > Controllers > Session** fait tourner les pads
+- **Vertical ou horizontal** : **Settings > Controllers > Session** fait tourner les pads
   d'un quart : **Horizontal**, une rangée par piste et une colonne par pattern (les 4 rangées du Fire portent alors 4
   pistes et ses 16 colonnes 16 patterns) ; ses flèches, ses boutons PATTERN et GRID et ses boutons de scène tournent
   avec eux (les 4 boutons Mute/Solo du Fire deviennent les boutons de piste : les boutons à droite de la grille arrêtent
   alors la piste de leur rangée, ceux du dessous lancent le pattern de leur colonne). **As the window** (comme la
-  fenêtre) par défaut (Indus, 22/12/2026) : les pads tournent avec le **Layout** de la fenêtre Session (5.14 du
+  fenêtre) par défaut : les pads tournent avec le **Layout** de la fenêtre Session (5.14 du
   manuel) ; **Vertical** ou **Horizontal** les garde ainsi quoi que montre la fenêtre. Pas sur une grille dont la rangée du haut est la
   navigation, ni sur les pages batterie, patterns, gammes ou projets, ni pendant la vérification ou l'apprentissage
   des pads.
@@ -224,20 +224,20 @@ son premier son de batterie, à la longueur de la figure de saisie) ou retire la
 la piste courante. Les flèches avancent de la moitié des pads (lignes à gauche et à droite, pistes en haut et en bas) ;
 les boutons de scène coupent et mettent en solo la piste de la rangée.
 
-**Vertical** (Indus, 20/12/2026 ; **Settings > Controllers > Tracker**) : la grille tournée d'un quart, comme
+**Vertical** (**Settings > Controllers > Tracker**) : la grille tournée d'un quart, comme
 la fenêtre du Tracker la montre : une colonne par piste et les lignes vers le bas, les flèches et les boutons tournés
 avec elle (les boutons de piste coupent et mettent alors en solo la piste de la colonne). Vertical par défaut sur une
 grille de 8 rangées ou plus (Launchpad, Push, APC), horizontal sur les 4 rangées du Fire et les grilles plus petites.
 Les lignes d'une piste (le FLkey) ne tournent pas.
 
-**Le cadre** (Indus, 21/12/2026) : le Tracker entoure en rouge les lignes et les pistes couvertes par les pads
+**Le cadre** : le Tracker entoure en rouge les lignes et les pistes couvertes par les pads
 (en pointillés en monochrome), les seules lignes de la piste courante sur un FLkey ; quand les flèches le sortent de la
 vue, la fenêtre défile pour le montrer (ses lignes, sauf en Centered, qui suit la ligne jouée). Le cadre est fermé
 après la dernière colonne, piste Digidrum fusionnée dans la colonne de sa voix YM comprise ; en Centered pendant la
 lecture, dans le Tracker comme dans le Piano Roll, il garde toutes ses lignes ou tous ses pas sur le pattern ou le clip
-d'avant ou d'après (Indus, 23/12/2026).
+d'avant ou d'après.
 
-**Toutes les lignes** (Indus, 22/12/2026) : les pads montrent autant de lignes qu'ils ont de colonnes (16 sur le
+**Toutes les lignes** : les pads montrent autant de lignes qu'ils ont de colonnes (16 sur le
 Fire), les autres atteintes par les flèches. En lecture, les pads suivent la ligne jouée page par page même sans le
 Follow du Tracker ; à l'arrêt, ils vont à la page du curseur du Tracker quand il les quitte.
 
@@ -330,7 +330,7 @@ s'enregistrent.
 
 ### 2.8 Éditer sans la souris
 
-Indus, 12/12/2026 (lot 3) : les commandes ci-dessous s'apprennent dans la MIDI map (*Command*), ou s'écrivent
+Les commandes ci-dessous s'apprennent dans la MIDI map (*Command*), ou s'écrivent
 dans la `map` d'un contrôleur. Le mode DAW du Launchkey les a sur ses propres boutons.
 
 | Commande | Ce qu'elle fait |
@@ -348,7 +348,7 @@ dans la `map` d'un contrôleur. Le mode DAW du Launchkey les a sur ses propres b
 
 ### 2.9 Vérifier un contrôleur, apprendre une grille inconnue
 
-Indus, 12/12/2026 (lot 3). Dans **Settings > Controllers**, le menu de **Check** (cadre DEVELOPER, 1.3) :
+Dans **Settings > Controllers**, le menu de **Check** (cadre DEVELOPER, 1.3) :
 
 - **Check pad by pad...** allume en vert chaque pad du port de la grille, puis chaque bouton de son fichier, l'un
   après l'autre. Appuyez sur celui qui est allumé : STYM2149 note ce qui est arrivé (son message, son canal et sa
@@ -451,7 +451,7 @@ vérifier sur chaque appareil : une correction, c'est une copie du fichier dans 
 sans aucune garantie (articles 15 et 16 de la GNU AGPLv3), et cela vaut aussi pour les contrôleurs, même ceux marqués
 *Testé*. *D'après la documentation* : le fichier a été écrit d'après le guide de programmation du constructeur, sans
 avoir été essayé sur l'appareil ; *À tester* : un appareil est là pour l'essayer ; *Testé en partie*, *Testé* :
-essayé, avec la date, le testeur et le firmware. **Settings > Controllers > Status** montre l'état du contrôleur en
+essayé, avec le testeur et le firmware. **Settings > Controllers > Status** montre l'état du contrôleur en
 service. Un rapport de test (2.9) aide à faire monter un fichier. Les noms de produits sont des marques de leurs
 propriétaires ; STYM2149 n'a aucun lien avec eux. Ce tableau est fait depuis les fichiers
 (`tools/docs/controller_status.py`).
@@ -465,7 +465,7 @@ propriétaires ; STYM2149 n'a aucun lien avec eux. Ce tableau est fait depuis le
 | Akai APC mini | `akai-apc-mini` | D'après la documentation | - |
 | Akai APC mini mk2 | `akai-apc-mini-mk2` | D'après la documentation | - |
 | Akai APC40 mkII | `akai-apc40-mk2` | D'après la documentation | - |
-| Akai Fire | `akai-fire` | Testé | le 2026-12-23, par Indus |
+| Akai Fire | `akai-fire` | Testé | par Indus |
 | Akai MPD218 (preset 1) | `akai-mpd218` | D'après la documentation | - |
 | Akai MPD226 (preset 1, pads only) | `akai-mpd226` | D'après la documentation | - |
 | Arturia BeatStep (relative) | `arturia-beatstep` | D'après la documentation | - |
@@ -474,38 +474,38 @@ propriétaires ; STYM2149 n'a aucun lien avec eux. Ce tableau est fait depuis le
 | Behringer BCR2000 (preset 1) | `behringer-bcr2000` | D'après la documentation | - |
 | Behringer X-Touch Mini (standard mode, layer A) | `behringer-x-touch-mini` | D'après la documentation | - |
 | Generic keyboard | `generic-keyboard` | D'après la documentation | - |
-| Intuitive Instruments Exquis | `intuitive-exquis` | À tester | par Indus |
+| Intuitive Instruments Exquis | `intuitive-exquis` | À tester | - |
 | KORG nanoKONTROL | `korg-nanokontrol` | D'après la documentation | - |
 | KORG nanoKONTROL Studio | `korg-nanokontrol-studio` | D'après la documentation | - |
 | KORG nanoKONTROL2 | `korg-nanokontrol2` | D'après la documentation | - |
 | KORG nanoPAD2 (scene 1) | `korg-nanopad2` | D'après la documentation | - |
 | Native Instruments Komplete Kontrol A and M (MIDI mode) | `ni-komplete-kontrol-a-m` | D'après la documentation | Controller Editor template STYM2149 |
-| Native Instruments Komplete Kontrol S MK2 / MK3, A, M (DAW mode) | `ni-komplete-kontrol-daw` | À tester | par Indus, Kontrol S49 MK2; NI's Host Integration must run |
-| Native Instruments Komplete Kontrol S49 / S61 / S88 MK2 (MIDI mode) | `ni-komplete-kontrol-s-mk2` | À tester | par Indus, Kontrol S49 MK2; Controller Editor template STYM2149 |
+| Native Instruments Komplete Kontrol S MK2 / MK3, A, M (DAW mode) | `ni-komplete-kontrol-daw` | À tester | NI's Host Integration must run |
+| Native Instruments Komplete Kontrol S49 / S61 / S88 MK2 (MIDI mode) | `ni-komplete-kontrol-s-mk2` | À tester | Controller Editor template STYM2149 |
 | Native Instruments Komplete Kontrol S49 / S61 / S88 MK3 (MIDI mode) | `ni-komplete-kontrol-s-mk3` | D'après la documentation | Controller Editor template STYM2149 |
 | Native Instruments Maschine Mikro MK3 (MIDI mode) | `ni-maschine-mikro-mk3` | D'après la documentation | Controller Editor template STYM2149 |
-| Native Instruments Maschine MK3 / + (MIDI mode) | `ni-maschine-mk3` | À tester | par Indus, Maschine+ in controller mode; Controller Editor template STYM2149 |
-| Native Instruments Maschine Studio (MIDI mode) | `ni-maschine-studio` | À tester | par Indus, for sale: test first; Controller Editor template STYM2149 |
-| Novation FLkey 37 / 49 / 61 | `novation-flkey` | À tester | par Indus, FLkey 37, for sale: test first |
+| Native Instruments Maschine MK3 / + (MIDI mode) | `ni-maschine-mk3` | À tester | Controller Editor template STYM2149 |
+| Native Instruments Maschine Studio (MIDI mode) | `ni-maschine-studio` | À tester | Controller Editor template STYM2149 |
+| Novation FLkey 37 / 49 / 61 | `novation-flkey` | À tester | - |
 | Novation FLkey 2 (DAW mode) | `novation-flkey-2-daw` | D'après la documentation | after the facts of FL Studio's script |
-| Novation FLkey 37 / 49 / 61 (DAW mode) | `novation-flkey-daw` | À tester | par Indus, FLkey 37, for sale: test first |
+| Novation FLkey 37 / 49 / 61 (DAW mode) | `novation-flkey-daw` | À tester | - |
 | Novation Launch Control (factory template 1) | `novation-launch-control` | D'après la documentation | - |
 | Novation Launch Control XL (MK1, MK2) | `novation-launch-control-xl` | D'après la documentation | - |
-| Novation Launch Control XL 3 (DAW mode) | `novation-launch-control-xl-3` | À tester | par Indus, Launch Control XL 3 |
+| Novation Launch Control XL 3 (DAW mode) | `novation-launch-control-xl-3` | À tester | - |
 | Novation Launchkey Mini MK3 (DAW mode) | `novation-launchkey-mini-mk3-daw` | D'après la documentation | - |
-| Novation Launchkey Mini MK4 | `novation-launchkey-mini-mk4` | À tester | par Indus, Launchkey Mini 25 MK4 |
-| Novation Launchkey Mini MK4 (DAW mode) | `novation-launchkey-mini-mk4-daw` | À tester | par Indus, Launchkey Mini 25 MK4 |
+| Novation Launchkey Mini MK4 | `novation-launchkey-mini-mk4` | À tester | - |
+| Novation Launchkey Mini MK4 (DAW mode) | `novation-launchkey-mini-mk4-daw` | À tester | - |
 | Novation Launchkey MK3 (DAW mode) | `novation-launchkey-mk3-daw` | D'après la documentation | - |
-| Novation Launchkey MK4 (25 to 88) | `novation-launchkey-mk4` | À tester | par Indus, Launchkey 49 MK4 |
-| Novation Launchkey MK4 (DAW mode) | `novation-launchkey-mk4-daw` | À tester | par Indus, Launchkey 49 MK4 |
+| Novation Launchkey MK4 (25 to 88) | `novation-launchkey-mk4` | À tester | - |
+| Novation Launchkey MK4 (DAW mode) | `novation-launchkey-mk4-daw` | À tester | - |
 | Novation Launchpad Mini MK3 | `novation-launchpad-mini-mk3` | D'après la documentation | - |
 | Novation Launchpad MK2 | `novation-launchpad-mk2` | D'après la documentation | - |
 | Novation Launchpad Pro | `novation-launchpad-pro` | D'après la documentation | - |
-| Novation Launchpad Pro MK3 | `novation-launchpad-pro-mk3` | Testé | le 2026-12-23, par Indus |
+| Novation Launchpad Pro MK3 | `novation-launchpad-pro-mk3` | Testé | par Indus |
 | Novation Launchpad, Launchpad S, Launchpad Mini | `novation-launchpad-s` | D'après la documentation | - |
 | Novation Launchpad X | `novation-launchpad-x` | D'après la documentation | - |
-| Yamaha MOTIF ES (sliders on the Mixer) | `yamaha-motif-es` | À tester | par Indus, Motif ES6 |
-| Yamaha RS7000 (keyboard on patterns) | `yamaha-rs7000` | À tester | par Indus |
+| Yamaha MOTIF ES (sliders on the Mixer) | `yamaha-motif-es` | À tester | - |
+| Yamaha RS7000 (keyboard on patterns) | `yamaha-rs7000` | À tester | - |
 <!-- controller-status:end -->
 
 ### 4.2 Novation Launchpad Pro MK3
@@ -579,7 +579,7 @@ viendront après la 0.9.0.
 | APC mini mk2 | 8 x 8, palette RVB, pulsation | les mêmes |
 | APC40 mkII | 5 x 8, palette, pulsation | faders, lancement de scène, Stop All Clips, Shift, Play, Record |
 
-**Comme avec Ableton Live (Indus, 13/12/2026).**
+**Comme avec Ableton Live.**
 
 APC mini et APC mini mk2 (les fonctions imprimées sous leurs boutons) :
 
@@ -633,7 +633,7 @@ NOTE (SNAP) l'aimantation du Piano Roll, PLAY (WAIT) Rec attend la première not
 (COUNTDOWN) une mesure de décompte, BROWSER (UNDO) Annuler. Les LED de rangée à gauche montrent les clips joués
 (Session) ou la piste courante (Tracker, Sequencer). L'écran est envoyé au plus toutes les 50 ms.
 
-, après les tests d'Indus sur son Fire : le Fire éteint son écran au bout d'environ 10 s sans message, STYM2149
+, après des tests sur un Fire : le Fire éteint son écran au bout d'environ 10 s sans message, STYM2149
 le renvoie donc toutes les 5 s, et l'efface à la fermeture du port. **ALT** tenu fait des quatre potentiomètres les
 potentiomètres 5 à 8 de la page (`knob@4` à `knob@7`), leurs noms à l'écran tant qu'il est tenu. La valeur d'un
 potentiomètre tourné s'efface 1 s après son dernier changement, sauf si un potentiomètre est encore touché ; le tempo
@@ -724,10 +724,10 @@ de potentiomètres.
 Claviers : les touches jouent la piste courante sur leur port MIDI (rôle **Keyboard**) ; le reste passe par leur second
 port, le **port DAW** (« Launchkey 49 MK4 DAW », « MIDIIN2 (Launchkey 49 MK4) » sous Windows), qui a un fichier d'usine :
 lui donner le rôle **Controller** dans Settings > Controllers (reconnu, il s'ouvre tout seul). À l'ouverture le clavier
-passe en mode DAW (`9F 0C 7F`) ; il en sort à la fermeture. Le Launchkey et le FLkey sont le même clavier (Indus) : les
+passe en mode DAW (`9F 0C 7F`) ; il en sort à la fermeture. Le Launchkey et le FLkey sont le même clavier : les
 mêmes messages, les fonctions sérigraphiées sur chacun.
 
-**Le rôle Screen** (Indus, 23/12/2026 ; dans l'application autonome). Le port des touches en rôle **Keyboard** et le port DAW sans rôle
+**Le rôle Screen** (dans l'application autonome). Le port des touches en rôle **Keyboard** et le port DAW sans rôle
 donné, le port DAW du Launchkey MK4 et du Mini MK4 s'ouvre tout seul avec le rôle **Screen**, son entrée activée ou non
 dans Audio/MIDI settings : le clavier passe en mode DAW pour son seul écran (la piste, le pattern, le potentiomètre
 tourné), ses pads sur la disposition Drum autonome et ses encodeurs (et les faders du MK4) sur le Custom Mode 1, pour
@@ -815,7 +815,7 @@ e), le tempo tourné en Control, puis la piste (numéro et nom), le pattern et l
 montre un instant la nouvelle page ou piste quand elles changent. : la rangée Solo/Arm en mode Arm arrête le clip
 de la piste (rouge tant qu'il joue) ; Shift + Solo met la piste seule en solo, Shift + Mute rend toutes les pistes
 audibles ; Shift + un encodeur de la rangée 2 règle le Send B ; Shift + Record le Rec des clips. Écrit d'après le *Launch Control XL 3 Programmer's Reference Guide* v1.0 de Novation ; à essayer
-sur celui d'Indus.
+sur un appareil.
 
 ### 4.10b Novation Launch Control XL (MK1, MK2)
 
@@ -899,7 +899,7 @@ minutes.
 
 ### 4.15 Clavier générique
 
-Indus, 13/12/2026. Un port qu'aucun fichier ne reconnaît, mis sur le rôle *Controller* dans le cadre PORTS
+Un port qu'aucun fichier ne reconnaît, mis sur le rôle *Controller* dans le cadre PORTS
 de **Settings > Controllers** (sans taille de grille choisie pour lui), s'ouvre comme un clavier générique ; le port de
 grille lui-même reste une grille de **Rows** x **Columns** (les Akai MPK, les claviers Nektar et M-Audio, tout clavier USB) :
 
@@ -915,7 +915,7 @@ Un clavier qui envoie d'autres numéros : **Learn a keyboard...** (2.9) écrit s
 
 ### 4.16 Écrans
 
-Indus, 13/12/2026. Les écrans sur lesquels STYM2149 écrit : les Launchkey MK4 et Mini MK4 (le potentiomètre
+Les écrans sur lesquels STYM2149 écrit : les Launchkey MK4 et Mini MK4 (le potentiomètre
 tourné, sa valeur), le Launch Control XL 3 (le potentiomètre tourné, la piste et le pattern), l'OLED de l'Akai Fire (mode, piste, motif, potentiomètre, tempo), l'écran LCD des surfaces Mackie
 Control (noms et valeurs des pistes) et tout écran qu'un fichier de contrôleur décrit avec `display` (5.2). Hors de
 portée pour l'instant, parce que leurs écrans ne se pilotent pas en MIDI : les **Ableton Push 2 et 3** (une image
@@ -927,7 +927,7 @@ et macOS.
 
 ### 4.17 Autres contrôleurs de la liste
 
-Indus, 13/12/2026. Écrits d'après les documents et les réglages d'usine des fabricants, aucun essayé sur le
+Écrits d'après les documents et les réglages d'usine des fabricants, aucun essayé sur le
 matériel (statut *D'après la documentation*, 4.1) : ce qui ne répond pas comme décrit relève du **MIDI learn** (3) ou
 de **Learn a keyboard...** (2.9).
 
@@ -956,7 +956,7 @@ de **Learn a keyboard...** (2.9).
 
 ### 4.18 Elgato Stream Deck
 
-Indus, 28/12/2026. Le Stream Deck n'est pas un appareil MIDI : STYM2149 ne le pilote pas encore (prévu pour
+Le Stream Deck n'est pas un appareil MIDI : STYM2149 ne le pilote pas encore (prévu pour
 la 1.0, un plugin STYM2149 pour l'application d'Elgato, ROADMAP). D'ici là, ses touches peuvent envoyer du MIDI :
 
 1. Installer un port MIDI virtuel : loopMIDI sous Windows (créer un port, par exemple « Stream Deck »), le pilote IAC
@@ -1193,7 +1193,7 @@ Une grille peut aussi lancer des motifs entiers au lieu des clips : **Pads: patt
 
 ### 5.5 Échanger un contrôleur
 
-Indus, 13/12/2026. **Settings > Controllers > Files > Export controller...** (cadre DEVELOPER, 1.3) écrit le contrôleur en
+**Settings > Controllers > Files > Export controller...** (cadre DEVELOPER, 1.3) écrit le contrôleur en
 service dans un seul fichier, `<id>.stymctl`, à envoyer à quelqu'un : son `controller.json` (la table, la grille, les
 boutons, les couleurs, y compris un fichier fait par **Learn a new grid...** ou **Learn a keyboard...**) et son script,
 sous le nom et l'auteur que vous donnez. Il contient les motifs des noms de ports du contrôleur, jamais vos ports ni

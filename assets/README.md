@@ -70,7 +70,7 @@ The application icons are those of `packaging/icon/` (`STYM2149-32.png`, `STYM21
 | Folder | Files | Read by |
 |---|---|---|
 | `factory/` | `factory-sounds.jsonl`: the 1024 factory sounds, one JSON object a line, written by `tools/factory/make_factory.py` | `plugincore::factoryPatches` (`FactoryBank.cpp`) |
-| `infodemo/` | the demo of the Information box: `crate.png`, `prism.png`, `stym.png` and `font.png`, indexed PNG files (palette index 16 transparent), and `demo.txt`, its ST/STE palettes and sine table; written by `tools/demo/make_demo_data.py` from ST BLIX. **Compiled into the programs**, not in the Assets folder (Indus, 20/11/2026: `stym_embed_files` of `cmake/AssetsFolder.cmake`) | `pluginui::demo::data()` (`DemoData.cpp`) |
+| `infodemo/` | the demo of the Information box: `crate.png`, `prism.png`, `stym.png` and `font.png`, indexed PNG files (palette index 16 transparent), and `demo.txt`, its ST/STE palettes and sine table; written by `tools/demo/make_demo_data.py` from ST BLIX. **Compiled into the programs**, not in the Assets folder (`stym_embed_files` of `cmake/AssetsFolder.cmake`) | `pluginui::demo::data()` (`DemoData.cpp`) |
 
 ## The Assets folder
 

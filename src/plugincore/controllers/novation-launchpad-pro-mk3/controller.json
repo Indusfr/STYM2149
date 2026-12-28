@@ -2,7 +2,7 @@
   "format": 1,
   "id": "novation-launchpad-pro-mk3",
   "name": "Launchpad Pro MK3",
-  "status": { "level": "tested", "date": "2026-12-23", "by": "Indus" },
+  "status": { "level": "tested", "by": "Indus" },
   "vendor": "Novation",
   "script": "controller.lua",
   "ports": {

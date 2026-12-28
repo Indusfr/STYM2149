@@ -27,8 +27,7 @@ The reference implementation is `src/plugincore/src/State.cpp` (`encodeState`, `
 |      6 | u16       | Flags. Bits 0 to 3: kind of the content (below). Bit 4: packed. Bits 5 to 15: reserved, 0 |
 |      8 | chunks    | Chunks until the end of the file; when packed, see below                 |
 
-**Packed** (bit 4 set, written by every save, Indus, 14/12/2026: « Les fichiers sont beaucoup trop gros
-pour un ST et les faire tenir sur des disquettes 3,5" »): at offset 8, a u32 gives the size of the chunks unpacked,
+**Packed** (bit 4 set, written by every save): at offset 8, a u32 gives the size of the chunks unpacked,
 then a raw deflate stream (RFC 1951, no zlib or gzip header) holds them. A reader unpacks the stream, checks that it
 gives exactly that size, then reads the chunks as below. The stream uses only the standard deflate blocks, so a
 68000 inflater reads it. A reader also accepts the chunks unpacked (bit 4 clear).

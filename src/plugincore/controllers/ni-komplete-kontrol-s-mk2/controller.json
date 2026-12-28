@@ -2,11 +2,7 @@
   "format": 1,
   "id": "ni-komplete-kontrol-s-mk2",
   "name": "Komplete Kontrol S49 / S61 / S88 MK2 (MIDI mode)",
-  "status": {
-    "level": "pending",
-    "by": "Indus",
-    "note": "Kontrol S49 MK2; Controller Editor template STYM2149"
-  },
+  "status": { "level": "pending", "note": "Controller Editor template STYM2149" },
   "vendor": "Native Instruments",
   "script": "controller.lua",
   "ports": {

@@ -2,7 +2,7 @@
   "format": 1,
   "id": "intuitive-exquis",
   "name": "Exquis",
-  "status": { "level": "pending", "by": "Indus" },
+  "status": { "level": "pending" },
   "vendor": "Intuitive Instruments",
   "ports": {
     "in": [

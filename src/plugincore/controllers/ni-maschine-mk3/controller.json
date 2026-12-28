@@ -2,11 +2,7 @@
   "format": 1,
   "id": "ni-maschine-mk3",
   "name": "Maschine MK3 / + (MIDI mode)",
-  "status": {
-    "level": "pending",
-    "by": "Indus",
-    "note": "Maschine+ in controller mode; Controller Editor template STYM2149"
-  },
+  "status": { "level": "pending", "note": "Controller Editor template STYM2149" },
   "vendor": "Native Instruments",
   "script": "controller.lua",
   "ports": {

@@ -2,7 +2,7 @@
   "format": 1,
   "id": "novation-launchkey-mk4",
   "name": "Launchkey MK4 (25 to 88)",
-  "status": { "level": "pending", "by": "Indus", "note": "Launchkey 49 MK4" },
+  "status": { "level": "pending" },
   "vendor": "Novation",
   "ports": {
     "in": [

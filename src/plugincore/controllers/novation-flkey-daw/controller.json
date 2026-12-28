@@ -2,7 +2,7 @@
   "format": 1,
   "id": "novation-flkey-daw",
   "name": "FLkey 37 / 49 / 61 (DAW mode)",
-  "status": { "level": "pending", "by": "Indus", "note": "FLkey 37, for sale: test first" },
+  "status": { "level": "pending" },
   "vendor": "Novation",
   "script": "controller.lua",
   "ports": {

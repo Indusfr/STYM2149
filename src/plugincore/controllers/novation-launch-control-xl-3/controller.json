@@ -2,11 +2,7 @@
   "format": 1,
   "id": "novation-launch-control-xl-3",
   "name": "Launch Control XL 3 (DAW mode)",
-  "status": {
-    "level": "pending",
-    "by": "Indus",
-    "note": "Launch Control XL 3"
-  },
+  "status": { "level": "pending" },
   "vendor": "Novation",
   "script": "controller.lua",
   "ports": {

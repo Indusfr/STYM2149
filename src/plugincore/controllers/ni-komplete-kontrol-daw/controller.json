@@ -2,7 +2,7 @@
   "format": 1,
   "id": "ni-komplete-kontrol-daw",
   "name": "Komplete Kontrol S MK2 / MK3, A, M (DAW mode)",
-  "status": { "level": "pending", "by": "Indus", "note": "Kontrol S49 MK2; NI's Host Integration must run" },
+  "status": { "level": "pending", "note": "NI's Host Integration must run" },
   "vendor": "Native Instruments",
   "script": "controller.lua",
   "ports": {

@@ -2,11 +2,7 @@
   "format": 1,
   "id": "ni-maschine-studio",
   "name": "Maschine Studio (MIDI mode)",
-  "status": {
-    "level": "pending",
-    "by": "Indus",
-    "note": "for sale: test first; Controller Editor template STYM2149"
-  },
+  "status": { "level": "pending", "note": "Controller Editor template STYM2149" },
   "vendor": "Native Instruments",
   "script": "controller.lua",
   "ports": {

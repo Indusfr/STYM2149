@@ -2,7 +2,7 @@
   "format": 1,
   "id": "novation-launchkey-mk4-daw",
   "name": "Launchkey MK4 (DAW mode)",
-  "status": { "level": "pending", "by": "Indus", "note": "Launchkey 49 MK4" },
+  "status": { "level": "pending" },
   "vendor": "Novation",
   "script": "controller.lua",
   "screen": true,

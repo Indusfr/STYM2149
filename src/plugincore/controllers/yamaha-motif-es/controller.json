@@ -2,7 +2,7 @@
   "format": 1,
   "id": "yamaha-motif-es",
   "name": "MOTIF ES (sliders on the Mixer)",
-  "status": { "level": "pending", "by": "Indus", "note": "Motif ES6" },
+  "status": { "level": "pending" },
   "vendor": "Yamaha",
   "ports": {
     "in": [
